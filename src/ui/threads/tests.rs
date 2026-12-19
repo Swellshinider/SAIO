@@ -99,6 +99,10 @@ fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
         Some(&profile),
         PermissionMode::ReadOnly
     ));
+    assert!(!should_show_shell_disabled_hint(
+        Some(&profile),
+        PermissionMode::Plan
+    ));
     assert!(!should_show_shell_disabled_hint(None, PermissionMode::Ask));
 
     // With Shell, Network, and 1 enabled + 1 disabled custom tool.
@@ -305,6 +309,7 @@ fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     thread.queued_messages.push(QueuedMessage {
@@ -362,6 +367,7 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let items = vec![
@@ -465,6 +471,7 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -698,4 +705,222 @@ fn a_turn_stopped_before_any_usage_does_not_read_as_free() {
         "Interrupted · 7 tokens · Cost unavailable"
     );
     assert_eq!(text(0, Some(0.0), true), "Interrupted · 0 tokens · $0.00");
+}
+
+#[test]
+fn parse_slash_command_handles_plan_and_build_variants() {
+    use super::actions::{SlashCommand, parse_slash_command};
+
+    assert_eq!(parse_slash_command("/plan"), SlashCommand::PlanOnly);
+    assert_eq!(parse_slash_command("/PLAN"), SlashCommand::PlanOnly);
+    assert_eq!(
+        parse_slash_command("/plan   Refactor auth"),
+        SlashCommand::PlanPrompt("Refactor auth")
+    );
+    assert_eq!(
+        parse_slash_command("/plan\nStep 1"),
+        SlashCommand::PlanPrompt("Step 1")
+    );
+    assert_eq!(parse_slash_command("/build"), SlashCommand::BuildOnly);
+    assert_eq!(parse_slash_command("/Build"), SlashCommand::BuildOnly);
+    assert_eq!(
+        parse_slash_command("/build Implement now"),
+        SlashCommand::BuildPrompt("Implement now")
+    );
+    assert_eq!(parse_slash_command("/planner run"), SlashCommand::None);
+    assert_eq!(parse_slash_command("hello /plan"), SlashCommand::None);
+    assert_eq!(parse_slash_command("/compact"), SlashCommand::None);
+}
+
+#[gpui_kit::test]
+fn plan_proposal_card_renders_pending_writable_readonly_and_resolved_states(
+    cx: &mut TestAppContext,
+) {
+    use crate::project::{Registry, ThemePreference};
+    use crate::run::fake::{Scripted, one_agent, seeded};
+    use std::sync::Arc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+        crate::app::bind_keys(cx);
+    });
+    let seed = seeded("threads-plan-card", one_agent);
+    let root = seed.dir.0.clone();
+
+    let app_store = crate::store::Store::open_app(&seed.app_db).unwrap();
+    let mut writable_profile = app_store.agent(&seed.profile).unwrap();
+    writable_profile.permissions.filesystem.write = true;
+    let mut ro_profile = writable_profile.clone();
+    ro_profile.id = "agent-readonly".into();
+    ro_profile.name = "Architect".into();
+    ro_profile.permissions = AgentPermissions::read_only();
+
+    let mut plan_thread = seed
+        .create_thread(ThreadCreate {
+            profile_id: writable_profile.id.clone(),
+            title: Some("Plan card UI".into()),
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+            permission_mode: Some(PermissionMode::Plan),
+        })
+        .unwrap();
+    let proposal_item = |id: &str, status: PlanProposalStatus, build: Option<&str>| ThreadItem {
+        id: format!("item-{id}"),
+        thread_id: plan_thread.id.clone(),
+        turn: 1,
+        seq: 2,
+        created_at: plan_thread.created_at.clone(),
+        kind: ThreadItemKind::PlanProposal {
+            proposal_id: id.into(),
+            turn: 1,
+            status,
+            decided_at: (status != PlanProposalStatus::Pending)
+                .then(|| plan_thread.created_at.clone()),
+            build_profile_id: build.map(str::to_owned),
+        },
+    };
+
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    // 1. Writable profile with Pending proposal: shows action buttons, no build-profile picker.
+    let pending = proposal_item("prop-1", PlanProposalStatus::Pending, None);
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.inspector_open = true;
+            app.projects[0].screens.threads.cached_agents =
+                Some(vec![writable_profile.clone(), ro_profile.clone()]);
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(plan_thread.clone(), vec![pending.clone()]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-reply-plan").is_some());
+    assert!(visual_cx.debug_bounds("plan-proposal-prop-1").is_some());
+    assert!(visual_cx.debug_bounds("plan-approve-prop-1").is_some());
+    assert!(visual_cx.debug_bounds("plan-revise-prop-1").is_some());
+    assert!(visual_cx.debug_bounds("plan-dismiss-prop-1").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("plan-build-profile-prop-1")
+            .is_none()
+    );
+
+    // Clicking "Request changes" focuses the reply composer while remaining in Plan mode.
+    let revise_btn = visual_cx
+        .debug_bounds("plan-revise-prop-1")
+        .unwrap()
+        .center();
+    visual_cx.simulate_click(revise_btn, Default::default());
+    draw(visual_cx);
+    visual_cx.update(|window, cx| {
+        let st = &app.read(cx).projects[0].screens.threads;
+        assert!(
+            st.reply_input
+                .as_ref()
+                .is_some_and(|(inp, _)| inp.read(cx).focus_handle(cx).is_focused(window)),
+            "Request changes must focus the reply composer"
+        );
+        assert_eq!(
+            st.cached_thread.as_ref().unwrap().0.permission_mode,
+            PermissionMode::Plan
+        );
+    });
+
+    // 2. Read-only profile with an enabled writable profile: shows writable build-agent dropdown.
+    plan_thread.profile_id = ro_profile.id.clone();
+    plan_thread.profile_name = ro_profile.name.clone();
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(plan_thread.clone(), vec![pending.clone()]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+    assert!(
+        visual_cx
+            .debug_bounds("plan-build-profile-prop-1")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("plan-approve-prop-1").is_some());
+
+    // 3. Read-only profile with NO writable profiles: hides dropdown and still renders safely.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].screens.threads.cached_agents = Some(vec![ro_profile.clone()]);
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(plan_thread.clone(), vec![pending.clone()]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("plan-proposal-prop-1").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("plan-build-profile-prop-1")
+            .is_none()
+    );
+
+    // 4. Resolved states (Approved, Dismissed, Superseded) render compact status bars in both themes.
+    let resolved_items = vec![
+        proposal_item(
+            "prop-ok",
+            PlanProposalStatus::Approved,
+            Some(&writable_profile.id),
+        ),
+        proposal_item("prop-no", PlanProposalStatus::Dismissed, None),
+        proposal_item("prop-old", PlanProposalStatus::Superseded, None),
+    ];
+    for pref in [ThemePreference::Dark, ThemePreference::Light] {
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                theme::apply(pref, Some(window), cx);
+                app.projects[0].screens.threads.cached_agents =
+                    Some(vec![writable_profile.clone(), ro_profile.clone()]);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_thread_for_test(plan_thread.clone(), resolved_items.clone());
+                cx.notify();
+            })
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("plan-proposal-prop-ok").is_some());
+        assert!(visual_cx.debug_bounds("plan-proposal-prop-no").is_some());
+        assert!(visual_cx.debug_bounds("plan-proposal-prop-old").is_some());
+        assert!(visual_cx.debug_bounds("plan-approve-prop-ok").is_none());
+    }
 }

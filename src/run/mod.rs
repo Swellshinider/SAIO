@@ -1039,6 +1039,7 @@ pub fn prepare_with_guidance(
                         task_id: Some(run.task.id.clone()),
                         skill_overrides: ThreadSkillOverrides::default(),
                         instruction_overrides: Default::default(),
+                        permission_mode: None,
                     },
                     thread_profile,
                 )?;

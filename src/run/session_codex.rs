@@ -137,6 +137,42 @@ pub(super) fn open(
     Ok(Box::new(session))
 }
 
+fn thread_start_params(
+    config: &SessionOpen,
+    model: &str,
+    controls: &Controls,
+    memory: Option<&crate::memory::Server>,
+) -> Value {
+    let read_only = config.permission_mode.is_read_only() || !controls.write;
+    let mut params = json!({
+        "cwd": config.workdir.to_string_lossy(),
+        "sandbox": if read_only { "read-only" } else { "workspace-write" },
+        "approvalPolicy": "untrusted",
+        // Every request to this client's person, never its own reviewer agent, whatever the
+        // operator's Codex config says.
+        "approvalsReviewer": "user",
+        "ephemeral": true,
+        "config": {
+            // A web search asks no one, so it is only on when nothing needs asking.
+            "web_search": if controls.web && config.permission_mode == PermissionMode::Auto { "live" } else { "disabled" },
+            "sandbox_workspace_write": {
+                "writable_roots": config.profile.permissions.writable_roots,
+                "network_access": controls.web,
+                "exclude_slash_tmp": true,
+                "exclude_tmpdir_env_var": true,
+            },
+        },
+    });
+    if model != "default" {
+        params["model"] = json!(model);
+    }
+    // Its tools are approved by the client's own setting: they only reach the project's memory.
+    if let Some(server) = memory {
+        params["config"]["mcp_servers"] = server.codex_table();
+    }
+    params
+}
+
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -162,33 +198,7 @@ impl CodexSession {
             json!({"clientInfo": {"name": "saio", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         self.wire.send(&json!({"method": "initialized"})).ok()?;
-        let read_only = config.permission_mode == PermissionMode::ReadOnly || !controls.write;
-        let mut params = json!({
-            "cwd": config.workdir.to_string_lossy(),
-            "sandbox": if read_only { "read-only" } else { "workspace-write" },
-            "approvalPolicy": "untrusted",
-            // Every request to this client's person, never its own reviewer agent, whatever the
-            // operator's Codex config says.
-            "approvalsReviewer": "user",
-            "ephemeral": true,
-            "config": {
-                // A web search asks no one, so it is only on when nothing needs asking.
-                "web_search": if controls.web && config.permission_mode == PermissionMode::Auto { "live" } else { "disabled" },
-                "sandbox_workspace_write": {
-                    "writable_roots": config.profile.permissions.writable_roots,
-                    "network_access": controls.web,
-                    "exclude_slash_tmp": true,
-                    "exclude_tmpdir_env_var": true,
-                },
-            },
-        });
-        if model != "default" {
-            params["model"] = json!(model);
-        }
-        // Its tools are approved by the client's own setting: they only reach the project's memory.
-        if let Some(server) = memory {
-            params["config"]["mcp_servers"] = server.codex_table();
-        }
+        let params = thread_start_params(config, model, controls, memory);
         let started = self.call(replies, "thread/start", params)?;
         started["thread"]["id"]
             .as_str()

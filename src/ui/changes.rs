@@ -781,6 +781,7 @@ mod tests {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             })
             .unwrap();
         thread.worktree_branch = Some("saio/test/test".into());

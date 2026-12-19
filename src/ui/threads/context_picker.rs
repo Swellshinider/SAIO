@@ -1,4 +1,5 @@
-//! Inline skills and instruction selection for conversation context.
+//! Inline slash command, skill, and instruction selection for conversation context.
+use super::actions::set_plan_mode;
 use super::*;
 use crate::theme::px;
 
@@ -11,12 +12,19 @@ pub(super) struct ContextPicker {
     dismissed: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Command,
+    Skill,
+    Instruction,
+}
+
 #[derive(Clone)]
 struct Entry {
     id: String,
     name: String,
     description: String,
-    instruction: bool,
+    kind: EntryKind,
     active: bool,
     inherited: bool,
 }
@@ -61,7 +69,29 @@ pub(super) fn context_open(app: &SaioApp, index: usize) -> bool {
 
 fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
     let state = &app.projects[index].screens.threads;
+    let locale = app.locale;
     let thread = state.cached_thread.as_ref().map(|(t, _, _)| t);
+    let in_plan = thread.map_or(state.draft_plan_mode, |t| {
+        t.permission_mode == PermissionMode::Plan
+    });
+    let mut list = vec![
+        Entry {
+            id: "plan".to_owned(),
+            name: "/plan".to_owned(),
+            description: locale.text("threads.plan.command_plan_desc").to_owned(),
+            kind: EntryKind::Command,
+            active: in_plan,
+            inherited: false,
+        },
+        Entry {
+            id: "build".to_owned(),
+            name: "/build".to_owned(),
+            description: locale.text("threads.plan.command_build_desc").to_owned(),
+            kind: EntryKind::Command,
+            active: !in_plan,
+            inherited: false,
+        },
+    ];
     let profile = if let Some(thread) = thread {
         state
             .cached_agents
@@ -72,7 +102,7 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
         inputs::resolved_profile(state)
     };
     let Some(profile) = profile else {
-        return Vec::new();
+        return list;
     };
     let skills = state.cached_skills.as_deref().unwrap_or(&[]);
     let instructions = state.cached_instructions.as_deref().unwrap_or(&[]);
@@ -81,30 +111,27 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
         &t.instruction_overrides
     });
     let resolved_skills = crate::skills::resolve_skills(skills, &profile, Some(skill_overrides));
-    skills
-        .iter()
-        .filter(|s| s.enabled)
-        .map(|s| Entry {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            description: s.description.clone(),
-            instruction: false,
-            active: resolved_skills.items.iter().any(|r| r.id == s.id),
-            inherited: crate::skills::profile_skill_source(s, &profile).is_some(),
-        })
-        .chain(instructions.iter().filter(|s| s.enabled).map(|s| Entry {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            description: s.description.clone(),
-            instruction: true,
-            active: instructions_context::instruction_selected(
-                instruction_overrides,
-                &s.id,
-                crate::instructions::profile_instruction_source(s, &profile).is_some(),
-            ),
-            inherited: crate::instructions::profile_instruction_source(s, &profile).is_some(),
-        }))
-        .collect()
+    list.extend(skills.iter().filter(|s| s.enabled).map(|s| Entry {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        description: s.description.clone(),
+        kind: EntryKind::Skill,
+        active: resolved_skills.items.iter().any(|r| r.id == s.id),
+        inherited: crate::skills::profile_skill_source(s, &profile).is_some(),
+    }));
+    list.extend(instructions.iter().filter(|s| s.enabled).map(|s| Entry {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        description: s.description.clone(),
+        kind: EntryKind::Instruction,
+        active: instructions_context::instruction_selected(
+            instruction_overrides,
+            &s.id,
+            crate::instructions::profile_instruction_source(s, &profile).is_some(),
+        ),
+        inherited: crate::instructions::profile_instruction_source(s, &profile).is_some(),
+    }));
+    list
 }
 
 fn filtered_entries(app: &SaioApp, index: usize) -> Vec<Entry> {
@@ -144,7 +171,9 @@ pub(super) fn move_context_selection(
         (picker.selected as isize + delta).rem_euclid(count as isize) as usize
     };
     if count > 0 {
-        let headers = 1 + usize::from(!rows[0].instruction && rows[picker.selected].instruction);
+        let headers = (0..=picker.selected)
+            .filter(|&i| i == 0 || rows[i - 1].kind != rows[i].kind)
+            .count();
         picker.scroll.scroll_to_item(picker.selected + headers);
     }
     cx.notify();
@@ -163,27 +192,37 @@ pub(super) fn confirm_context_selection(
     let Some(entry) = filtered_entries(app, index).get(selected).cloned() else {
         return;
     };
-    let state = &mut app.projects[index].screens.threads;
-    let Some(start) = state.context_picker.start else {
+    let Some(start) = app.projects[index].screens.threads.context_picker.start else {
         return;
     };
-    let thread = state.cached_thread.as_mut().map(|(t, _, _)| t);
-    let overrides = match (entry.instruction, thread.as_ref()) {
-        (true, Some(t)) => &t.instruction_overrides,
-        (false, Some(t)) => &t.skill_overrides,
-        (true, None) => &state.draft_instruction_overrides,
-        (false, None) => &state.draft_skill_overrides,
-    };
-    let mut next = overrides.clone();
-    if entry.instruction {
-        next.set_active(&entry.id, entry.inherited, !entry.active);
-    } else {
-        next.exclude.retain(|id| id != &entry.id);
-        if !next.include.contains(&entry.id) {
-            next.include.push(entry.id.clone());
+    match entry.kind {
+        EntryKind::Command => {
+            if !set_plan_mode(app, index, entry.id == "plan", cx) {
+                return;
+            }
+        }
+        EntryKind::Skill | EntryKind::Instruction => {
+            let instruction = entry.kind == EntryKind::Instruction;
+            let state = &mut app.projects[index].screens.threads;
+            let thread = state.cached_thread.as_mut().map(|(t, _, _)| t);
+            let overrides = match (instruction, thread.as_ref()) {
+                (true, Some(t)) => &t.instruction_overrides,
+                (false, Some(t)) => &t.skill_overrides,
+                (true, None) => &state.draft_instruction_overrides,
+                (false, None) => &state.draft_skill_overrides,
+            };
+            let mut next = overrides.clone();
+            if instruction {
+                next.set_active(&entry.id, entry.inherited, !entry.active);
+            } else {
+                next.exclude.retain(|id| id != &entry.id);
+                if !next.include.contains(&entry.id) {
+                    next.include.push(entry.id.clone());
+                }
+            }
+            apply_overrides(app, index, instruction, next, cx);
         }
     }
-    apply_overrides(app, index, entry.instruction, next, cx);
     let state = &mut app.projects[index].screens.threads;
     let (text, input) = if let Some(id) = state.selected.clone() {
         (
@@ -314,7 +353,12 @@ pub(super) fn render_context_picker(
         .border_color(s.border_strong)
         .shadow_md();
     for (idx, entry) in rows.iter().enumerate() {
-        if idx == 0 || rows[idx - 1].instruction != entry.instruction {
+        if idx == 0 || rows[idx - 1].kind != entry.kind {
+            let group_key = match entry.kind {
+                EntryKind::Command => "threads.context.commands",
+                EntryKind::Skill => "threads.context.skills",
+                EntryKind::Instruction => "threads.context.instructions",
+            };
             list = list.child(
                 div()
                     .px(px(8.0))
@@ -322,29 +366,31 @@ pub(super) fn render_context_picker(
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(s.muted)
-                    .child(
-                        locale
-                            .text(if entry.instruction {
-                                "threads.context.instructions"
-                            } else {
-                                "threads.context.skills"
-                            })
-                            .to_owned(),
-                    ),
+                    .child(locale.text(group_key).to_owned()),
             );
         }
         let r_hover = root.clone();
         let r_pick = root.clone();
-        let status = if entry.instruction {
-            locale.text(if entry.active {
+        let status = match entry.kind {
+            EntryKind::Command => {
+                if entry.active {
+                    locale.text("threads.plan.active")
+                } else {
+                    ""
+                }
+            }
+            EntryKind::Instruction => locale.text(if entry.active {
                 "common.enabled"
             } else {
                 "common.disabled"
-            })
-        } else if entry.active {
-            locale.text("threads.context.added")
-        } else {
-            ""
+            }),
+            EntryKind::Skill => {
+                if entry.active {
+                    locale.text("threads.context.added")
+                } else {
+                    ""
+                }
+            }
         };
         list = list.child(
             h_flex()
@@ -454,7 +500,7 @@ pub(super) fn render_context_summary(
         });
     let active: Vec<_> = entries(app, index)
         .into_iter()
-        .filter(|e| !e.instruction && e.active && overrides.include.contains(&e.id))
+        .filter(|e| e.kind == EntryKind::Skill && e.active && overrides.include.contains(&e.id))
         .collect();
     if active.is_empty() {
         return None;

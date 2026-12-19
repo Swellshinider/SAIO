@@ -72,6 +72,7 @@ fn real_composer_keys_follow_both_presets_in_launcher_and_replies(cx: &mut TestA
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -274,6 +275,7 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -314,8 +316,11 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
     );
     write_draft(&app, visual_cx, "Explain /");
     assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
-    visual_cx.simulate_keystrokes("down");
-    draw(visual_cx);
+    // Commands (/plan, /build) appear first, followed by Alpha (2) and Beta (3).
+    for _ in 0..3 {
+        visual_cx.simulate_keystrokes("down");
+        draw(visual_cx);
+    }
     assert!(
         visual_cx
             .debug_bounds("context-description-tooltip")
@@ -602,6 +607,7 @@ fn clicking_the_title_edits_it_and_only_enter_saves(cx: &mut TestAppContext) {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -695,4 +701,335 @@ fn clicking_the_title_edits_it_and_only_enter_saves(cx: &mut TestAppContext) {
         });
         assert!(saved, "the new title is stored");
     }
+}
+
+#[gpui_kit::test]
+fn slash_commands_and_direct_plan_prefix_toggle_and_create_plan_thread(cx: &mut TestAppContext) {
+    init(cx);
+    let seed = seeded("composer-plan-mode", one_agent);
+    let root = seed.dir.0.clone();
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    draw(visual_cx);
+
+    // 1. `/` autocomplete exposes /plan and /build; confirming /plan strips token, enables Plan mode, keeps focus.
+    assert!(visual_cx.debug_bounds("thread-composer-plan").is_some());
+    write_draft(&app, visual_cx, "/pl");
+    assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
+    assert!(visual_cx.debug_bounds("context-row-0").is_some());
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("composer-context-picker").is_none());
+    visual_cx.update(|window, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(state.draft_plan_mode);
+        assert!(state.prompt.is_empty());
+        assert!(!state.pending_start);
+        assert!(
+            state
+                .prompt_input
+                .as_ref()
+                .is_some_and(|(inp, _)| inp.read(cx).focus_handle(cx).is_focused(window)),
+            "confirming /plan must keep focus in the composer"
+        );
+    });
+
+    // 2. Confirming /build from `/` autocomplete exits Plan mode and strips token.
+    write_draft(&app, visual_cx, "Draft /bu");
+    assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(!state.draft_plan_mode);
+        assert_eq!(state.prompt, "Draft ");
+        assert!(!state.pending_start);
+    });
+
+    // 3. Direct `/plan` without trailing prompt (after dismissing picker) toggles Plan mode without sending.
+    write_draft(&app, visual_cx, "/PLAN");
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(state.draft_plan_mode);
+        assert!(state.prompt.is_empty());
+        assert!(!state.pending_start);
+    });
+
+    // 4. Direct `/build` clears Plan mode without sending.
+    write_draft(&app, visual_cx, "/build");
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(!state.draft_plan_mode);
+        assert!(state.prompt.is_empty());
+        assert!(!state.pending_start);
+    });
+
+    // 5. Direct `/plan <prompt>` strips `/plan ` and creates a thread in PermissionMode::Plan.
+    write_draft(&app, visual_cx, "/plan Design the cache");
+    assert!(visual_cx.debug_bounds("composer-context-picker").is_none());
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(state.pending_start);
+        assert!(!state.draft_plan_mode);
+    });
+
+    let created = (0..500).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.read_with(visual_cx, |app, _| {
+            let crate::app::Mode::Project(ws) = &app.projects[0].mode else {
+                return None;
+            };
+            let thread = ws
+                .store
+                .recent_threads(10, true)
+                .ok()?
+                .threads
+                .into_iter()
+                .next()?;
+            let (items, _) = ws.store.thread_items_lenient(&thread.id).ok()?;
+            Some((thread, items))
+        })
+    });
+    let (thread, items) = created.expect("thread created by /plan <prompt>");
+    assert_eq!(thread.permission_mode, PermissionMode::Plan);
+    assert!(items.iter().any(|item| matches!(
+        &item.kind,
+        ThreadItemKind::OperatorMessage { text, .. } if text == "Design the cache"
+    )));
+}
+
+#[gpui_kit::test]
+fn send_reply_plan_prefix_fails_closed_when_blocked_and_switches_interrupted_thread(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let seed = seeded("composer-plan-fail-closed", one_agent);
+    let root = seed.dir.0.clone();
+    let app_store = crate::store::Store::open_app(&seed.app_db).unwrap();
+    let mut profile = app_store.agent(&seed.profile).unwrap();
+    profile.permissions.filesystem.write = true;
+    app_store
+        .put(crate::store::AGENT, &profile.id, &profile)
+        .unwrap();
+
+    let thread = seed
+        .create_thread(ThreadCreate {
+            profile_id: profile.id.clone(),
+            title: Some("Reply guard".into()),
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+            permission_mode: None,
+        })
+        .unwrap();
+    let fake = Scripted::shared();
+    fake.sessions.push(crate::run::fake::ScriptedTurn::Reply {
+        deltas: vec!["Plan reply.".into()],
+        reasoning: vec![],
+        tools: vec![],
+        files: vec![],
+        usage: ThreadUsage::default(),
+    });
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    draw(visual_cx);
+
+    // (a1) Missing/mismatched cached_thread must fail closed without touching attachments, draft, or draft_plan_mode.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let state = &mut app.projects[0].screens.threads;
+            state.selected = Some(thread.id.clone());
+            state.cached_thread = None;
+            state.draft_plan_mode = false;
+            state
+                .reply_drafts
+                .insert(thread.id.clone(), "/plan Check cache".into());
+            state
+                .reply_attachments
+                .insert(thread.id.clone(), vec!["Cargo.toml".into()]);
+            let sent = actions::send_reply(app, &root, Some(window), cx);
+            assert!(!sent, "missing cached thread must fail closed");
+            let state = &app.projects[0].screens.threads;
+            assert!(!state.draft_plan_mode);
+            assert_eq!(state.current_reply_draft(), "/plan Check cache");
+            assert_eq!(state.current_attachments(), &["Cargo.toml".to_owned()]);
+        })
+    });
+
+    // (a2) BudgetExceeded thread must fail closed without sending or dropping attachments/draft.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let mut over = thread.clone();
+            over.status = ThreadStatus::BudgetExceeded;
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(over, vec![]);
+            let sent = actions::send_reply(app, &root, Some(window), cx);
+            assert!(!sent, "BudgetExceeded thread must fail closed");
+            let state = &app.projects[0].screens.threads;
+            assert_eq!(state.current_reply_draft(), "/plan Check cache");
+            assert_eq!(state.current_attachments(), &["Cargo.toml".to_owned()]);
+        })
+    });
+
+    // Confirm no OperatorMessage was persisted by either blocked attempt.
+    app.read_with(visual_cx, |app, _| {
+        let crate::app::Mode::Project(ws) = &app.projects[0].mode else {
+            panic!("project mode");
+        };
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert!(items.is_empty());
+    });
+
+    // (b) Interrupted thread switches cleanly to Plan mode before sending.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let mut interrupted = thread.clone();
+            interrupted.status = ThreadStatus::Interrupted;
+            if let crate::app::Mode::Project(ws) = &app.projects[0].mode {
+                ws.store.save_thread(&interrupted).unwrap();
+            }
+            let state = &mut app.projects[0].screens.threads;
+            state.reply_attachments.remove(&thread.id);
+            state.set_thread_for_test(interrupted, vec![]);
+            state
+                .reply_drafts
+                .insert(thread.id.clone(), "/plan Revise step 2".into());
+            let sent = actions::send_reply(app, &root, Some(window), cx);
+            assert!(sent, "Interrupted thread must accept /plan <prompt>");
+            assert_eq!(
+                app.projects[0]
+                    .screens
+                    .threads
+                    .cached_thread
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .permission_mode,
+                PermissionMode::Plan
+            );
+        })
+    });
+
+    let switched = (0..500).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.read_with(visual_cx, |app, _| {
+            let crate::app::Mode::Project(ws) = &app.projects[0].mode else {
+                return false;
+            };
+            let Ok(saved) = ws.store.thread(&thread.id) else {
+                return false;
+            };
+            let Ok((items, _)) = ws.store.thread_items_lenient(&thread.id) else {
+                return false;
+            };
+            saved.permission_mode == PermissionMode::Plan
+                && items.iter().any(|item| {
+                    matches!(
+                        &item.kind,
+                        ThreadItemKind::OperatorMessage { text, .. } if text == "Revise step 2"
+                    )
+                })
+        })
+    });
+    assert!(
+        switched,
+        "Interrupted thread must persist PermissionMode::Plan and stripped prompt"
+    );
+}
+
+#[gpui_kit::test]
+fn draft_plan_mode_persists_across_failed_start_until_thread_created(cx: &mut TestAppContext) {
+    init(cx);
+    let seed = seeded("composer-plan-retry", one_agent);
+    let root = seed.dir.0.clone();
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    draw(visual_cx);
+
+    // Turning on Plan mode and dispatching StartThread keeps draft_plan_mode until on_thread_created.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let state = &mut app.projects[0].screens.threads;
+            state.draft_plan_mode = true;
+            state.prompt = "Plan carefully".into();
+            assert!(send_new_thread(app, &root, Some(window), cx));
+            let state = &mut app.projects[0].screens.threads;
+            assert!(
+                state.draft_plan_mode,
+                "draft_plan_mode must remain true while StartThread is in flight"
+            );
+            // Simulate a failed StartThread: draft and draft_plan_mode survive for retry.
+            state.on_start_failed();
+            state.restore_failed_draft(None, "Plan carefully".into(), vec![]);
+            assert!(
+                state.draft_plan_mode,
+                "draft_plan_mode must remain true after StartThread fails so retry stays in Plan mode"
+            );
+            // Only once thread creation succeeds does draft_plan_mode reset.
+            state.on_thread_created("th-created".into());
+            assert!(!state.draft_plan_mode);
+        })
+    });
 }

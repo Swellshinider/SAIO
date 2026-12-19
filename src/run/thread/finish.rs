@@ -81,23 +81,54 @@ impl Worker {
             return;
         };
         thread.updated_at = now.clone();
-        let summary_item = self.store.next_thread_seq(thread_id).ok().and_then(|seq| {
-            self.store.new_id("ti").ok().map(|id| ThreadItem {
-                id,
+        let saved = self.store.atomic(|store| {
+            store.save_thread(&thread)?;
+            let mut next_seq = store.next_thread_seq(thread_id)?;
+            let summary_item = ThreadItem {
+                id: store.new_id("ti")?,
                 thread_id: thread_id.to_owned(),
                 turn,
-                seq,
-                created_at: now,
+                seq: next_seq,
+                created_at: now.clone(),
                 kind: ThreadItemKind::TurnSummary {
                     usage: summary_usage,
                     interrupted,
                 },
-            })
-        });
-        let saved = self.store.atomic(|store| {
-            store.save_thread(&thread)?;
-            if let Some(item) = &summary_item {
-                store.save_thread_item(item)?;
+            };
+            next_seq = next_seq.saturating_add(1);
+            store.save_thread_item(&summary_item)?;
+            if !interrupted && thread.permission_mode == PermissionMode::Plan {
+                let (items, _) = store.thread_items_lenient(thread_id)?;
+                let has_agent_message = items.iter().any(|item| {
+                    item.turn == turn
+                        && matches!(
+                            &item.kind,
+                            ThreadItemKind::AgentMessage { text, .. } if !text.trim().is_empty()
+                        )
+                });
+                if has_agent_message {
+                    update_pending_plan_proposals(
+                        store,
+                        thread_id,
+                        PlanProposalStatus::Superseded,
+                        &now,
+                    )?;
+                    let proposal_item = ThreadItem {
+                        id: store.new_id("ti")?,
+                        thread_id: thread_id.to_owned(),
+                        turn,
+                        seq: next_seq,
+                        created_at: now.clone(),
+                        kind: ThreadItemKind::PlanProposal {
+                            proposal_id: store.new_id("pp")?,
+                            turn,
+                            status: PlanProposalStatus::Pending,
+                            decided_at: None,
+                            build_profile_id: None,
+                        },
+                    };
+                    store.save_thread_item(&proposal_item)?;
+                }
             }
             Ok(())
         });

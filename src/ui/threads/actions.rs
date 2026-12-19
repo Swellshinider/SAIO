@@ -3,13 +3,110 @@
 use super::inputs::{ensure_data, profile_block_reason, resolved_profile};
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlashCommand<'a> {
+    PlanOnly,
+    PlanPrompt(&'a str),
+    BuildOnly,
+    BuildPrompt(&'a str),
+    None,
+}
+
+pub(super) fn parse_slash_command(trimmed: &str) -> SlashCommand<'_> {
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return SlashCommand::None;
+    };
+    let (cmd, tail) = match rest.find(char::is_whitespace) {
+        Some(pos) => (&rest[..pos], rest[pos..].trim_start()),
+        None => (rest, ""),
+    };
+    if cmd.eq_ignore_ascii_case("plan") {
+        if tail.is_empty() {
+            SlashCommand::PlanOnly
+        } else {
+            SlashCommand::PlanPrompt(tail)
+        }
+    } else if cmd.eq_ignore_ascii_case("build") {
+        if tail.is_empty() {
+            SlashCommand::BuildOnly
+        } else {
+            SlashCommand::BuildPrompt(tail)
+        }
+    } else {
+        SlashCommand::None
+    }
+}
+
+/// Switches Plan mode on the launcher draft or on an open idle/interrupted conversation.
+pub(super) fn set_plan_mode(
+    app: &mut SaioApp,
+    index: usize,
+    plan: bool,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let state = &mut app.projects[index].screens.threads;
+    let Some(selected_id) = state.selected.clone() else {
+        if state.pending_start {
+            return false;
+        }
+        state.draft_plan_mode = plan;
+        cx.notify();
+        return true;
+    };
+    let Some((thread, _, _)) = state
+        .cached_thread
+        .as_ref()
+        .filter(|(t, _, _)| t.id == selected_id)
+    else {
+        return false;
+    };
+    if thread.archived
+        || thread.status.is_active()
+        || !matches!(
+            thread.status,
+            ThreadStatus::Idle | ThreadStatus::Interrupted
+        )
+    {
+        return false;
+    }
+    let thread_id = thread.id.clone();
+    let profile_id = thread.profile_id.clone();
+    let target_mode = if plan {
+        PermissionMode::Plan
+    } else {
+        state
+            .cached_agents
+            .as_deref()
+            .and_then(|agents| agents.iter().find(|a| a.id == profile_id))
+            .map_or(PermissionMode::Ask, PermissionMode::default_for)
+    };
+    if app.projects[index].threads.is_none() {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if let Some((thread, _, _)) = app.projects[index].screens.threads.cached_thread.as_mut() {
+        thread.permission_mode = target_mode;
+    }
+    if let Some(supervisor) = &app.projects[index].threads {
+        supervisor.send(ThreadCommand::SetPermissionMode {
+            thread_id,
+            mode: target_mode,
+        });
+    }
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
 /// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
 ///
 /// The worker saves and shows the conversation, then starts its client.
 pub(crate) fn send_new_thread(
     app: &mut SaioApp,
     root: &Path,
-    _window: Option<&mut Window>,
+    window: Option<&mut Window>,
     cx: &mut Context<SaioApp>,
 ) -> bool {
     let Some(index) = app.entry_index(root) else {
@@ -20,7 +117,23 @@ pub(crate) fn send_new_thread(
     }
     ensure_data(app, index);
 
-    let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
+    let raw_prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
+    let (plan_mode, prompt) = match parse_slash_command(&raw_prompt) {
+        SlashCommand::PlanOnly => {
+            clear_launcher_for_mode_switch(app, index, true, window, cx);
+            return false;
+        }
+        SlashCommand::BuildOnly => {
+            clear_launcher_for_mode_switch(app, index, false, window, cx);
+            return false;
+        }
+        SlashCommand::PlanPrompt(rest) => (true, rest.to_owned()),
+        SlashCommand::BuildPrompt(rest) => (false, rest.to_owned()),
+        SlashCommand::None => (
+            app.projects[index].screens.threads.draft_plan_mode,
+            raw_prompt,
+        ),
+    };
     if prompt.is_empty() {
         app.toasts
             .push(app.locale.text("error.empty_message"), Tone::Warning);
@@ -95,6 +208,7 @@ pub(crate) fn send_new_thread(
                 .threads
                 .draft_instruction_overrides
                 .clone(),
+            permission_mode: plan_mode.then_some(PermissionMode::Plan),
         };
         supervisor.send(ThreadCommand::StartThread {
             input,
@@ -113,11 +227,35 @@ pub(crate) fn send_new_thread(
         .threads
         .file_picker
         .close(None, false);
+    app.projects[index].screens.threads.context_picker = Default::default();
     app.projects[index].screens.threads.pending_start = true;
     app.projects[index].screens.threads.problem = None;
     app.schedule_poll_if_needed(cx);
     cx.notify();
     true
+}
+
+fn clear_launcher_for_mode_switch(
+    app: &mut SaioApp,
+    index: usize,
+    plan: bool,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) {
+    let state = &mut app.projects[index].screens.threads;
+    state.draft_plan_mode = plan;
+    state.prompt.clear();
+    state.context_picker = Default::default();
+    state.file_picker.close(None, false);
+    if let (Some(window), Some(input)) =
+        (window, state.prompt_input.as_ref().map(|(e, _)| e.clone()))
+    {
+        input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+    }
+    cx.notify();
 }
 
 /// Sends a follow-up message in the currently selected thread.
@@ -133,17 +271,67 @@ pub(crate) fn send_reply(
     let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
         return false;
     };
-    let text = app.projects[index]
+    let raw_text = app.projects[index]
         .screens
         .threads
         .current_reply_draft()
         .trim()
         .to_owned();
-    if text.is_empty() {
+    if raw_text.is_empty() {
         app.toasts
             .push(app.locale.text("error.empty_message"), Tone::Warning);
         cx.notify();
         return false;
+    }
+    let (desired_plan, text) = match parse_slash_command(&raw_text) {
+        SlashCommand::PlanOnly => {
+            if set_plan_mode(app, index, true, cx) {
+                clear_reply_for_mode_switch(app, index, &thread_id, window, cx);
+            } else if app.projects[index].threads.is_some() {
+                app.toasts
+                    .push(app.locale.text("threads.plan.locked"), Tone::Warning);
+                cx.notify();
+            }
+            return false;
+        }
+        SlashCommand::BuildOnly => {
+            if set_plan_mode(app, index, false, cx) {
+                clear_reply_for_mode_switch(app, index, &thread_id, window, cx);
+            } else if app.projects[index].threads.is_some() {
+                app.toasts
+                    .push(app.locale.text("threads.plan.locked"), Tone::Warning);
+                cx.notify();
+            }
+            return false;
+        }
+        SlashCommand::PlanPrompt(rest) => (Some(true), rest.to_owned()),
+        SlashCommand::BuildPrompt(rest) => (Some(false), rest.to_owned()),
+        SlashCommand::None => (None, raw_text),
+    };
+    if app.projects[index].threads.is_none() {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if let Some(want_plan) = desired_plan {
+        let already_in_desired_mode = app.projects[index]
+            .screens
+            .threads
+            .cached_thread
+            .as_ref()
+            .filter(|(t, _, _)| t.id == thread_id)
+            .is_some_and(|(t, _, _)| {
+                !t.archived
+                    && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Interrupted)
+                    && (t.permission_mode == PermissionMode::Plan) == want_plan
+            });
+        if !already_in_desired_mode && !set_plan_mode(app, index, want_plan, cx) {
+            app.toasts
+                .push(app.locale.text("threads.plan.locked"), Tone::Warning);
+            cx.notify();
+            return false;
+        }
     }
     let attachments = app.projects[index]
         .screens
@@ -151,24 +339,13 @@ pub(crate) fn send_reply(
         .reply_attachments
         .remove(&thread_id)
         .unwrap_or_default();
-    let Some(supervisor) = &app.projects[index].threads else {
-        if !attachments.is_empty() {
-            app.projects[index]
-                .screens
-                .threads
-                .reply_attachments
-                .insert(thread_id, attachments);
-        }
-        app.toasts
-            .push(app.locale.text("threads.unavailable"), Tone::Danger);
-        cx.notify();
-        return false;
-    };
-    supervisor.send(ThreadCommand::SendMessage {
-        thread_id: thread_id.clone(),
-        text,
-        attachments,
-    });
+    if let Some(supervisor) = &app.projects[index].threads {
+        supervisor.send(ThreadCommand::SendMessage {
+            thread_id: thread_id.clone(),
+            text,
+            attachments,
+        });
+    }
     app.projects[index]
         .screens
         .threads
@@ -195,6 +372,29 @@ pub(crate) fn send_reply(
     app.schedule_poll_if_needed(cx);
     cx.notify();
     true
+}
+
+fn clear_reply_for_mode_switch(
+    app: &mut SaioApp,
+    index: usize,
+    thread_id: &str,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) {
+    let state = &mut app.projects[index].screens.threads;
+    state.reply_drafts.remove(thread_id);
+    state.file_picker.close(Some(thread_id.to_owned()), false);
+    state.context_picker = Default::default();
+    if let (Some(window), Some(input)) =
+        (window, state.reply_input.as_ref().map(|(e, _)| e.clone()))
+    {
+        input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+    }
+    state.problem = None;
+    cx.notify();
 }
 
 /// Queues a follow-up message on the currently selected thread.

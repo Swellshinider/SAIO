@@ -30,16 +30,17 @@ A sent message is saved and shown before the client starts, which can take sever
 the client does not start, the conversation shows the error and the next message tries again.
 Stop pressed while the client starts ends the turn without sending it.
 
-- **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
-  toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
-  The draft is optionally pre-filled and linked from an existing task with editable title,
-  description and acceptance criteria.
+- **Chat** mode: choose a model, agent profile, workspace (`Worktree` / `Local`) and optional
+  **Plan** mode toggle, in that toolbar order. Hover over each option in the workspace menu for a
+  tooltip explaining its effects. The draft is optionally pre-filled and linked from an existing
+  task with editable title, description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked thread with an embedded live run card.
 
-The profile determines permissions. One without file-write, file-delete, Git commit or Git push
-permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and `Auto` on Claude Code,
-within the profile and project policy.
+The profile determines default permissions. One without file-write, file-delete, Git commit or Git
+push permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and
+`Auto` on Claude Code, within the profile and project policy. Turning on **Plan** mode keeps turns
+read-only (`Plan`) until the operator approves a plan or exits Plan mode.
 
 ## Thread view
 
@@ -55,9 +56,9 @@ Opening a thread shows:
   reasoning formatted with SAIO's safe Markdown subset — headings, lists, tables, inline code
   and fenced code blocks with Copy, and no HTML, images or clickable links, see [safe
   Markdown](../security.md#safe-markdown) — plus plain-text tool calls, file diffs, one-time
-  inline approvals with policy denial reasons, live embedded workflow run cards synced with Runs
-  for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
-  extension).
+  inline approvals with policy denial reasons, inline plan approval cards, live embedded workflow
+  run cards synced with Runs for status, approvals, agent questions, cancel and resume, errors,
+  turn usage and budget-limit extension).
 
 A run card of a succeeded run shows the result below its steps: each agent step's summary, or a
 review's verdict and findings, as plain text. The card marks truncated results. A turn stopped
@@ -83,12 +84,13 @@ Tasks, and budget meters.
 
 ## Composer
 
-An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, agent and workspace.
-The toolbar ends with the
+An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, agent, workspace,
+**Plan** toggle and **Run workflow**. The toolbar ends with the
 [subscription usage](../architecture.md#providers) of the conversation's provider, when that
 native client is enabled.
-The model can be changed while the conversation is idle; the agent and workspace identify the
-conversation's fixed choices.
+The model and Plan mode can be changed while the conversation is idle; the workspace identifies the
+conversation's fixed choice, and approving a plan from a read-only agent profile can switch the
+conversation to a chosen writable agent profile.
 
 `Enter` sends by default, `Ctrl+Enter` (`Cmd+Enter` on macOS) adds a line, and `Shift+Enter`
 adds a line. App Settings → Conversations can invert the Enter and Ctrl/Cmd+Enter actions
@@ -101,10 +103,14 @@ The composer supports:
   bounded, redacted UTF-8 files up to the per-message maximum of App Settings → Conversations,
   default 8, shown as removable chips in the composer and read-only chips on messages and queued
   follow-ups).
-- `/` context autocomplete, grouped into Skills and Instructions. Picking a skill adds it
+- `/` autocomplete, grouped into **Commands** (`/plan`, `/build`), **Skills** and
+  **Instructions**. Picking `/plan` activates Plan mode and picking `/build` exits it, stripping
+  the `/...` token while keeping focus in the composer. Typing `/plan` or `/build` directly and
+  sending toggles Plan mode without sending an empty message; typing `/plan <message>` or
+  `/build <message>` switches mode before sending the message. Picking a skill adds it
   once to the conversation context; its selected entry shows the description in a tooltip on
   mouse hover or keyboard navigation. Instructions show explicit enabled/disabled states and
-  toggle the conversation's effective selection, including inherited instructions. Context
+  toggle the conversation's effective selection, including inherited instructions. Mode and context
   changes wait until execution is idle. Only skills explicitly selected in the conversation
   appear as chips above the message field, each with a remove button while execution is idle.
 - A persisted FIFO queued-messages panel above the composer (up to the maximum of App Settings
@@ -113,6 +119,28 @@ The composer supports:
   after a clean turn and pausing on Stop, failure, budget exhaustion or restart).
 - A **Run workflow** menu (reusing the thread's linked task or creating one from the draft or
   thread title).
+
+## Plan mode
+
+A conversation can run read-only planning turns before making changes. Activate Plan mode with the
+composer **Plan** toggle, `/plan` in `/` autocomplete, or a `/plan` prefix when sending. The
+composer highlights the **Plan** toggle and the Inspector lists `Plan` as the permission mode.
+
+While Plan mode is active, every turn runs read-only across all native clients (see
+[Permission modes and the effect gate](../security/sessions.md#permission-modes-and-the-effect-gate)).
+When a planning turn finishes cleanly, SAIO appends an inline **Plan ready for approval** card
+(`ThreadItemKind::PlanProposal`) to the stream with three actions:
+
+- **Approve & build** (`ThreadCommand::ApprovePlan`): exits Plan mode, switches the conversation
+  to the agent's default execution mode (`Ask` or `Auto`), reopens the session with write
+  permissions, and sends the implementation turn. When the conversation uses a read-only agent
+  profile, the card shows a **Build agent** dropdown of enabled writable profiles (or a warning
+  notice if none is enabled, disabling approval until one exists).
+- **Request changes**: focuses the reply composer while staying in Plan mode. Sending another
+  planning turn marks any earlier pending plan card as closed and appends a fresh card once the
+  revised turn finishes.
+- **Exit plan mode** (`ThreadCommand::DismissPlan`): marks the pending card as dismissed and
+  returns the conversation to the profile's default mode without starting a turn.
 
 ## Worktree and Local threads
 

@@ -36,6 +36,7 @@ mod events;
 mod finish;
 mod git;
 mod open;
+mod plan;
 mod prompt;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ mod turns;
 mod worker;
 
 use finish::*;
+use plan::update_pending_plan_proposals;
 use prompt::*;
 
 /// Conversation limits the user sets in App Settings. `ThreadSupervisor::set_limits` applies new
@@ -145,6 +147,20 @@ pub enum ThreadCommand {
     UpdateInstructions {
         thread_id: String,
         overrides: ThreadSkillOverrides,
+    },
+    SetPermissionMode {
+        thread_id: String,
+        mode: PermissionMode,
+    },
+    ApprovePlan {
+        thread_id: String,
+        proposal_id: String,
+        build_profile_id: Option<String>,
+        note: Option<String>,
+    },
+    DismissPlan {
+        thread_id: String,
+        proposal_id: String,
     },
     Stop {
         thread_id: String,
@@ -283,6 +299,7 @@ fn admits(command: &ThreadCommand) -> bool {
         command,
         ThreadCommand::StartThread { .. }
             | ThreadCommand::SendMessage { .. }
+            | ThreadCommand::ApprovePlan { .. }
             | ThreadCommand::QueueMessage {
                 auto_send_if_idle: true,
                 ..

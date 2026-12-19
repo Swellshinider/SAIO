@@ -7,6 +7,7 @@ mod attachments;
 mod git;
 mod history;
 mod instructions;
+mod plan;
 mod preamble;
 mod queue;
 mod supervisor;
@@ -48,6 +49,7 @@ fn create_input(profile_id: String, location: ExecutionLocation) -> ThreadCreate
         task_id: None,
         skill_overrides: Default::default(),
         instruction_overrides: Default::default(),
+        permission_mode: None,
     }
 }
 

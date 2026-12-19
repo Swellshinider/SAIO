@@ -161,6 +161,7 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -331,6 +332,7 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -383,6 +385,7 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -563,6 +566,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -680,6 +684,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -719,6 +724,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();

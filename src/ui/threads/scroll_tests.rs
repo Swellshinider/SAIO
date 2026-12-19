@@ -47,6 +47,7 @@ fn the_stream_reveals_matches_and_follows_the_end_only_from_the_end(cx: &mut Tes
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     // One turn each, so every call is a row of its own.

@@ -384,6 +384,22 @@ fn permission_modes_enforce_read_only_ask_and_auto() {
         evaluate_effect(&net_ok, &profile, &policy, PermissionMode::Auto, &dir.0),
         EffectDecision::Allow
     );
+
+    // Plan mode denies every side effect fail-closed with `plan_mode`, even on a writable profile.
+    let delete = ThreadApprovalAction::DeleteFile {
+        path: "src/lib.rs".into(),
+    };
+    let tool = ThreadApprovalAction::ToolCall {
+        tool: "custom".into(),
+        summary: "run".into(),
+    };
+    for action in [&write, &delete, &cmd, &net_ok, &tool] {
+        assert_eq!(
+            evaluate_effect(action, &profile, &policy, PermissionMode::Plan, &dir.0),
+            EffectDecision::PolicyDenied("plan_mode"),
+            "Plan mode must deny {action:?}"
+        );
+    }
 }
 
 #[test]

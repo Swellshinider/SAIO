@@ -4,6 +4,7 @@ use super::actions::send_reply;
 use super::composer::{render_char_limit_hint, render_composer_attachments};
 use super::context_picker::render_context_summary;
 use super::inputs::send_tooltip;
+use super::plan_card::render_plan_toggle;
 use super::*;
 use crate::theme::px;
 
@@ -358,6 +359,27 @@ pub(super) fn render_reply_composer_card(
                 .text(&format!("threads.location.{}", thread.location.key()))
                 .to_owned(),
         );
+    let in_plan = thread.permission_mode == PermissionMode::Plan;
+    let plan_disabled = thread.status.is_active()
+        || thread.archived
+        || !matches!(
+            thread.status,
+            ThreadStatus::Idle | ThreadStatus::Interrupted
+        )
+        || app.projects[index].threads.is_none();
+    let plan_locked_tip = thread
+        .status
+        .is_active()
+        .then(|| locale.text("threads.plan.locked").to_owned());
+    let plan_toggle = render_plan_toggle(
+        "thread-reply-plan",
+        in_plan,
+        plan_disabled,
+        plan_locked_tip,
+        app.projects[index].root.clone(),
+        locale,
+        cx,
+    );
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
     let usage_chip = app.projects[index]
@@ -405,6 +427,7 @@ pub(super) fn render_reply_composer_card(
                         .child(model_selector)
                         .child(agent_indicator)
                         .child(location_indicator)
+                        .child(plan_toggle)
                         .child(workflow_selector)
                         .children(usage_chip),
                 )

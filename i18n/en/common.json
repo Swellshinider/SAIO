@@ -260,6 +260,7 @@
   "error.memory_text_required": "A memory entry needs some text.",
   "error.memory_text_too_long": "A memory entry holds at most 2000 characters.",
   "error.memory_full": "Project memory holds at most 200 entries. Remove one first.",
+  "error.plan_profile_read_only": "Choose an agent profile with write permission to build this plan.",
   "error.skill_name_required": "Enter a skill name.",
   "error.instruction_name_required": "Enter an instruction name.",
   "error.instruction_name_too_long": "Instruction names support up to 120 characters.",

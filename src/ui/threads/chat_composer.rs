@@ -6,6 +6,7 @@ use super::composer::{
 };
 use super::context_picker::{render_context_picker, render_context_summary};
 use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
+use super::plan_card::render_plan_toggle;
 use super::*;
 use crate::theme::px;
 use gpui_kit::component::tooltip::Tooltip;
@@ -39,9 +40,14 @@ pub(super) fn render_chat_launcher_composer(
     if let Some(ref p) = picked {
         app.projects[index].screens.threads.selected_profile = Some(p.id.clone());
     }
-    let effective_mode = picked
-        .as_ref()
-        .map_or(PermissionMode::ReadOnly, PermissionMode::default_for);
+    let draft_plan_mode = app.projects[index].screens.threads.draft_plan_mode;
+    let effective_mode = if draft_plan_mode {
+        PermissionMode::Plan
+    } else {
+        picked
+            .as_ref()
+            .map_or(PermissionMode::ReadOnly, PermissionMode::default_for)
+    };
     let location = app.projects[index].screens.threads.location;
     let model_override = app.projects[index].screens.threads.model_override.clone();
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
@@ -232,6 +238,16 @@ pub(super) fn render_chat_launcher_composer(
             }
             menu
         });
+
+    let plan_toggle = render_plan_toggle(
+        "thread-composer-plan",
+        draft_plan_mode,
+        pending_start,
+        pending_start.then(|| locale.text("threads.plan.locked").to_owned()),
+        root.clone(),
+        locale,
+        cx,
+    );
 
     let root_send = root.clone();
     let mut send_tip = send_tooltip(
@@ -448,7 +464,8 @@ pub(super) fn render_chat_launcher_composer(
                                 .min_w_0()
                                 .child(model_selector)
                                 .child(agent_selector)
-                                .child(loc_selector),
+                                .child(loc_selector)
+                                .child(plan_toggle),
                         )
                         .child(
                             h_flex()

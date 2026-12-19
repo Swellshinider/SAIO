@@ -81,6 +81,10 @@ pub struct ScriptedSessions {
     pub hold_open: AtomicBool,
     /// The folder of each session opened, in order.
     pub workdirs: Mutex<Vec<PathBuf>>,
+    /// The permission mode of each session opened, in order.
+    pub opened_modes: Mutex<Vec<PermissionMode>>,
+    /// The profile ID of each session opened, in order.
+    pub opened_profiles: Mutex<Vec<String>>,
     /// Whether each session opened, in order, was given the project memory tool.
     pub memory: Mutex<Vec<bool>>,
     /// The backend cannot open sessions at all, as the real one today.

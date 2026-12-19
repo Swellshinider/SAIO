@@ -18,6 +18,7 @@ fn thread_records_only_a_safe_base_branch_when_its_tree_is_first_made() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             })
             .unwrap();
         let supervisor = ThreadSupervisor::spawn(

@@ -210,6 +210,13 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
                 let card = locale.format("threads.run_card", &[("id", &clean_line(run_id))]);
                 let _ = writeln!(block, "- {card}\n");
             }
+            ThreadItemKind::PlanProposal { status, .. } => {
+                let plan_label = locale.text("threads.export.plan");
+                let status_label = locale
+                    .text(&format!("threads.plan.status.{}", status.key()))
+                    .to_owned();
+                let _ = writeln!(block, "- {plan_label} [{status_label}]\n");
+            }
             ThreadItemKind::Error { code, detail } => {
                 let code_clean = clean_line(code);
                 let code_key = format!("error.{code_clean}");
@@ -373,8 +380,8 @@ fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
 mod tests {
     use super::*;
     use crate::model::{
-        ExecutionLocation, FileAttachment, FileChangeKind, PermissionMode, ThreadBudget,
-        ThreadStatus, ThreadUsage, ToolItemState,
+        ExecutionLocation, FileAttachment, FileChangeKind, PermissionMode, PlanProposalStatus,
+        ThreadBudget, ThreadStatus, ThreadUsage, ToolItemState,
     };
 
     fn sample_thread() -> Thread {
@@ -466,6 +473,20 @@ mod tests {
                     diff: Some("+secret".into()),
                 },
             },
+            ThreadItem {
+                id: "ti-5".into(),
+                thread_id: "th-1".into(),
+                turn: 1,
+                seq: 5,
+                created_at: "2026-12-09T08:04:00Z".into(),
+                kind: ThreadItemKind::PlanProposal {
+                    proposal_id: "pp-1".into(),
+                    turn: 1,
+                    status: PlanProposalStatus::Approved,
+                    decided_at: Some("2026-12-09T08:04:30Z".into()),
+                    build_profile_id: Some("ag-1".into()),
+                },
+            },
         ];
 
         let md = format_thread_markdown(&thread, &items, Locale::English);
@@ -479,6 +500,7 @@ mod tests {
         assert!(md.contains("`src/main.rs`"));
         assert!(md.contains("`saio/th-1/th-1`"));
         assert!(md.contains("Tool `Read`"));
+        assert!(md.contains("- Plan [Approved]"));
 
         // Non-English exports use localized Status, Updated, and Tool labels.
         let pt_md = format_thread_markdown(&thread, &items, Locale::PortugueseBrazil);

@@ -69,6 +69,9 @@ pub fn evaluate_effect(
             if mode == PermissionMode::ReadOnly {
                 return EffectDecision::PolicyDenied("read_only_mode");
             }
+            if mode == PermissionMode::Plan {
+                return EffectDecision::PolicyDenied("plan_mode");
+            }
             // An opaque ToolCall cannot be checked against file/net/exec rules: an assigned
             // custom tool whose command clears policy runs in Auto, anything else in Auto is
             // settled by the policy's escalation default, and Ask always asks.
@@ -91,6 +94,7 @@ pub fn evaluate_effect(
 fn decide_by_mode(mode: PermissionMode) -> EffectDecision {
     match mode {
         PermissionMode::ReadOnly => EffectDecision::PolicyDenied("read_only_mode"),
+        PermissionMode::Plan => EffectDecision::PolicyDenied("plan_mode"),
         PermissionMode::Ask => EffectDecision::Ask,
         PermissionMode::Auto => EffectDecision::Allow,
     }

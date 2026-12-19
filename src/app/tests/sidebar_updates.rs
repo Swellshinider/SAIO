@@ -67,6 +67,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     seed_a
@@ -93,6 +94,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     seed_a.ws.store.archive_thread(&th_a_archived.id).unwrap();
@@ -106,6 +108,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
 

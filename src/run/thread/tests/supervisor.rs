@@ -47,6 +47,7 @@ fn multi_turn_streaming_tools_files_and_secret_redaction() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -141,6 +142,7 @@ fn a_client_that_does_not_open_leaves_the_message_and_the_error_in_the_conversat
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "Keep my prompt!".into(),
         attachments: Vec::new(),
@@ -200,6 +202,7 @@ fn a_conversation_is_saved_and_announced_while_its_client_is_still_opening() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "Hello".into(),
         attachments: Vec::new(),
@@ -243,6 +246,7 @@ fn stop_pressed_while_the_client_opens_ends_the_turn_unsent() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "Hello".into(),
         attachments: Vec::new(),
@@ -315,6 +319,7 @@ fn policy_escalation_approval_stale_reply_and_path_denial() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -417,6 +422,7 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -498,6 +504,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -513,6 +520,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -652,6 +660,7 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
         attachments: Vec::new(),
@@ -765,6 +774,7 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -845,6 +855,7 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();

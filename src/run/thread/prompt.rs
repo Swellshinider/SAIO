@@ -72,6 +72,13 @@ pub(super) fn build_session_preamble_with_guidance(
             "\nPermission mode: Read-only. Read and search files only; do NOT attempt to edit, \
              write, or delete files or run shell commands. Analyze, answer, or propose a plan instead.",
         ),
+        PermissionMode::Plan => text.push_str(
+            "\nPermission mode: Plan (read-only). Explore the codebase by reading and searching \
+             files, ask clarifying questions if needed, and output a clear, structured \
+             implementation plan in Markdown (goal, affected files, ordered steps, and \
+             verification). File edits, deletes, and mutating commands are blocked until the \
+             operator approves the plan.",
+        ),
         PermissionMode::Ask | PermissionMode::Auto => {
             text.push_str(match mode {
                 PermissionMode::Ask => {

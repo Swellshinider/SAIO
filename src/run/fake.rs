@@ -423,6 +423,16 @@ impl Backend for Scripted {
             .lock()
             .unwrap()
             .push(config.workdir.clone());
+        self.sessions
+            .opened_modes
+            .lock()
+            .unwrap()
+            .push(config.permission_mode);
+        self.sessions
+            .opened_profiles
+            .lock()
+            .unwrap()
+            .push(config.profile.id.clone());
         self.sessions.memory.lock().unwrap().push(config.memory);
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {

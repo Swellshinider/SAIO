@@ -275,6 +275,34 @@ impl Worker {
                     Err(err) => self.emit_failed(Some(&thread_id), err, None),
                 }
             }
+            ThreadCommand::SetPermissionMode { thread_id, mode } => {
+                if let Err(err) = self.set_permission_mode(&thread_id, mode) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::ApprovePlan {
+                thread_id,
+                proposal_id,
+                build_profile_id,
+                note,
+            } => {
+                if let Err(err) = self.approve_plan(
+                    &thread_id,
+                    &proposal_id,
+                    build_profile_id.as_deref(),
+                    note.as_deref(),
+                ) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::DismissPlan {
+                thread_id,
+                proposal_id,
+            } => {
+                if let Err(err) = self.dismiss_plan(&thread_id, &proposal_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
             ThreadCommand::Stop { thread_id } => {
                 if let Err(err) = self.stop_turn(&thread_id) {
                     self.emit_failed(Some(&thread_id), err, None);

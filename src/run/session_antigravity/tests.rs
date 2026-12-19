@@ -2,6 +2,7 @@
 //! answers come from a closure.
 
 use super::*;
+use crate::model::PermissionMode;
 
 const SESSION: &str = "sess-1";
 
@@ -700,4 +701,54 @@ fn a_command_runs_in_the_workspace_and_shows_a_folder_below_it() {
     let outside = std::env::temp_dir().to_string_lossy().into_owned();
     assert_eq!(run(outside), None);
     assert_eq!(run(work.path("src/../..")), None);
+}
+
+#[test]
+fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
+    let work = Work::new("plan-hooks");
+    let controls = Controls {
+        read: true,
+        write: true,
+        shell: true,
+        web: true,
+        allow: vec![],
+        deny: vec![],
+        codex_off: vec![],
+    };
+    let plan_files = work.0.join("plan-home");
+    let ro_files = work.0.join("ro-home");
+    let rw_files = work.0.join("rw-home");
+
+    prepare(
+        &plan_files,
+        false,
+        &controls,
+        PermissionMode::Plan.is_read_only(),
+        false,
+    )
+    .unwrap();
+    prepare(
+        &ro_files,
+        false,
+        &controls,
+        PermissionMode::ReadOnly.is_read_only(),
+        false,
+    )
+    .unwrap();
+    prepare(
+        &rw_files,
+        false,
+        &controls,
+        PermissionMode::Auto.is_read_only(),
+        false,
+    )
+    .unwrap();
+
+    let plan_hooks = std::fs::read_to_string(plan_files.join("agy/config/hooks.json")).unwrap();
+    let ro_hooks = std::fs::read_to_string(ro_files.join("agy/config/hooks.json")).unwrap();
+    let rw_hooks = std::fs::read_to_string(rw_files.join("agy/config/hooks.json")).unwrap();
+    assert_eq!(plan_hooks, ro_hooks);
+    assert_ne!(plan_hooks, rw_hooks);
+    assert!(plan_hooks.contains("write_to_file"));
+    assert!(plan_hooks.contains("run_command"));
 }

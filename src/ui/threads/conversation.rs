@@ -193,7 +193,9 @@ pub(crate) fn matching_item_indices(items: &[ThreadItem], query: &str) -> Vec<us
                     format!("{branch} {}", detail.as_deref().unwrap_or_default())
                 }
                 ThreadItemKind::RunCard { run_id } => run_id.clone(),
-                ThreadItemKind::TurnSummary { .. } => return None,
+                ThreadItemKind::PlanProposal { .. } | ThreadItemKind::TurnSummary { .. } => {
+                    return None;
+                }
             };
             let lower = haystack.to_lowercase();
             terms

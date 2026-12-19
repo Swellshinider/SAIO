@@ -14,6 +14,7 @@ fn thread_changes_notices_route_and_idle_git_jobs_need_attention(cx: &mut TestAp
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     seed.ws

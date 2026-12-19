@@ -143,13 +143,13 @@ pub(super) fn open(
     }))
 }
 
-/// The Claude Code tools for what the controls allow. Read-only mode keeps the readers only.
+/// The Claude Code tools for what the controls allow. Read-only and Plan modes keep the readers only.
 fn tools(controls: &Controls, mode: PermissionMode) -> Vec<&'static str> {
     let mut tools = Vec::new();
     if controls.read {
         tools.extend(READ_TOOLS);
     }
-    if mode == PermissionMode::ReadOnly {
+    if mode.is_read_only() {
         return tools;
     }
     if controls.write {
@@ -664,7 +664,7 @@ impl InteractiveSession for ClaudeSession {
 
 /// Claude Code starts with the same tool list and settings file for `Ask` and `Auto`, while
 /// `ThreadSupervisor` enforces `permission_mode` on every `can_use_tool` request. Transitions
-/// involving `ReadOnly` change the allowed tool list and must restart the client process.
+/// involving `ReadOnly` or `Plan` change the allowed tool list and must restart the client process.
 fn claude_supports_mode_switch(from: PermissionMode, to: PermissionMode) -> bool {
     matches!(
         (from, to),

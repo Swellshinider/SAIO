@@ -20,6 +20,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
@@ -41,6 +42,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
@@ -212,6 +214,7 @@ fn a_stored_stage_card_is_left_out_of_the_transcript_and_deleted_with_it() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let row = serde_json::json!({
@@ -254,6 +257,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let th_a2 = store
@@ -265,6 +269,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     store.archive_thread(&th_a2.id).unwrap();
@@ -277,6 +282,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             task_id: Some(task_b.id.clone()),
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
 
@@ -298,6 +304,7 @@ fn queued_messages_backward_compat_preserved_on_interrupt_and_cleared_on_archive
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     assert!(th.queued_messages.is_empty());
@@ -352,6 +359,7 @@ fn unarchive_restores_idle_or_budget_exceeded_and_refuses_active_threads() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
 
@@ -422,6 +430,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             task_id: Some(task.id.clone()),
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let archived_th = store
@@ -433,6 +442,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     store
@@ -513,6 +523,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     let expanding = format!("{} needle AÇÃO", "İ".repeat(130));
@@ -559,6 +570,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         })
         .unwrap();
     store.archive_thread(&old_archived.id).unwrap();
@@ -572,6 +584,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             })
             .unwrap();
     }
@@ -603,6 +616,7 @@ fn delete_removes_the_thread_and_its_transcript_only() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             })
             .unwrap()
     };
@@ -640,4 +654,50 @@ fn delete_removes_the_thread_and_its_transcript_only() {
         Error::Validation("thread_active")
     );
     assert!(store.thread(&running.id).is_ok());
+}
+
+#[test]
+fn build_thread_respects_plan_mode_and_stays_fail_closed_for_read_only_profiles() {
+    let store = memory();
+    let mut ro_input = agent_input("Reader", "reviewer");
+    ro_input.permissions.filesystem.write = false;
+    ro_input.permissions.filesystem.delete = false;
+    ro_input.permissions.shell_execute = false;
+    let ro_agent = store.create_agent(ro_input).unwrap();
+
+    // Starting in Plan mode is allowed even on a read-only profile.
+    let th_plan = store
+        .create_thread(ThreadCreate {
+            profile_id: ro_agent.id.clone(),
+            title: None,
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+            permission_mode: Some(PermissionMode::Plan),
+        })
+        .unwrap();
+    assert_eq!(th_plan.permission_mode, PermissionMode::Plan);
+
+    // Updating model controls preserves Plan mode.
+    let updated = store
+        .update_thread_controls(&th_plan.id, Some("opus".into()))
+        .unwrap();
+    assert_eq!(updated.permission_mode, PermissionMode::Plan);
+
+    // Asking for Auto on a read-only profile stays ReadOnly (fail-closed).
+    let th_auto_attempt = store
+        .create_thread(ThreadCreate {
+            profile_id: ro_agent.id,
+            title: None,
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+            permission_mode: Some(PermissionMode::Auto),
+        })
+        .unwrap();
+    assert_eq!(th_auto_attempt.permission_mode, PermissionMode::ReadOnly);
 }

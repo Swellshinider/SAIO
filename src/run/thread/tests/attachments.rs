@@ -29,6 +29,7 @@ fn start_thread_and_send_message_attach_files_without_persisting_contents() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "Explain src/main.rs".into(),
         attachments: vec!["src/main.rs".into()],
@@ -113,6 +114,7 @@ fn failed_attachment_admission_leaves_no_orphan_and_restores_draft() {
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
+            permission_mode: None,
         },
         text: "Read env".into(),
         attachments: vec![".env".into()],
@@ -167,6 +169,7 @@ fn queued_message_with_attachments_dispatches_and_list_files_and_history_work() 
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -278,6 +281,7 @@ fn unarchive_worktree_thread_resumes_branch_on_next_turn() {
                 task_id: None,
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
@@ -383,6 +387,7 @@ fn global_skills_inject_into_preamble_and_reopen_session_on_override_change() {
                 task_id: None,
                 skill_overrides: ThreadSkillOverrides::default(),
                 instruction_overrides: Default::default(),
+                permission_mode: None,
             },
         )
         .unwrap();
