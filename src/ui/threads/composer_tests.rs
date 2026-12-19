@@ -731,14 +731,12 @@ fn slash_commands_and_direct_plan_prefix_toggle_and_create_plan_thread(cx: &mut 
 
     // 1. `/` autocomplete exposes /plan and /build; confirming /plan strips token, enables Plan mode, keeps focus.
     assert!(visual_cx.debug_bounds("thread-composer-plan").is_some());
-    assert!(visual_cx.debug_bounds("composer-plan-banner").is_none());
     write_draft(&app, visual_cx, "/pl");
     assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
     assert!(visual_cx.debug_bounds("context-row-0").is_some());
     visual_cx.simulate_keystrokes("enter");
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("composer-context-picker").is_none());
-    assert!(visual_cx.debug_bounds("composer-plan-banner").is_some());
     visual_cx.update(|window, cx| {
         let state = &app.read(cx).projects[0].screens.threads;
         assert!(state.draft_plan_mode);
@@ -758,7 +756,6 @@ fn slash_commands_and_direct_plan_prefix_toggle_and_create_plan_thread(cx: &mut 
     assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
     visual_cx.simulate_keystrokes("enter");
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("composer-plan-banner").is_none());
     visual_cx.update(|_, cx| {
         let state = &app.read(cx).projects[0].screens.threads;
         assert!(!state.draft_plan_mode);

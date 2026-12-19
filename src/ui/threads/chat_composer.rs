@@ -6,7 +6,7 @@ use super::composer::{
 };
 use super::context_picker::{render_context_picker, render_context_summary};
 use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
-use super::plan_card::{render_plan_banner, render_plan_toggle};
+use super::plan_card::render_plan_toggle;
 use super::*;
 use crate::theme::px;
 use gpui_kit::component::tooltip::Tooltip;
@@ -343,7 +343,6 @@ pub(super) fn render_chat_launcher_composer(
             )
     });
 
-    let plan_banner = draft_plan_mode.then(|| render_plan_banner(locale, cx));
     let prompt_input = app.projects[index]
         .screens
         .threads
@@ -430,7 +429,6 @@ pub(super) fn render_chat_launcher_composer(
             theme::composer_card(cx)
                 .overflow_hidden()
                 .when_some(linked_banner, |card, banner| card.child(banner))
-                .when_some(plan_banner, |card, banner| card.child(banner))
                 .when_some(attachments_bar, |card, bar| card.child(bar))
                 .when_some(context_summary, |card, summary| card.child(summary))
                 .child(

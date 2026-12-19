@@ -1,4 +1,4 @@
-//! Inline Plan mode toggle, composer banner, and Plan Proposal approval card.
+//! Inline Plan mode toggle and Plan Proposal approval card.
 
 use std::path::PathBuf;
 
@@ -54,32 +54,6 @@ pub(super) fn render_plan_toggle(
             pill.bg(info.bg).border_1().border_color(info.border)
         })
         .child(btn)
-        .into_any_element()
-}
-
-/// Subtle header strip inside the composer card while Plan mode is active.
-pub(super) fn render_plan_banner(locale: Locale, cx: &App) -> AnyElement {
-    let s = theme::surfaces(cx);
-    let info = theme::tone_colors(Tone::Info, cx);
-    h_flex()
-        .debug_selector(|| "composer-plan-banner".into())
-        .w_full()
-        .px(px(14.0))
-        .py(px(6.0))
-        .bg(info.bg)
-        .border_b_1()
-        .border_color(s.border)
-        .items_center()
-        .gap(px(8.0))
-        .child(theme::status_dot(Tone::Info, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .text_color(info.fg)
-                .child(locale.text("threads.plan.active_hint").to_owned()),
-        )
         .into_any_element()
 }
 

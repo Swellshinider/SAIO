@@ -206,7 +206,6 @@
   "threads.plan.tooltip_inactive": "El modo Plan mantiene al agente en solo lectura hasta que apruebes su plan. Haz clic o escribe /plan.",
   "threads.plan.tooltip_active": "El modo Plan está activo (solo lectura). Haz clic o escribe /build para salir del modo Plan.",
   "threads.plan.locked": "Espera a que termine el turno antes de cambiar el modo Plan.",
-  "threads.plan.active_hint": "El modo Plan está activo — el agente puede leer archivos y proponer un plan, con la escritura bloqueada hasta que apruebes.",
   "threads.plan.ready_title": "Plan listo para aprobación",
   "threads.plan.ready_hint": "Revisa el plan de arriba. Al aprobar, sales del modo Plan y habilitas permisos de escritura para implementarlo.",
   "threads.plan.build_agent": "Agente de implementación",

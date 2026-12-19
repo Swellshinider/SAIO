@@ -824,7 +824,6 @@ fn plan_proposal_card_renders_pending_writable_readonly_and_resolved_states(
     });
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("thread-reply-plan").is_some());
-    assert!(visual_cx.debug_bounds("composer-plan-banner").is_some());
     assert!(visual_cx.debug_bounds("plan-proposal-prop-1").is_some());
     assert!(visual_cx.debug_bounds("plan-approve-prop-1").is_some());
     assert!(visual_cx.debug_bounds("plan-revise-prop-1").is_some());

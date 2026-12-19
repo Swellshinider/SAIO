@@ -124,7 +124,7 @@ The composer supports:
 
 A conversation can run read-only planning turns before making changes. Activate Plan mode with the
 composer **Plan** toggle, `/plan` in `/` autocomplete, or a `/plan` prefix when sending. The
-composer shows an active Plan banner and the Inspector lists `Plan` as the permission mode.
+composer highlights the **Plan** toggle and the Inspector lists `Plan` as the permission mode.
 
 While Plan mode is active, every turn runs read-only across all native clients (see
 [Permission modes and the effect gate](../security/sessions.md#permission-modes-and-the-effect-gate)).

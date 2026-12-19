@@ -198,7 +198,6 @@
   "threads.plan.tooltip_inactive": "Plan mode keeps the agent read-only until you approve its plan. Click or type /plan.",
   "threads.plan.tooltip_active": "Plan mode is active (read-only). Click or type /build to exit Plan mode.",
   "threads.plan.locked": "Wait for the turn to finish before changing Plan mode.",
-  "threads.plan.active_hint": "Plan mode is active — the agent can read files and propose a plan, with writes blocked until you approve.",
   "threads.plan.ready_title": "Plan ready for approval",
   "threads.plan.ready_hint": "Review the plan above. Approving exits Plan mode and enables write permissions to build it.",
   "threads.plan.build_agent": "Build agent",

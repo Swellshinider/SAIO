@@ -4,7 +4,7 @@ use super::actions::send_reply;
 use super::composer::{render_char_limit_hint, render_composer_attachments};
 use super::context_picker::render_context_summary;
 use super::inputs::send_tooltip;
-use super::plan_card::{render_plan_banner, render_plan_toggle};
+use super::plan_card::render_plan_toggle;
 use super::*;
 use crate::theme::px;
 
@@ -380,7 +380,6 @@ pub(super) fn render_reply_composer_card(
         locale,
         cx,
     );
-    let plan_banner = in_plan.then(|| render_plan_banner(locale, cx));
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
     let usage_chip = app.projects[index]
@@ -392,7 +391,6 @@ pub(super) fn render_reply_composer_card(
 
     theme::composer_card(cx)
         .overflow_hidden()
-        .when_some(plan_banner, |card, banner| card.child(banner))
         .when_some(attachments_bar, |card, bar| card.child(bar))
         .when_some(context_summary, |card, summary| card.child(summary))
         .child(
