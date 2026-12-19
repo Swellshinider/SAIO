@@ -247,3 +247,75 @@ fn dependency_edges_follow_the_cards_of_a_large_flow() {
     assert_eq!(edges.len(), 199);
     assert_eq!((edges[0].0.as_str(), edges[0].1.as_str()), ("n0", "n1"));
 }
+
+#[test]
+fn tab_cycling_walks_nodes_forward_and_backward() {
+    let mut ed =
+        crate::ui::workflows::Editing::from_definition(&crate::model::WorkflowDefinition {
+            id: "f1".into(),
+            name: "Flow".into(),
+            description: String::new(),
+            version: 1,
+            nodes: vec![node("a", &[]), node("b", &["a"]), node("c", &["b"])],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+            updated_at: String::new(),
+            versions: vec![],
+            layout: BTreeMap::new(),
+        });
+    assert!(cycle_selection(&mut ed, false));
+    assert_eq!(ed.selected.as_deref(), Some("a"));
+    assert!(cycle_selection(&mut ed, false));
+    assert_eq!(ed.selected.as_deref(), Some("b"));
+    assert!(cycle_selection(&mut ed, false));
+    assert_eq!(ed.selected.as_deref(), Some("c"));
+    assert!(cycle_selection(&mut ed, false));
+    assert_eq!(ed.selected.as_deref(), Some("a"));
+    assert!(cycle_selection(&mut ed, true));
+    assert_eq!(ed.selected.as_deref(), Some("c"));
+}
+
+#[test]
+fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
+    let mut build = node("build", &[]);
+    build.kind = NodeKind::Agent;
+    let mut check = node("check", &["build"]);
+    check.kind = NodeKind::Condition;
+    check.config.condition = crate::model::ConditionConfig {
+        mode: crate::model::ConditionMode::Rule,
+        rule: crate::model::ConditionRule::ReviewApproved,
+        criteria: String::new(),
+        branches: vec![
+            crate::model::ConditionBranch {
+                label: "Approved".into(),
+                when: "approved".into(),
+                target: "ship".into(),
+                max_loops: None,
+            },
+            crate::model::ConditionBranch {
+                label: "Needs fixes".into(),
+                when: "changes_requested".into(),
+                target: "build".into(),
+                max_loops: Some(2),
+            },
+        ],
+    };
+    let ship = node("ship", &["check"]);
+    let text = mermaid(&form(&[build, check, ship], vec![]));
+    assert!(text.contains("n1{\"check \u{b7} condition\"}"), "{text}");
+    assert!(text.contains("n1 -->|Approved| n2"), "{text}");
+    assert!(text.contains("n1 -.->|Needs fixes \u{d7}2| n0"), "{text}");
+}
+
+#[test]
+fn add_groups_categorizes_steps_and_excludes_orchestrator_decision() {
+    let groups = add_groups(&[], Locale::English);
+    assert_eq!(groups.len(), 3);
+    let all_kinds: Vec<NodeKind> = groups
+        .iter()
+        .flat_map(|g| g.items.iter().map(|i| i.kind))
+        .collect();
+    assert!(all_kinds.contains(&NodeKind::Condition));
+    assert!(all_kinds.contains(&NodeKind::DynamicFanout));
+    assert!(!all_kinds.contains(&NodeKind::OrchestratorDecision));
+}

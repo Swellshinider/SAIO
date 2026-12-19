@@ -101,7 +101,7 @@ src/run/backend.rs the real backend: Claude Code, Codex and Antigravity clients,
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
 src/run/agent/antigravity.rs  Antigravity's configuration folder, hook and repository check
 src/run/report.rs  the versioned report formats and their schemas
-src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and how many instances a node runs
+src/run/dynamic.rs the dynamic nodes: Split plan, Condition (IF) routing (`src/run/dynamic/condition.rs`), orchestrator decisions and spawn policies
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
@@ -210,19 +210,22 @@ a project that overlaps gets no recovery profile.
 
 ## Workflow definitions and the engine
 
-A workflow definition is a graph of nodes with agent profiles, spawn limits, failure
-handling, approval gates and bounded rework edges. `src/flow.rs` validates it: no cycles,
-a final step, bounded rework, stage concurrency within the flow's limit, known agent profiles
-and valid spawn settings. A
-definition with errors cannot be saved. A disconnected graph, a disabled profile and a worker
-without a planner and an approval before it are warnings, which do not block saving.
+A workflow definition is a graph of nodes with agent profiles, spawn limits, conditional branches
+(`Condition`), failure handling, approval gates and bounded rework loops. `src/flow.rs` validates
+it: no cycles, a final step, bounded rework (both flow-level rework edges and ancestor-targeting
+condition branches), valid condition branches and profiles, stage concurrency within the flow's
+limit, known agent profiles and valid spawn settings. A definition with errors cannot be saved. A
+disconnected graph, a disabled profile and a worker without a planner and an approval before it
+are warnings, which do not block saving.
 
-The workflow editor (`src/ui/workflows.rs`) caches what it derives so panning, zooming and
-dragging stay cheap. It validates the definition again only after an edit or a change of the
-global agents. The canvas (`src/ui/workflows/canvas.rs`) rebuilds its scene geometry (cards,
-edges, rework arcs and cycles) only after an edit, a card move, a change of the global agents
-or a change of language, and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in
-`paint.rs`) by widening the dot spacing when the view is zoomed out.
+The workflow editor (`src/ui/workflows.rs`, with step communication derivation in
+`src/ui/workflows/handoff.rs` and the condition editor in `src/ui/workflows/condition_inspector.rs`)
+caches what it derives so panning, zooming and dragging stay cheap. It validates the definition
+again only after an edit or a change of the global agents. The canvas (`src/ui/workflows/canvas.rs`)
+rebuilds its scene geometry (cards, edges, midpoint branch and handoff badges, rework arcs and
+cycles) only after an edit, a card move, a change of the global agents or a change of language,
+and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in `paint.rs`) by widening the dot
+spacing when the view is zoomed out.
 
 The workflow engine that runs definitions is specified in the
 [workflow runner](agents/runner.md). It runs on its own thread in this process, with

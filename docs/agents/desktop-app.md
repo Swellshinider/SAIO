@@ -240,24 +240,52 @@ workflow's status (Ready, Has warnings, Needs fixes, from the same validation as
 steps grouped by depth and the global agents it uses. Clicking a card opens it in the editor.
 While the pointer is over a card it shows **Duplicate**, which opens an unsaved copy in the
 editor, and a red trash button, which asks in a confirmation modal before deleting the workflow
-from `saio.db`. **New workflow** starts a blank one. Past runs keep their own copy of the
-definition, so deleting a workflow leaves them unchanged, and the starter workflow is seeded only
-once, so deleting every workflow does not bring it back.
+from `saio.db`. **New workflow** opens a menu to start from a **Blank workflow** or a template
+(**Plan, build & review** or **Conditional routing (Agent A / Agent B)**, built in
+`src/defaults.rs`). Past runs keep their own copy of the definition, so deleting a workflow leaves
+them unchanged, and the starter workflow is seeded only once, so deleting every workflow does not
+bring it back.
 
-The editor draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn
-policy and an issue marker) that can be dragged, and the dependencies are arrows. Drag from the
-dot on a card's right side to another card to make that card wait for it, click an arrow and
-press Delete (or use the right-click menu) to remove it, and add a step from the toolbar or the
-right-click menu, where each enabled agent and each other kind is one entry. The canvas pans,
-zooms (Ctrl+scroll), fits the view and lays the steps out again. The arrows on a cycle are drawn
-red, and the step the cycle starts at gets the red border. Rework edges are dashed arcs and are
-edited in the side panel.
+The editor draws the workflow on a canvas: each step is a card (its id, kind, communication hint,
+spawn summary when an Agent runs multiple or dynamic instances, and an issue marker) that can be
+dragged, and dependencies are arrows with midpoint pills on **Condition (IF)** branches and key
+data handoffs (`Plan`, `1 per item`, `Branch`). Drag from the dot on a card's right side to
+another card to connect them; dragging from a **Condition (IF)** card binds an unassigned branch
+(or appends a branch in AI decision mode) and creates a bounded rework arc when dropped on an
+earlier step. Click an arrow and press Delete (or use the right-click menu) to remove it. Add a
+step from the toolbar or the right-click menu, grouped under **Agents**, **Flow control**
+(**Condition (IF)**, **Human approval**, **Split plan**, **Join**) and **Tests & Git** (**Test
+pipeline**, **Integrate branches**, **Git & PR**). `Tab` and `Shift+Tab` cycle selection across
+cards on the canvas. The canvas pans, zooms (Ctrl+scroll), fits the view and lays the steps out
+again. The arrows on a cycle are drawn red, and the step the cycle starts at gets the red border.
+Flow-level rework edges and ancestor-targeting **Condition (IF)** branches paint as dashed arcs
+with loop badges.
 
-Clicking a card opens its form in a side panel, and with nothing selected the panel shows the
-issues, a list of the steps (a button each, so the steps can be reached from the keyboard), the
-name and description, the settings and the rework edges. A step's form also moves it earlier or
-later in the list: the position on the canvas does not matter to a run, but the order does, since
-the earlier of several ready steps starts first when the agent limit is reached.
+Clicking a card opens its form in the side panel; with nothing selected, the panel shows
+validation issues (clickable to focus the affected card), workflow name and description, limits
+and behavior, and rework loops (including read-only click-to-select summaries of rework loops
+configured on **Condition (IF)** branches). Each step form opens with a **How this step
+communicates** card showing what the step **Receives** (upstream outputs, incoming rework
+feedback and worktree isolation) and **Produces**, followed by controls specific to that step's
+kind:
+
+- **Agent** steps configure the agent profile and **Execution** mode (**Single agent (1)**,
+  **Parallel — one per plan item**, **Multiple fixed instances**, **Orchestrator decides** or
+  **Conditional**), revealing **Min instances**, **Max instances** and **Concurrency cap** only
+  when multiple or dynamic instances apply.
+- **Condition (IF)** steps choose **Rule on previous step** (**Review approved?**, **Tests /
+  checks passed?**, **Agent decision**) or **AI decision** (using a previous decision agent or an
+  inline router agent profile with **Routing criteria**), and edit branches (**Label**, **When**,
+  **Go to** target or **Finish workflow**, and **Max loops** for ancestor targets). Selecting a
+  branch target keeps forward dependencies and ancestor rework loops synchronized automatically.
+- **Split plan** (`DynamicFanout`), **Human approval**, **Integration**, **Join**, **Test
+  pipeline** and **Source control** steps display only their own settings and explanatory notes.
+- Secondary controls (**Timeout (seconds)**, **On failure**, **Retries**, **Ask for approval
+  before this step** and **Waits for** checkboxes) sit inside a collapsible **Advanced** section.
+
+A step's form also moves it earlier or later in the list: the position on the canvas does not
+matter to a run, but the order does, since the earlier of several ready steps starts first when
+the agent limit is reached.
 
 Leave **Timeout (seconds)** empty to give the step no timeout of its own. The first stepper
 click on an empty field sets it to 1800 seconds. The
@@ -271,7 +299,8 @@ for approval before this step**.
 
 Issues update as the operator edits. Errors block saving, warnings do not. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
-laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.
+laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart, drawing
+**Condition (IF)** nodes as `{...}` diamonds with branch labels on edges.
 
 ### Memory
 

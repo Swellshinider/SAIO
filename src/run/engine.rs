@@ -38,9 +38,10 @@ pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
-    concurrency_limit, cumulative_cost, dependencies_done, feedback_for, findings_text, flow_node,
-    live, max_questions, node_actor, over, pause_instance, questions_available, spent,
-    upstream_reports, writer_branches, writes,
+    concurrency_limit, condition_rework_feedback, cumulative_cost, dependencies_done, feedback_for,
+    findings_text, flow_node, has_downstream_checks_condition, has_downstream_review_condition,
+    is_condition_agent, live, max_questions, node_actor, over, pause_instance, questions_available,
+    spent, upstream_reports, writer_branches, writes,
 };
 pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};

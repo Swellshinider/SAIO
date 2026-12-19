@@ -321,7 +321,19 @@ pub(super) fn build_dynamic_steps(locale: Locale, run: &Run) -> Vec<DynamicStepV
         .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
         .map(|node| {
             let decision = node.decision.as_ref().map(|d| {
-                let choice = shown(&d.choice, SHOWN_TITLE);
+                let branch_label = run
+                    .flow_node(&node.node_id)
+                    .filter(|n| n.kind == NodeKind::Condition)
+                    .and_then(|n| {
+                        n.config
+                            .condition
+                            .branches
+                            .iter()
+                            .find(|b| b.when == d.choice && !b.label.trim().is_empty())
+                            .map(|b| b.label.as_str())
+                    })
+                    .unwrap_or(&d.choice);
+                let choice = shown(branch_label, SHOWN_TITLE);
                 match d.count {
                     Some(count) => locale.format(
                         "runs.dynamic.decision_count",

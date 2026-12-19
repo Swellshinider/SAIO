@@ -100,7 +100,8 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Join | Succeeds when all dependencies have. |
 | Integration | Builds the run branch from the base commit and merges the worker branches into it. |
 | SourceControl | Pushes the run branch, opens a pull request with `gh` and, when set to, merges it. Each asks for its own approval unless the step skips approvals. |
-| DynamicFanout | Reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
+| DynamicFanout | Split plan: reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
+| Condition | Condition (IF): evaluates a rule (`ReviewApproved`, `ChecksPassed`, `DecisionChoice`) or runs an inline read-only router agent (`AgentDecision`), activates the matching branch (or bounded ancestor rework loop), and skips unchosen branches. |
 | OrchestratorDecision | Reads the decision of the orchestrator before it, checks it against its options and records the choice (and a count). It starts no agent and ends at once. |
 
 A node with the `Fixed` policy runs exactly `min_instances` instances (at least one).
@@ -146,10 +147,12 @@ nodes](dynamic-nodes.md#dynamic-nodes).
   - A native client turn with a recovery profile can wait for the operator after a client
     failure. See [Recovery](#recovery).
 - **Rework.**
-  - When a `ReviewReport` says `changes_requested`, the run follows the rework edge from that
-    node. It resets the target and every node downstream of it to `pending` and counts one loop.
-    At the edge's `max_loops` the review blocks the run instead.
-  - With no rework edge, a request for changes blocks the node as `changes_requested`. When a
+  - Rework loops are triggered either by a flow-level `rework_edges` entry on a `ReviewReport`
+    `changes_requested` verdict, or by an ancestor-targeting branch on a `Condition` node.
+  - Following a rework loop resets the target and every node downstream of it to `pending` and
+    counts one loop. At `max_loops` the step blocks the run with `rework_exhausted`.
+  - When a reviewer returns `changes_requested` with neither a flow-level rework edge nor a
+    downstream `Condition` handling it, the review node blocks as `changes_requested`. When a
     node has several rework edges, the first with loops left is used. Every loop starts its
     nodes fresh, retries included.
   - What the reviewer asked for is kept on the run (`rework_notes`, the findings as lines of
@@ -475,11 +478,15 @@ agents Planner (`Planner`, read-only, `PlanReport.v1`), Builder (`Worker`, may w
 delete, `WorkerReport.v1`, up to 4 instances) and Reviewer (`Reviewer`, read-only,
 `ReviewReport.v1`), and the global workflow "Plan, build, review", made in `src/defaults.rs`:
 
-`plan` (Planner) -> `approve_plan` (human approval) -> `fanout` -> `build` (Builder,
-`per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer), with a rework edge
-`review` -> `build` of at most 2 loops. It has no test or source control step, because test
+`plan` (Planner) -> `approve_plan` (human approval) -> `split_plan` (Split plan / `DynamicFanout`)
+-> `build` (Builder, `per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer) ->
+`review_check` (`Condition`, `ReviewApproved`: **Approved** finishes the workflow, **Needs fixes**
+loops back to `build` up to 2 times). It has no test or source control step, because test
 commands belong to the project and a pull request needs `gh`: the run ends on its local branch.
-A plan of more than 4 items blocks the fan-out with `too_many_items`, and Retry plans again.
+A plan of more than 4 items blocks `build` with `too_many_items`, and Retry plans again.
+
+`src/defaults.rs` also provides a **Conditional routing** template (`route` as a `Condition` in
+`AgentDecision` mode routing between `agent_a` and `agent_b`, followed by `join`).
 
 A test checks that the defaults pass the workflow validation, the dynamic wiring rules and what
 Claude Code can enforce under the default tool policy.

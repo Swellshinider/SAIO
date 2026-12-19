@@ -45,12 +45,12 @@ pub fn render(
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
-    let items = add_items(agents, loc);
+    let groups = add_groups(agents, loc);
 
     // Rebuild the derived geometry only after an edit, a card move, new agents or a language
     // change, then apply one-shot focus/fit.
     let (
-        (cards, dep_edges, rework_arcs, cycles, metas),
+        (cards, dep_edges, edge_badges, rework_arcs, cycles, metas),
         zoom,
         pan,
         selected_id,
@@ -75,9 +75,10 @@ pub fn render(
             ed.canvas.geometry = Some(Geometry::build(key_now(ed), &ed.form, issues, agents));
         }
         let geometry = ed.canvas.geometry.as_ref().expect("built above");
-        let (cards, edges, rework, cycles, metas) = (
+        let (cards, edges, badges, rework, cycles, metas) = (
             geometry.cards.clone(),
             geometry.edges.clone(),
+            geometry.edge_badges.clone(),
             geometry.rework.clone(),
             geometry.cycles.clone(),
             geometry.metas.clone(),
@@ -101,7 +102,7 @@ pub fn render(
             drop_target(&cards, from, ptr, ed.canvas.zoom).map(str::to_owned)
         });
         (
-            (cards, edges, rework, cycles, metas),
+            (cards, edges, badges, rework, cycles, metas),
             ed.canvas.zoom,
             ed.canvas.pan,
             ed.selected.clone(),
@@ -143,6 +144,7 @@ pub fn render(
         secondary: s.secondary,
         accent: s.accent,
         danger: danger_color,
+        warning: warn_color,
         rework: rework_arcs.clone(),
         edges: dep_edges,
         cycles,
@@ -170,27 +172,44 @@ pub fn render(
     )
     .size_full();
 
-    // Build rework ×N apex labels.
+    let pill_badge = |at: Pt, text: String, tone: Tone| -> AnyElement {
+        let local = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
+        let est_half_w = ((text.chars().count() as f32 * 5.8 + 14.0) * 0.5).clamp(16.0, 96.0);
+        let (bg, border, fg) = if tone == Tone::Neutral {
+            (s.elevated, s.border, s.muted)
+        } else {
+            let tc = theme::tone_colors(tone, cx);
+            (tc.bg, tc.border, tc.fg)
+        };
+        div()
+            .absolute()
+            .left(px(local.x - est_half_w))
+            .top(px(local.y - 11.0))
+            .px(px(7.0))
+            .py(px(1.5))
+            .rounded_full()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_size(px(10.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .whitespace_nowrap()
+            .child(text)
+            .into_any_element()
+    };
+
+    // Build rework apex labels and forward branch/handoff midpoint badges.
     let rework_badges: Vec<AnyElement> = rework_arcs
         .iter()
-        .map(|(from, to, max_loops)| {
-            let mid = sample(&arc(*from, *to), 2)[1];
-            let local = Pt::new((mid.x - pan.x) * zoom, (mid.y - pan.y) * zoom);
-            div()
-                .absolute()
-                .left(px(local.x - 16.0))
-                .top(px(local.y - 12.0))
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded_full()
-                .bg(s.elevated)
-                .border_1()
-                .border_color(s.border)
-                .text_size(px(10.5))
-                .text_color(s.muted)
-                .child(format!("\u{d7}{max_loops}"))
-                .into_any_element()
+        .map(|rw| {
+            let mid = sample(&arc(rw.from, rw.to), 2)[1];
+            pill_badge(mid, rw.label.clone(), rw.tone)
         })
+        .collect();
+    let forward_badges: Vec<AnyElement> = edge_badges
+        .iter()
+        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone))
         .collect();
 
     // Build positioned step cards.
@@ -370,14 +389,8 @@ pub fn render(
                                 )
                             }),
                     )
-                    .when_some(meta.agent, |col, agent_name| {
-                        col.child(
-                            div()
-                                .text_xs()
-                                .text_color(s.muted)
-                                .truncate()
-                                .child(agent_name),
-                        )
+                    .when_some(meta.hint, |col, hint| {
+                        col.child(div().text_xs().text_color(s.muted).truncate().child(hint))
                     }),
             )
             // Left input port indicator
@@ -442,7 +455,7 @@ pub fn render(
     }
 
     // Floating top-left toolbar.
-    let items_toolbar = items.clone();
+    let groups_toolbar = groups.clone();
     let app_add = cx.entity().clone();
 
     let floating_toolbar = h_flex()
@@ -466,25 +479,38 @@ pub fn render(
                 .label(loc.text("workflows.add_step").to_owned())
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
-                    for item in &items_toolbar {
-                        let h = app_add.clone();
-                        let kind = item.kind;
-                        let prof = item.profile.clone();
-                        menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
-                            move |_, _, cx| {
-                                h.update(cx, |app, cx| {
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                        let center = ed.canvas.viewport_center_scene();
-                                        let at = [center.x - CARD.x * 0.5, center.y - CARD.y * 0.5];
-                                        let id = ed.form.add_node(kind, prof.clone(), at);
-                                        ed.selected = Some(id);
-                                        ed.canvas.edge = None;
-                                        ed.step_inputs = None;
-                                        cx.notify();
-                                    }
-                                });
-                            },
-                        ));
+                    for (gi, group) in groups_toolbar.iter().enumerate() {
+                        if gi > 0 {
+                            menu = menu.separator();
+                        }
+                        menu = menu.label(group.title.clone());
+                        for item in &group.items {
+                            let h = app_add.clone();
+                            let kind = item.kind;
+                            let prof = item.profile.clone();
+                            menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
+                                move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        let loc = app.locale;
+                                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                            let center = ed.canvas.viewport_center_scene();
+                                            let at =
+                                                [center.x - CARD.x * 0.5, center.y - CARD.y * 0.5];
+                                            let id = ed.form.add_node_localized(
+                                                kind,
+                                                prof.clone(),
+                                                at,
+                                                loc,
+                                            );
+                                            ed.selected = Some(id);
+                                            ed.canvas.edge = None;
+                                            ed.step_inputs = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
+                        }
                     }
                     menu
                 }),
@@ -725,7 +751,11 @@ pub fn render(
                         if let Some(target) =
                             drop_target(&cards, &from, scene, ed.canvas.zoom).map(str::to_owned)
                         {
-                            !ed.form.connect(&from, &target)
+                            let connected = ed.form.connect(&from, &target);
+                            if connected && ed.selected.as_deref() == Some(from.as_str()) {
+                                ed.step_inputs = None;
+                            }
+                            !connected
                         } else {
                             false
                         }
@@ -794,6 +824,10 @@ pub fn render(
                     }
                     cx.notify();
                 }
+                "tab" if cycle_selection(ed, ev.keystroke.modifiers.shift) => {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
                 _ => {}
             }
         }))
@@ -832,30 +866,39 @@ pub fn render(
                         }),
                 );
             } else {
-                for item in &items {
-                    let h = app_ctx_bg.clone();
-                    let kind = item.kind;
-                    let prof = item.profile.clone();
-                    let at = [live_scene.x - CARD.x * 0.5, live_scene.y - CARD.y * 0.5];
-                    menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
-                        move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                    let id = ed.form.add_node(kind, prof.clone(), at);
-                                    ed.selected = Some(id);
-                                    ed.canvas.edge = None;
-                                    ed.step_inputs = None;
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ));
+                for (gi, group) in groups.iter().enumerate() {
+                    if gi > 0 {
+                        menu = menu.separator();
+                    }
+                    menu = menu.label(group.title.clone());
+                    for item in &group.items {
+                        let h = app_ctx_bg.clone();
+                        let kind = item.kind;
+                        let prof = item.profile.clone();
+                        let at = [live_scene.x - CARD.x * 0.5, live_scene.y - CARD.y * 0.5];
+                        menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
+                            move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    let loc = app.locale;
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                        let id =
+                                            ed.form.add_node_localized(kind, prof.clone(), at, loc);
+                                        ed.selected = Some(id);
+                                        ed.canvas.edge = None;
+                                        ed.step_inputs = None;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ));
+                    }
                 }
             }
             menu
         })
         .child(vector_layer)
         .children(rework_badges)
+        .children(forward_badges)
         .children(card_elements)
         .when(is_empty, |canvas_div| {
             canvas_div.child(
@@ -877,6 +920,29 @@ pub fn render(
         .child(hint_bar)
         .child(zoom_bar)
         .into_any_element()
+}
+
+pub(super) fn cycle_selection(ed: &mut super::Editing, backwards: bool) -> bool {
+    let len = ed.form.nodes.len();
+    if len == 0 {
+        return false;
+    }
+    let next_idx = match ed
+        .selected
+        .as_deref()
+        .and_then(|sel| ed.form.nodes.iter().position(|n| n.node.id == sel))
+    {
+        Some(idx) if backwards => (idx + len - 1) % len,
+        Some(idx) => (idx + 1) % len,
+        None if backwards => len - 1,
+        None => 0,
+    };
+    let next_id = ed.form.nodes[next_idx].node.id.clone();
+    ed.selected = Some(next_id.clone());
+    ed.focus = Some(next_id);
+    ed.canvas.edge = None;
+    ed.step_inputs = None;
+    true
 }
 
 pub(super) fn remove_step_from_ed(ed: &mut super::Editing, id: &str) {

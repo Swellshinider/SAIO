@@ -189,8 +189,23 @@ over Skills. Permissions and approvals apply to all of them.
 ## Workflows
 
 **Workflows**, in the sidebar, holds global workflow definitions shared across all projects.
-Create, edit or duplicate workflows on the visual canvas, wire steps to global agent profiles,
-and run any valid workflow in any open project.
+Use **New workflow** to start from a **Blank workflow** or from a starter template (**Plan, build
+& review** or **Conditional routing (Agent A / Agent B)**), duplicate an existing workflow, or
+click any workflow card to edit it on the visual canvas:
+
+- **How steps communicate**: selecting any step opens a summary at the top of the side panel
+  showing what the step receives (upstream outputs, incoming rework feedback and isolated Git
+  worktree status) and what it produces. Canvas arrows also carry short badges for **Condition
+  (IF)** branches and key handoffs (`Plan`, `1 per item`, `Branch`).
+- **Split plan**: add a **Split plan** step after a Planner so a downstream Builder set to
+  **Parallel — one per plan item** runs one isolated agent per plan item.
+- **Condition (IF)**: route between different agents or loop back on rework. Choose **Rule on
+  previous step** (for example **Review approved?** or **Tests / checks passed?**) or **AI
+  decision** (pick a router agent and write **Routing criteria**), then pick a target step (or
+  **Finish workflow**) for each branch. Selecting an earlier step creates a bounded rework loop.
+- **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through cards.
+
+Any valid workflow can run in any open project.
 
 ## Inbox and search
 

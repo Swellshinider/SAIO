@@ -16,6 +16,7 @@ pub(super) fn render_list(
     let flows_res = app.flows();
     let agents_res = app.agents().map_err(|e| error_text(loc, &e));
 
+    let h_new = cx.entity().clone();
     let header_actions = h_flex()
         .items_center()
         .gap(px(8.0))
@@ -25,10 +26,50 @@ pub(super) fn render_list(
                 .small()
                 .icon(theme::icon::PLUS)
                 .label(loc.text("workflows.new").to_owned())
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.workflows_ui.open_new();
-                    cx.notify();
-                })),
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    let h_blank = h_new.clone();
+                    let h_pbr = h_new.clone();
+                    let h_route = h_new.clone();
+                    menu.item(
+                        PopupMenuItem::new(loc.text("workflows.template.blank").to_owned())
+                            .on_click(move |_, _, cx| {
+                                h_blank.update(cx, |app, cx| {
+                                    app.workflows_ui.open_new();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .separator()
+                    .label(loc.text("workflows.template.header").to_owned())
+                    .item(
+                        PopupMenuItem::new(
+                            loc.text("workflows.template.plan_build_review").to_owned(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            h_pbr.update(cx, |app, cx| {
+                                let agents = app.agents().unwrap_or_default();
+                                let tpl = crate::defaults::template_plan_build_review(&agents);
+                                app.workflows_ui.open_template(tpl);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(
+                            loc.text("workflows.template.conditional_routing")
+                                .to_owned(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            h_route.update(cx, |app, cx| {
+                                let agents = app.agents().unwrap_or_default();
+                                let tpl = crate::defaults::template_conditional_routing(&agents);
+                                app.workflows_ui.open_template(tpl);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                }),
         )
         .into_any_element();
 

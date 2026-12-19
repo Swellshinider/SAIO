@@ -185,6 +185,112 @@ pub(super) fn findings_text(reports: &[String]) -> String {
     text.trim_end().to_owned()
 }
 
+/// Whether `node` is a `Condition` node that runs its own AI router agent.
+pub(super) fn is_condition_agent(node: &FlowNode) -> bool {
+    node.kind == NodeKind::Condition
+        && node.config.condition.mode == ConditionMode::AgentDecision
+        && node.profile_id.is_some()
+}
+
+/// Whether a downstream `Condition` evaluates `ReviewApproved` from `node_id` (directly or transitively).
+pub(super) fn has_downstream_review_condition(run: &Run, node_id: &str) -> bool {
+    run.flow.nodes.iter().any(|n| {
+        n.kind == NodeKind::Condition
+            && n.config.condition.mode == ConditionMode::Rule
+            && n.config.condition.rule == ConditionRule::ReviewApproved
+            && dynamic::review_source(&run.flow.nodes, &run.profiles, &n.id)
+                .is_some_and(|s| s.id == node_id)
+    })
+}
+
+/// Whether a downstream `Condition` evaluates `ChecksPassed` from `node_id` (directly or transitively).
+pub(super) fn has_downstream_checks_condition(run: &Run, node_id: &str) -> bool {
+    run.flow.nodes.iter().any(|n| {
+        n.kind == NodeKind::Condition
+            && n.config.condition.mode == ConditionMode::Rule
+            && n.config.condition.rule == ConditionRule::ChecksPassed
+            && dynamic::checks_source(&run.flow.nodes, &n.id).is_some_and(|s| s.id == node_id)
+    })
+}
+
+/// Failing command output from a `TestPipeline`'s `TestReport.v1`, bounded for rework prompts.
+pub(super) fn test_failure_text(reports: &[String]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for text in reports {
+        match serde_json::from_str::<report::TestReport>(text) {
+            Ok(test_report) if test_report.version == report::TEST => {
+                for res in test_report.results.into_iter().filter(|r| !r.passed) {
+                    let cmd = one_line(&res.command, 200);
+                    let exit = res
+                        .exit_code
+                        .map_or_else(|| "unknown".into(), |c| c.to_string());
+                    let out = one_line(&res.output, 600);
+                    if out.is_empty() {
+                        lines.push(format!("{cmd} (exit {exit})"));
+                    } else {
+                        lines.push(format!("{cmd} (exit {exit}): {out}"));
+                    }
+                }
+            }
+            _ => lines.push(one_line(text, 600)),
+        }
+    }
+    if lines.is_empty() {
+        return "(the test pipeline reported no failure details)".into();
+    }
+    let mut text = String::new();
+    for line in lines {
+        if text.len() + line.len() + 1 > MAX_NOTE_BYTES {
+            text.push_str("(more test output was left out)");
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.trim_end().to_owned()
+}
+
+fn decision_reason_text(reports: &[String]) -> String {
+    for text in reports {
+        if let Ok(report::Report::Decision(made)) = report::validate(report::DECISION, text) {
+            let reason = one_line(&made.reason, 600);
+            if !reason.is_empty() {
+                return reason;
+            }
+        }
+    }
+    "(condition requested rework)".into()
+}
+
+/// Rework feedback carried onto the run when a `Condition` branch loops back to an ancestor.
+pub(super) fn condition_rework_feedback(run: &Run, node: &FlowNode) -> String {
+    let cond = &node.config.condition;
+    match (cond.mode, cond.rule) {
+        (ConditionMode::Rule, ConditionRule::ReviewApproved) => {
+            let reports = dynamic::review_source(&run.flow.nodes, &run.profiles, &node.id)
+                .and_then(|s| run.node(&s.id))
+                .map_or(&[][..], |s| s.reports.as_slice());
+            findings_text(reports)
+        }
+        (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
+            let reports = dynamic::checks_source(&run.flow.nodes, &node.id)
+                .and_then(|s| run.node(&s.id))
+                .map_or(&[][..], |s| s.reports.as_slice());
+            test_failure_text(reports)
+        }
+        (ConditionMode::AgentDecision, _) if node.profile_id.is_some() => {
+            let reports = run.node(&node.id).map_or(&[][..], |s| s.reports.as_slice());
+            decision_reason_text(reports)
+        }
+        _ => {
+            let reports = dynamic::decision_source(&run.flow.nodes, &run.profiles, &node.id)
+                .and_then(|s| run.node(&s.id))
+                .map_or(&[][..], |s| s.reports.as_slice());
+            decision_reason_text(reports)
+        }
+    }
+}
+
 /// What the run may still spend, when it is above nothing: the cap of a client
 /// that can limit its own cost.
 pub(super) fn budget_left(run: &Run) -> Option<f64> {

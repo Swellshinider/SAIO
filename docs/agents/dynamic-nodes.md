@@ -1,7 +1,8 @@
 # Dynamic nodes
 
-Fan-out and decision steps and the spawn policies of the [workflow runner](runner.md),
-implemented in `src/run/dynamic.rs`.
+Split plan (`DynamicFanout`), condition (`Condition`), decision (`OrchestratorDecision`) steps and
+the spawn policies of the [workflow runner](runner.md), implemented in `src/run/dynamic.rs` and
+`src/run/dynamic/condition.rs`.
 
 The run's node set is fixed. Nothing is added to a run while it runs: a fan-out or a decision
 records its result on its own state, and the Agent nodes after it start more or fewer
@@ -14,9 +15,9 @@ how many of them run at once, so a node with more instances than its cap runs th
   node of that kind that is the fewest dependency steps away (through `depends_on`, directly or
   not), and in flow order among nodes equally near. The node itself is never one.
 
-## Fan-out and per-item agents
+## Split plan (`DynamicFanout`) and per-item agents
 
-- **`DynamicFanout`.** The step reads the first report to arrive of the agent nearest upstream
+- **`DynamicFanout` (Split plan).** The step reads the first report to arrive of the agent nearest upstream
   whose profile has `output_schema` exactly `PlanReport.v1` (a planner that ran several
   instances is read at the first report to arrive).
   - The report is validated again here.
@@ -43,6 +44,31 @@ how many of them run at once, so a node with more instances than its cap runs th
     concurrency limit, and the node is not cut down or run over it.
   - A fan-out with no items (skipped by the operator when its failure action is
     `await_decision`) blocks the node with `no_plan_items`.
+
+## Condition (IF) routing
+
+- **`Condition`.** Evaluates a structured rule or an AI routing decision to select one branch from
+  `config.condition.branches`, recording the matched branch key on `node.decision`.
+  - **`ConditionMode::Rule`** runs without starting an agent process:
+    - `ReviewApproved` reads the nearest upstream `ReviewReport.v1` agent (`approved` or
+      `changes_requested`).
+    - `ChecksPassed` reads the nearest upstream `TestPipeline` (`passed` or `failed`).
+    - `DecisionChoice` reads the nearest upstream `DecisionReport.v1` agent and matches its
+      `choice` against the branches' `when` keys.
+  - **`ConditionMode::AgentDecision`** either reads the nearest upstream `DecisionReport.v1` agent
+    (when `profile_id` is unset) or runs an inline read-only router agent derived from `profile_id`
+    with `DecisionReport.v1` output schema, the branch keys and labels, and `config.condition.criteria`.
+  - **Branch execution and skipping.** When the matched branch targets a forward step, every other
+    direct dependent of the `Condition` node that is not the chosen target is marked `skipped` with
+    reason `not_chosen`. Downstream nodes whose incoming dependencies are all skipped are skipped
+    with `source_skipped`, while a `Join` (or any diamond merge step) runs once all its incoming
+    dependencies have either succeeded or been skipped, as long as at least one branch ran.
+  - **Bounded rework loops.** When the matched branch targets an ancestor of the `Condition` node,
+    the engine triggers a bounded rework loop up to `branch.max_loops` (resetting the target and
+    everything downstream of it, carrying any upstream review findings in `rework_notes`). Once
+    `max_loops` is exhausted, the step blocks with `rework_exhausted`.
+  - **Finish path.** A branch with an empty `target` completes the `Condition` step and skips all
+    other forward dependents, ending that path cleanly.
 
 ## Decisions and the agents they drive
 
@@ -111,6 +137,11 @@ what to change.
   - with a conditional reader and an option that is neither a conditional reader's id nor
     `none`, which could leave every one of them out by accident (`decision_option_unread`);
   - or that reads the same agent as another decision with other options (`decision_shared`).
+- A `Condition` step with no matching upstream source (a reviewer for `ReviewApproved`, a test
+  pipeline for `ChecksPassed`, or a decision agent for `DecisionChoice` / profileless
+  `AgentDecision`) is refused with `condition_source`. Invalid branch counts, duplicate or malformed
+  `when` keys, missing targets or out-of-range rework loop bounds are refused by `flow::validate`
+  (`invalid_condition`, `rework_unbounded`) and `dynamic::check` (`decision_options`).
 - A fan-out that nothing reads is allowed, because it only records items. What can never work
   for a reason only the run shows (a planner that is not chosen) is not refused: it is skipped
   as above. The workflow validation (`flow::validate`) is not changed: these are checks of

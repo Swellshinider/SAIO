@@ -309,6 +309,7 @@ mod tests {
             branch: String::new(),
             nodes: states,
             rework_loops: vec![],
+            condition_loops: Default::default(),
             rework_notes: vec![],
             plan_revisions: vec![],
             totals: RunTotals::default(),

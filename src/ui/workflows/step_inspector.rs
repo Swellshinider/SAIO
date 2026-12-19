@@ -3,6 +3,157 @@
 use super::*;
 use crate::theme::px;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecMode {
+    Single,
+    PerPlanItem,
+    MultipleFixed,
+    Orchestrator,
+    Conditional,
+}
+
+impl ExecMode {
+    const ALL: [Self; 5] = [
+        Self::Single,
+        Self::PerPlanItem,
+        Self::MultipleFixed,
+        Self::Orchestrator,
+        Self::Conditional,
+    ];
+
+    fn from_node(node: &FlowNode) -> Self {
+        match node.spawn.policy {
+            SpawnPolicy::Fixed
+                if node.spawn.min_instances <= 1 && node.spawn.max_instances <= 1 =>
+            {
+                Self::Single
+            }
+            SpawnPolicy::Fixed => Self::MultipleFixed,
+            SpawnPolicy::PerPlanItem => Self::PerPlanItem,
+            SpawnPolicy::Orchestrator => Self::Orchestrator,
+            SpawnPolicy::Conditional => Self::Conditional,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::PerPlanItem => "per_plan_item",
+            Self::MultipleFixed => "multiple_fixed",
+            Self::Orchestrator => "orchestrator",
+            Self::Conditional => "conditional",
+        }
+    }
+
+    fn apply(self, node: &mut FlowNode, profile_limit: Option<u32>) {
+        let cap_hint = profile_limit.map_or(4, |l| l.clamp(2, 4));
+        match self {
+            Self::Single => {
+                node.spawn.policy = SpawnPolicy::Fixed;
+                node.spawn.min_instances = 1;
+                node.spawn.max_instances = 1;
+                node.spawn.concurrency_cap = 1;
+            }
+            Self::PerPlanItem => {
+                node.spawn.policy = SpawnPolicy::PerPlanItem;
+                if node.spawn.max_instances <= 1 {
+                    node.spawn.min_instances = 1;
+                    node.spawn.max_instances = cap_hint;
+                    node.spawn.concurrency_cap = cap_hint;
+                }
+            }
+            Self::MultipleFixed => {
+                node.spawn.policy = SpawnPolicy::Fixed;
+                if node.spawn.max_instances <= 1 {
+                    let target = profile_limit.map_or(2, |l| l.clamp(2, 2));
+                    node.spawn.min_instances = 1;
+                    node.spawn.max_instances = target;
+                    node.spawn.concurrency_cap = target;
+                }
+            }
+            Self::Orchestrator => {
+                node.spawn.policy = SpawnPolicy::Orchestrator;
+            }
+            Self::Conditional => {
+                node.spawn.policy = SpawnPolicy::Conditional;
+            }
+        }
+    }
+}
+
+fn kind_note_box(text: String, cx: &App) -> Div {
+    let s = theme::surfaces(cx);
+    div()
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .text_xs()
+        .text_color(s.secondary)
+        .child(text)
+}
+
+fn render_handoff_card(handoff: &handoff::StepHandoff, loc: Locale, cx: &App) -> Stateful<Div> {
+    let s = theme::surfaces(cx);
+    let mut receives_col = v_flex().w_full().gap(px(3.0));
+    for line in &handoff.receives {
+        receives_col = receives_col.child(
+            div()
+                .text_xs()
+                .text_color(s.text)
+                .child(format!("\u{2022} {line}")),
+        );
+    }
+    v_flex()
+        .id("wf-step-handoff")
+        .debug_selector(|| "wf-step-handoff".into())
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(8.0))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.secondary)
+                .child(loc.text("workflows.handoff.title").to_owned()),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.muted)
+                        .child(loc.text("workflows.handoff.receives").to_owned()),
+                )
+                .child(receives_col),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.muted)
+                        .child(loc.text("workflows.handoff.produces").to_owned()),
+                )
+                .child(theme::tone_chip(Tone::Info, handoff.produces.clone(), cx)),
+        )
+}
+
 pub(super) fn render_step_inspector(
     app: &SaioApp,
     ed: &Editing,
@@ -26,6 +177,7 @@ pub(super) fn render_step_inspector(
         .filter(|i| i.node_id.as_deref() == Some(&node_id))
         .collect();
 
+    let handoff_info = handoff::describe_step(&ed.form, node, agents, loc);
     let id_rm = node_id.clone();
     let total_nodes = ed.form.nodes.len();
 
@@ -48,6 +200,7 @@ pub(super) fn render_step_inspector(
                         .checked(cur_kind == k)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
+                                let loc = app.locale;
                                 if let Some(ed) = app.workflows_ui.editing.as_mut()
                                     && let Some(cur) = ed.selected.clone()
                                     && let Some(n) =
@@ -55,8 +208,22 @@ pub(super) fn render_step_inspector(
                                 {
                                     n.node.kind = k;
                                     if k != NodeKind::Agent {
+                                        n.node.spawn = Spawn::default();
+                                    }
+                                    if k == NodeKind::Condition
+                                        && n.node.config.condition.branches.is_empty()
+                                    {
+                                        n.node.config.condition =
+                                            default_condition_config(Some(loc));
+                                    }
+                                    if k != NodeKind::Agent
+                                        && !(k == NodeKind::Condition
+                                            && n.node.config.condition.mode
+                                                == ConditionMode::AgentDecision)
+                                    {
                                         n.node.profile_id = None;
                                     }
+                                    ed.step_inputs = None;
                                     cx.notify();
                                 }
                             });
@@ -66,9 +233,13 @@ pub(super) fn render_step_inspector(
             menu
         });
 
-    // Agent profile dropdown (when Agent).
-    let profile_field = (node.kind == NodeKind::Agent).then(|| {
+    // Agent-only fields: profile + execution mode (+ instance counts when not Single).
+    let agent_section = (node.kind == NodeKind::Agent).then(|| {
         let cur_prof = node.profile_id.clone().unwrap_or_default();
+        let profile_limit = agents
+            .iter()
+            .find(|a| a.id == cur_prof)
+            .map(|a| a.limits.max_instances);
         let prof_label = if cur_prof.is_empty() {
             loc.text("workflows.profile_choose").to_owned()
         } else {
@@ -86,7 +257,7 @@ pub(super) fn render_step_inspector(
         };
         let h_prof = cx.entity().clone();
         let agents_menu = agents.to_vec();
-        widgets::field(
+        let profile_field = widgets::field(
             loc.text("workflows.profile").to_owned(),
             None,
             Button::new("wf-step-profile")
@@ -123,168 +294,428 @@ pub(super) fn render_step_inspector(
                     menu
                 }),
             cx,
-        )
+        );
+
+        let cur_exec = ExecMode::from_node(node);
+        let h_exec = cx.entity().clone();
+        let exec_select = Button::new("wf-step-spawn")
+            .secondary()
+            .small()
+            .label(
+                loc.text(&format!("workflows.exec_mode.{}", cur_exec.key()))
+                    .to_owned(),
+            )
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for mode in ExecMode::ALL {
+                    let h = h_exec.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(
+                            loc.text(&format!("workflows.exec_mode.{}", mode.key()))
+                                .to_owned(),
+                        )
+                        .checked(cur_exec == mode)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                    && let Some(cur) = ed.selected.clone()
+                                    && let Some(n) =
+                                        ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                                {
+                                    mode.apply(&mut n.node, profile_limit);
+                                    ed.step_inputs = None;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    );
+                }
+                menu
+            });
+
+        let show_counts = cur_exec != ExecMode::Single;
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(profile_field)
+            .child(widgets::field(
+                loc.text("workflows.exec_mode").to_owned(),
+                None,
+                exec_select,
+                cx,
+            ))
+            .when(show_counts, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.0))
+                        .child(widgets::field(
+                            loc.text("workflows.min_instances").to_owned(),
+                            None,
+                            NumberInput::new(&si.min_instances).small(),
+                            cx,
+                        ))
+                        .child(widgets::field(
+                            loc.text("workflows.max_instances").to_owned(),
+                            None,
+                            NumberInput::new(&si.max_instances).small(),
+                            cx,
+                        )),
+                )
+                .child(widgets::field(
+                    loc.text("workflows.concurrency_cap").to_owned(),
+                    None,
+                    NumberInput::new(&si.concurrency_cap).small(),
+                    cx,
+                ))
+            })
     });
 
-    // Spawn policy dropdown.
-    let h_spawn = cx.entity().clone();
-    let cur_spawn = node.spawn.policy;
-    let spawn_select = Button::new("wf-step-spawn")
-        .secondary()
-        .small()
-        .label(
-            loc.text(&format!("workflows.spawn.{}", cur_spawn.key()))
-                .to_owned(),
-        )
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for sp in SpawnPolicy::ALL {
-                let h = h_spawn.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(
-                        loc.text(&format!("workflows.spawn.{}", sp.key()))
-                            .to_owned(),
-                    )
-                    .checked(cur_spawn == sp)
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                            {
-                                n.node.spawn.policy = sp;
-                                cx.notify();
-                            }
-                        });
-                    }),
-                );
-            }
-            menu
-        });
-
-    // On failure dropdown.
-    let h_fail = cx.entity().clone();
-    let cur_fail = node.on_failure.action;
-    let fail_select = Button::new("wf-step-fail")
-        .secondary()
-        .small()
-        .label(
-            loc.text(&format!("workflows.failure.{}", cur_fail.key()))
-                .to_owned(),
-        )
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for fa in FailureAction::ALL {
-                let h = h_fail.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(
-                        loc.text(&format!("workflows.failure.{}", fa.key()))
-                            .to_owned(),
-                    )
-                    .checked(cur_fail == fa)
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                            {
-                                n.node.on_failure.action = fa;
-                                cx.notify();
-                            }
-                        });
-                    }),
-                );
-            }
-            menu
-        });
-
-    // Dependencies checkboxes.
-    let others: Vec<String> = ed
-        .form
-        .ids()
-        .into_iter()
-        .filter(|id| id != &node_id)
-        .collect();
-    let deps_block = v_flex()
-        .w_full()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.secondary)
-                .child(loc.text("workflows.depends_on").to_owned()),
-        )
-        .when(others.is_empty(), |col| {
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(loc.text("workflows.depends_none").to_owned()),
+    // Kind-specific primary section for non-Agent kinds.
+    let kind_primary: Option<AnyElement> = match node.kind {
+        NodeKind::Agent => None,
+        NodeKind::Condition => Some(
+            condition_inspector::render_condition_section(app, ed, pos, si, agents, cx)
+                .into_any_element(),
+        ),
+        NodeKind::DynamicFanout => Some(
+            kind_note_box(loc.text("workflows.split_plan.note").to_owned(), cx)
+                .debug_selector(|| "wf-split-plan-note".into())
+                .into_any_element(),
+        ),
+        NodeKind::HumanApproval => Some(
+            v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .child(kind_note_box(
+                    loc.text("workflows.approval_gate.note").to_owned(),
+                    cx,
+                ))
+                .child(widgets::field(
+                    loc.text("workflows.expiry").to_owned(),
+                    None,
+                    NumberInput::new(&si.expiry).small(),
+                    cx,
+                ))
+                .into_any_element(),
+        ),
+        NodeKind::Integration => Some(
+            kind_note_box(loc.text("workflows.integration.note").to_owned(), cx).into_any_element(),
+        ),
+        NodeKind::Join => {
+            Some(kind_note_box(loc.text("workflows.join.note").to_owned(), cx).into_any_element())
+        }
+        NodeKind::TestPipeline => Some(
+            widgets::field(
+                loc.text("workflows.commands").to_owned(),
+                None,
+                Textarea::new(&si.commands).h(px(80.0)),
+                cx,
             )
-        })
-        .child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
-            others.into_iter().enumerate().map(|(di, dep_id)| {
-                let on = node.depends_on.contains(&dep_id);
-                let dep_clone = dep_id.clone();
-                widgets::checkbox(
-                    ("wf-dep", di),
-                    dep_id,
-                    on,
-                    cx.listener(move |app, next: &bool, _, cx| {
+            .into_any_element(),
+        ),
+        NodeKind::OrchestratorDecision => Some(
+            widgets::field(
+                loc.text("workflows.options").to_owned(),
+                None,
+                Textarea::new(&si.options).h(px(80.0)),
+                cx,
+            )
+            .into_any_element(),
+        ),
+        NodeKind::SourceControl => {
+            let h_method = cx.entity().clone();
+            let cur_method = node.config.merge_method;
+            let method_select = Button::new("wf-step-merge-method")
+                .secondary()
+                .small()
+                .label(
+                    loc.text(&format!("workflows.merge_method.{}", cur_method.key()))
+                        .to_owned(),
+                )
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for method in MergeMethod::ALL {
+                        let h = h_method.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(
+                                loc.text(&format!("workflows.merge_method.{}", method.key()))
+                                    .to_owned(),
+                            )
+                            .checked(cur_method == method)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                        && let Some(cur) = ed.selected.clone()
+                                        && let Some(n) =
+                                            ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                                    {
+                                        n.node.config.merge_method = method;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    menu
+                });
+            Some(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(widgets::checkbox(
+                        "wf-step-ask-publish",
+                        loc.text("workflows.ask_publish").to_owned(),
+                        !node.config.skip_approval,
+                        cx.listener(|app, next: &bool, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                && let Some(cur) = ed.selected.clone()
+                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                            {
+                                n.node.config.skip_approval = !*next;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(widgets::checkbox(
+                        "wf-step-force-push",
+                        loc.text("workflows.force_push").to_owned(),
+                        node.config.force_push,
+                        cx.listener(|app, next: &bool, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                && let Some(cur) = ed.selected.clone()
+                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                            {
+                                n.node.config.force_push = *next;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(widgets::checkbox(
+                        "wf-step-merge",
+                        loc.text("workflows.merge_pr").to_owned(),
+                        node.config.merge_pr,
+                        cx.listener(|app, next: &bool, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                && let Some(cur) = ed.selected.clone()
+                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                            {
+                                n.node.config.merge_pr = *next;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .when(node.config.merge_pr, |col| {
+                        col.child(widgets::field(
+                            loc.text("workflows.merge_method").to_owned(),
+                            None,
+                            method_select,
+                            cx,
+                        ))
+                    })
+                    .child(widgets::field(
+                        loc.text("workflows.expiry").to_owned(),
+                        None,
+                        NumberInput::new(&si.expiry).small(),
+                        cx,
+                    ))
+                    .into_any_element(),
+            )
+        }
+    };
+
+    // Collapsible Advanced section (timeout, failure policy, retries, pre-step approval, depends_on).
+    let show_runtime_controls = matches!(
+        node.kind,
+        NodeKind::Agent
+            | NodeKind::TestPipeline
+            | NodeKind::Integration
+            | NodeKind::SourceControl
+            | NodeKind::OrchestratorDecision
+    ) || (node.kind == NodeKind::Condition
+        && node.config.condition.mode == ConditionMode::AgentDecision
+        && node.profile_id.is_some());
+    let show_pre_approval = !matches!(node.kind, NodeKind::HumanApproval | NodeKind::SourceControl);
+
+    let adv_open = ed.advanced_open;
+    let advanced_body = adv_open.then(|| {
+        let mut col = v_flex().w_full().gap(px(10.0));
+        if show_runtime_controls {
+            let h_fail = cx.entity().clone();
+            let cur_fail = node.on_failure.action;
+            let fail_select = Button::new("wf-step-fail")
+                .secondary()
+                .small()
+                .label(
+                    loc.text(&format!("workflows.failure.{}", cur_fail.key()))
+                        .to_owned(),
+                )
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for fa in FailureAction::ALL {
+                        let h = h_fail.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(
+                                loc.text(&format!("workflows.failure.{}", fa.key()))
+                                    .to_owned(),
+                            )
+                            .checked(cur_fail == fa)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                        && let Some(cur) = ed.selected.clone()
+                                        && let Some(n) =
+                                            ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                                    {
+                                        n.node.on_failure.action = fa;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    menu
+                });
+            col = col
+                .child(widgets::field(
+                    loc.text("workflows.timeout").to_owned(),
+                    Some(loc.text("workflows.timeout_hint").to_owned().into()),
+                    NumberInput::new(&si.timeout).small(),
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.0))
+                        .child(widgets::field(
+                            loc.text("workflows.on_failure").to_owned(),
+                            None,
+                            fail_select,
+                            cx,
+                        ))
+                        .child(widgets::field(
+                            loc.text("workflows.max_retries").to_owned(),
+                            None,
+                            NumberInput::new(&si.max_retries).small(),
+                            cx,
+                        )),
+                );
+        }
+        if show_pre_approval {
+            col = col
+                .child(widgets::checkbox(
+                    "wf-step-approval",
+                    loc.text("workflows.approval").to_owned(),
+                    node.approval_required,
+                    cx.listener(|app, next: &bool, _, cx| {
                         if let Some(ed) = app.workflows_ui.editing.as_mut()
                             && let Some(cur) = ed.selected.clone()
                             && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                         {
-                            if *next {
-                                if !n.node.depends_on.contains(&dep_clone) {
-                                    n.node.depends_on.push(dep_clone.clone());
-                                }
-                            } else {
-                                n.node.depends_on.retain(|d| d != &dep_clone);
-                            }
+                            n.node.approval_required = *next;
                             cx.notify();
                         }
                     }),
-                )
-            }),
-        ));
+                ))
+                .when(node.approval_required, |c| {
+                    c.child(widgets::field(
+                        loc.text("workflows.expiry").to_owned(),
+                        None,
+                        NumberInput::new(&si.expiry).small(),
+                        cx,
+                    ))
+                });
+        }
 
-    // How a source control step merges its pull request.
-    let h_method = cx.entity().clone();
-    let cur_method = node.config.merge_method;
-    let method_select = Button::new("wf-step-merge-method")
-        .secondary()
-        .small()
-        .label(
-            loc.text(&format!("workflows.merge_method.{}", cur_method.key()))
-                .to_owned(),
-        )
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for method in MergeMethod::ALL {
-                let h = h_method.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(
-                        loc.text(&format!("workflows.merge_method.{}", method.key()))
-                            .to_owned(),
-                    )
-                    .checked(cur_method == method)
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
+        let others: Vec<String> = ed
+            .form
+            .ids()
+            .into_iter()
+            .filter(|id| id != &node_id)
+            .collect();
+        let deps_block = v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.secondary)
+                    .child(loc.text("workflows.depends_on").to_owned()),
+            )
+            .when(others.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(loc.text("workflows.depends_none").to_owned()),
+                )
+            })
+            .child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
+                others.into_iter().enumerate().map(|(di, dep_id)| {
+                    let on = node.depends_on.contains(&dep_id);
+                    let dep_clone = dep_id.clone();
+                    widgets::checkbox(
+                        ("wf-dep", di),
+                        dep_id,
+                        on,
+                        cx.listener(move |app, next: &bool, _, cx| {
                             if let Some(ed) = app.workflows_ui.editing.as_mut()
                                 && let Some(cur) = ed.selected.clone()
                                 && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                             {
-                                n.node.config.merge_method = method;
+                                if *next {
+                                    if !n.node.depends_on.contains(&dep_clone) {
+                                        n.node.depends_on.push(dep_clone.clone());
+                                    }
+                                } else {
+                                    n.node.depends_on.retain(|d| d != &dep_clone);
+                                }
                                 cx.notify();
                             }
-                        });
-                    }),
-                );
-            }
-            menu
-        });
+                        }),
+                    )
+                }),
+            ));
+        col.child(deps_block)
+    });
+
+    let advanced_section = v_flex()
+        .w_full()
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(s.border)
+        .gap(px(10.0))
+        .child(
+            h_flex()
+                .id("wf-step-advanced-toggle")
+                .cursor_pointer()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                        ed.advanced_open = !ed.advanced_open;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Icon::new(if adv_open {
+                        theme::icon::CHEVRON_DOWN
+                    } else {
+                        theme::icon::CHEVRON_RIGHT
+                    })
+                    .xsmall()
+                    .text_color(s.muted),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.secondary)
+                        .child(loc.text("workflows.advanced").to_owned()),
+                ),
+        )
+        .when_some(advanced_body, |col, body| col.child(body));
 
     let card = theme::card(cx)
         .w_full()
@@ -346,6 +777,7 @@ pub(super) fn render_step_inspector(
                         ),
                 ),
         )
+        .child(render_handoff_card(&handoff_info, loc, cx))
         .child(widgets::field(
             loc.text("workflows.step_id").to_owned(),
             None,
@@ -365,155 +797,9 @@ pub(super) fn render_step_inspector(
             kind_select,
             cx,
         ))
-        .when_some(profile_field, |col, pf| col.child(pf))
-        .child(widgets::field(
-            loc.text("workflows.spawn_policy").to_owned(),
-            None,
-            spawn_select,
-            cx,
-        ))
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(8.0))
-                .child(widgets::field(
-                    loc.text("workflows.min_instances").to_owned(),
-                    None,
-                    NumberInput::new(&si.min_instances).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    loc.text("workflows.max_instances").to_owned(),
-                    None,
-                    NumberInput::new(&si.max_instances).small(),
-                    cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(8.0))
-                .child(widgets::field(
-                    loc.text("workflows.concurrency_cap").to_owned(),
-                    None,
-                    NumberInput::new(&si.concurrency_cap).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    loc.text("workflows.timeout").to_owned(),
-                    Some(loc.text("workflows.timeout_hint").to_owned().into()),
-                    NumberInput::new(&si.timeout).small(),
-                    cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(8.0))
-                .child(widgets::field(
-                    loc.text("workflows.on_failure").to_owned(),
-                    None,
-                    fail_select,
-                    cx,
-                ))
-                .child(widgets::field(
-                    loc.text("workflows.max_retries").to_owned(),
-                    None,
-                    NumberInput::new(&si.max_retries).small(),
-                    cx,
-                )),
-        )
-        .when(expires(node), |col| {
-            col.child(widgets::field(
-                loc.text("workflows.expiry").to_owned(),
-                None,
-                NumberInput::new(&si.expiry).small(),
-                cx,
-            ))
-        })
-        .when(node.kind == NodeKind::SourceControl, |col| {
-            col.child(widgets::checkbox(
-                "wf-step-ask-publish",
-                loc.text("workflows.ask_publish").to_owned(),
-                !node.config.skip_approval,
-                cx.listener(|app, next: &bool, _, cx| {
-                    if let Some(ed) = app.workflows_ui.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
-                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                    {
-                        n.node.config.skip_approval = !*next;
-                        cx.notify();
-                    }
-                }),
-            ))
-            .child(widgets::checkbox(
-                "wf-step-force-push",
-                loc.text("workflows.force_push").to_owned(),
-                node.config.force_push,
-                cx.listener(|app, next: &bool, _, cx| {
-                    if let Some(ed) = app.workflows_ui.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
-                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                    {
-                        n.node.config.force_push = *next;
-                        cx.notify();
-                    }
-                }),
-            ))
-            .child(widgets::checkbox(
-                "wf-step-merge",
-                loc.text("workflows.merge_pr").to_owned(),
-                node.config.merge_pr,
-                cx.listener(|app, next: &bool, _, cx| {
-                    if let Some(ed) = app.workflows_ui.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
-                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                    {
-                        n.node.config.merge_pr = *next;
-                        cx.notify();
-                    }
-                }),
-            ))
-            .when(node.config.merge_pr, |col| {
-                col.child(widgets::field(
-                    loc.text("workflows.merge_method").to_owned(),
-                    None,
-                    method_select,
-                    cx,
-                ))
-            })
-        })
-        .child(deps_block)
-        .child(widgets::checkbox(
-            "wf-step-approval",
-            loc.text("workflows.approval").to_owned(),
-            node.approval_required,
-            cx.listener(|app, next: &bool, _, cx| {
-                if let Some(ed) = app.workflows_ui.editing.as_mut()
-                    && let Some(cur) = ed.selected.clone()
-                    && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                {
-                    n.node.approval_required = *next;
-                    cx.notify();
-                }
-            }),
-        ))
-        .when(node.kind == NodeKind::TestPipeline, |col| {
-            col.child(widgets::field(
-                loc.text("workflows.commands").to_owned(),
-                None,
-                Textarea::new(&si.commands).h(px(80.0)),
-                cx,
-            ))
-        })
-        .when(node.kind == NodeKind::OrchestratorDecision, |col| {
-            col.child(widgets::field(
-                loc.text("workflows.options").to_owned(),
-                None,
-                Textarea::new(&si.options).h(px(80.0)),
-                cx,
-            ))
-        });
+        .when_some(agent_section, |col, el| col.child(el))
+        .when_some(kind_primary, |col, el| col.child(el))
+        .child(advanced_section);
 
     let mut panel = v_flex().w_full().gap(px(10.0)).child(
         Button::new("wf-back-to-flow")
