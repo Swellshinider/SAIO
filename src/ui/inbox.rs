@@ -1,5 +1,5 @@
 //! Global Inbox: Antigravity-style cross-project view of pending approvals, agent questions,
-//! interrupted sessions, and recent workflow runs across all open workspaces.
+//! and recent workflow runs across all open workspaces.
 
 use crate::theme::px;
 use std::path::PathBuf;
@@ -221,9 +221,6 @@ fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
             } else {
                 format!("{head} · {preview}")
             }
-        }
-        AttentionKind::InterruptedAgent { node_id } => {
-            locale.format("nav.inbox.attention.interrupted", &[("node", node_id)])
         }
         AttentionKind::ThreadApproval { preview, .. } => {
             let head = locale.text("nav.inbox.attention.thread_approval");

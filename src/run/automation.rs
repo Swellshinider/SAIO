@@ -878,8 +878,6 @@ impl AutomationWorker {
             timeout_seconds: Some(timeout),
             cancel: self.picker_cancel.clone(),
             asking: false,
-            session: None,
-            recovery_checkpoint: None,
             memory: false,
             endpoint,
         };

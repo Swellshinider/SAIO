@@ -23,16 +23,6 @@ impl Engine {
         self.store.atomic(|store| {
             let mut run = store.run(&done.run_id)?;
             charge(&mut run, &done.outcome);
-            if let Outcome::Agent(Err(failure)) = &done.outcome
-                && let Some(i) = run.node_index(&done.node_id)
-                && run.nodes[i].round == done.round
-                && let Some(agent) = run.nodes[i].agent_instances.get(done.instance as usize)
-                && agent.native_recovery
-                && agent.status == InstanceStatus::Running
-                && agent.dispatch == done.dispatch
-            {
-                pause_instance(&mut run.nodes[i], done.instance as usize, failure);
-            }
             store.save_run(&run)
         })
     }
@@ -45,7 +35,7 @@ impl Engine {
         if state.round != done.round
             || !matches!(
                 state.status,
-                NodeStatus::Running | NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
+                NodeStatus::Running | NodeStatus::AwaitingAnswer
             )
         {
             return Ok(());
@@ -63,8 +53,6 @@ impl Engine {
                 instance.status = InstanceStatus::AwaitingAnswer;
                 instance.question = result.question;
                 instance.question_id = done.dispatch;
-                instance.session = result.session;
-                instance.session_cost_usd = result.reported_session_cost_usd.unwrap_or(0.0);
                 instance.checkpoint = result.checkpoint;
                 instance.asked = instance.asked.saturating_add(1);
                 state.status = NodeStatus::AwaitingAnswer;
@@ -91,19 +79,6 @@ impl Engine {
                 return self.finish_instance(run, i, index, None);
             }
             Outcome::Agent(Err(failure)) => {
-                if matches!(failure.code, "session_interrupted" | "session_unavailable")
-                    || (run.nodes[i].agent_instances[index].native_recovery
-                        && matches!(failure.code, "timeout" | "budget_exceeded"))
-                {
-                    pause_instance(&mut run.nodes[i], index, &failure);
-                    return self.event(
-                        run,
-                        Actor::System,
-                        EventKind::AgentPaused,
-                        Some(&done.node_id),
-                        Some(&(done.instance + 1).to_string()),
-                    );
-                }
                 let instance = &mut run.nodes[i].agent_instances[index];
                 add_usage(instance, failure.usage, failure.cost_usd);
                 if failure.code == LIMIT {
@@ -312,8 +287,6 @@ impl Engine {
         let state = &mut run.nodes[i];
         let instance = &mut state.agent_instances[index];
         instance.status = InstanceStatus::Finished;
-        instance.session = None;
-        instance.native_recovery = false;
         instance.stopped_at_limit = failure == Some(LIMIT);
         if !instance.stopped_at_limit {
             instance.checkpoint = None;
@@ -956,8 +929,7 @@ impl Engine {
                 | NodeStatus::Ready
                 | NodeStatus::Running
                 | NodeStatus::AwaitingApproval
-                | NodeStatus::AwaitingAnswer
-                | NodeStatus::AwaitingResume => NodeStatus::Skipped,
+                | NodeStatus::AwaitingAnswer => NodeStatus::Skipped,
                 other => other,
             };
             node.approval_id = None;

@@ -498,8 +498,6 @@ fn two_agents_of_a_run_can_start_together() {
                     timeout_seconds: Some(1),
                     cancel: Arc::new(AtomicBool::new(false)),
                     asking: false,
-                    session: None,
-                    recovery_checkpoint: None,
                     memory: false,
                     endpoint: None,
                 };

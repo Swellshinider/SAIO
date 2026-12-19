@@ -13,7 +13,7 @@ fake client. One local operator controls each instance (see the
 - [Interactive sessions](security/sessions.md#interactive-sessions): conversations, permission
   modes, the effect gate, attachments, skills and known gaps.
 - [Verified clients](security/verified-clients.md#verified-clients): the client builds that
-  may open sessions or resume, and how to verify one.
+  may open sessions, and how to verify one.
 
 ## Local access
 

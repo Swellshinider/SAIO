@@ -307,47 +307,6 @@ impl ProjectEntry {
                         }
                     }
                 }
-                if node
-                    .agent_instances
-                    .iter()
-                    .any(|a| a.status == InstanceStatus::AwaitingResume)
-                {
-                    items.push(AttentionItem {
-                        project_root: project_root.clone(),
-                        project_name: project_name.clone(),
-                        run_id: run.id.clone(),
-                        task_title: run.task.title.clone(),
-                        kind: AttentionKind::InterruptedAgent {
-                            node_id: node.node_id.clone(),
-                        },
-                        at: run.updated_at.clone(),
-                    });
-                }
-            }
-        }
-
-        // Also surface recoverable interrupted runs in the Inbox.
-        for run in &recent.runs {
-            if run.status != RunStatus::Interrupted {
-                continue;
-            }
-            for node in &run.nodes {
-                if node
-                    .agent_instances
-                    .iter()
-                    .any(|a| a.status == InstanceStatus::AwaitingResume)
-                {
-                    items.push(AttentionItem {
-                        project_root: project_root.clone(),
-                        project_name: project_name.clone(),
-                        run_id: run.id.clone(),
-                        task_title: run.task.title.clone(),
-                        kind: AttentionKind::InterruptedAgent {
-                            node_id: node.node_id.clone(),
-                        },
-                        at: run.updated_at.clone(),
-                    });
-                }
             }
         }
 

@@ -1,10 +1,8 @@
 # Verified clients
 
-Interactive sessions open on any installed client build. Session recovery opens only on builds
-whose protocol and controls were checked by hand.
-[Verify a client build for conversations](#verify-a-client-build-for-conversations)
-and [Verify session recovery by hand](#verify-session-recovery-by-hand) describe
-the procedures. Record the sanitized evidence for a checked build here.
+Interactive sessions open on any installed client build.
+[Verify a client build for conversations](#verify-a-client-build-for-conversations) describes
+how to check one. Record the sanitized evidence for a checked build here.
 
 ## Interactive session builds
 
@@ -98,30 +96,6 @@ Code 2.1.346, codex-cli 0.177.4 and `agy` 1.5.30. The fields `src/run/usage.rs` 
   `command.data.groups[].name` and `buckets[]` of `window` (`5h`, `weekly`),
   `remaining_fraction` and `reset_time`, which an unused window may omit.
 
-## Session recovery builds
-
-No client build is enabled for recovery: `VERIFIED` in `src/run/recovery_profile.rs` is empty.
-Runs therefore keep Claude Code's `--no-session-persistence` and Codex's `--ephemeral`, and use
-fresh-start recovery. Antigravity has no native session recovery. A combination of provider, version, OS and architecture is enabled only
-after a check verifies same-session context, transcript ownership, permission enforcement and
-usage accounting, including the Claude Code resume budget.
-
-What is known about the clients:
-
-- Both clients can create a transcript on a failed start, so transcript ownership is
-  established before launch (see [Recovery](../agents/runner.md#recovery)).
-- Claude Code writes `<CLAUDE_CONFIG_DIR>/projects/<encoded-worktree>/<id>.jsonl` and honors a
-  preassigned session ID in its start-up event. An empty `CLAUDE_CONFIG_DIR` has its own
-  sign-in state. On Windows, Claude Code 2.1.332 could not sign in for a headless turn, so its
-  resume, cumulative cost and budget flag are not verified.
-- Codex writes `~/.codex/sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl`, or the
-  same relative path under an empty `CODEX_HOME`, which has its own sign-in state. Codex 0.172.0
-  on Windows resumed the same thread (one `thread.started` with the original ID and output
-  matching the schema), but no completed shell command exercised either sandbox setting, so
-  sandbox enforcement on resume is not verified.
-- A client can be stopped once event counters show an overage, and a client that does not
-  report USD cannot supply an exact cost.
-
 ## Verify a client build for conversations
 
 To check a build, run these by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
@@ -137,41 +111,3 @@ cost a little, so get approval for the specific calls first.
   configuration and the client's own permission escalation cannot get around the controls.
 - Record the sanitized request and response shapes, exit outcomes, version and observed usage
   under [Verified clients](#interactive-session-builds).
-
-## Verify session recovery by hand
-
-The [two-turn PowerShell probe](../../scripts/probe-agent-question.ps1) calls the selected
-installed client using its native sign-in. It can incur charges. Get approval for the
-specific calls before running it. It covers Claude Code and Codex. Use PowerShell 7, an existing empty scratch directory
-and a dedicated profile signed in through the client. Keep the profile outside the scratch
-directory. The client manages its own credentials.
-
-```powershell
-./scripts/probe-agent-question.ps1 -Client claude -Scratch <scratch-directory> -ProviderHome <signed-in-claude-home>
-./scripts/probe-agent-question.ps1 -Client codex -Scratch <scratch-directory> -ProviderHome <signed-in-codex-home>
-```
-
-Each invocation makes one start and at most one resume request. The output includes
-version, OS, architecture, exit statuses, usage and path patterns. It omits session IDs,
-context values and machine-specific path components. It leaves its scratch files and
-provider transcripts for inspection.
-
-- For both clients, require two successful exits and a resume that reports the same ID
-  and returns the context value supplied only to the first turn. Inspect the transcript
-  locally for the same ID and working directory. Record only sanitized results.
-- For Codex, require `resume_schema_shape` and `codex_filesystem_evidence`. This means
-  workspace-write executed a successful command and created the expected marker, then the
-  read-only resume ran the write command, returned a permission error, and created no
-  marker. With no completed command, the sandbox result is inconclusive.
-- For Claude Code, require the preassigned ID, the expected controls in both startup
-  events, a written baseline marker and an absent resume marker. Compare first and resumed
-  result usage to each turn's assistant messages to establish which counters are per turn
-  and which are cumulative. Compare costs against provider accounting evidence. A higher
-  second cost alone is inconclusive. `-BudgetUsd` and `-ResumeBudgetUsd` set the two Claude
-  Code caps (both default to `0.10`). With separate approval for another pair, use a smaller
-  resume cap and require an explicit budget-limit event to confirm the flag is enforced.
-
-Record the evidence and any inconclusive results for each client, version, OS and architecture
-under [Verified clients](#session-recovery-builds). Add a combination to `VERIFIED`
-in `src/run/recovery_profile.rs` only with verified ownership, same-session resume, control
-enforcement and accounting.

@@ -70,7 +70,6 @@
   "nav.inbox.empty_title": "Todo al día",
   "nav.inbox.empty_body": "Ninguna aprobación, pregunta o actividad requiere atención en tus espacios de trabajo abiertos.",
   "nav.inbox.attention.question": "Pregunta en {node}",
-  "nav.inbox.attention.interrupted": "Sesión interrumpida en {node}",
   "nav.inbox.attention.thread_approval": "Aprobación solicitada en una conversación",
   "nav.fleet_attention": "{count} en espera",
   "nav.palette.trigger": "Buscar comandos, proyectos, historial…",

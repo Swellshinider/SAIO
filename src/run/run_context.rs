@@ -70,10 +70,7 @@ pub(crate) fn format_active_run(run: &Run) -> String {
         .filter(|n| {
             matches!(
                 n.status,
-                NodeStatus::Running
-                    | NodeStatus::AwaitingApproval
-                    | NodeStatus::AwaitingAnswer
-                    | NodeStatus::AwaitingResume
+                NodeStatus::Running | NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer
             )
         })
         .map(|n| n.node_id.as_str())

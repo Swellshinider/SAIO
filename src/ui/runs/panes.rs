@@ -179,7 +179,6 @@ pub(super) fn render_stream_column(
     let center_mode = if inspector_open { Tab::Agent } else { tab };
 
     let approval_cards = render_approvals(app, index, run, root, locale, cx);
-    let resume_cards = render_interrupted_agents(run, root, locale, cx);
     let question_dock = render_questions(app, index, run, root, locale, cx);
 
     let mut column = v_flex()
@@ -214,9 +213,6 @@ pub(super) fn render_stream_column(
         column = column.child(card);
     }
     column = column.child(crate::ui::plan_revision::render_history(app, run, cx));
-    for card in resume_cards {
-        column = column.child(card);
-    }
 
     let primary_body = match center_mode {
         Tab::Agent => render_agent_stream(app, index, run, root, locale, cx),

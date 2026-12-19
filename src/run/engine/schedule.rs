@@ -28,9 +28,7 @@ impl Engine {
                 }
                 progressed |= match run.nodes[i].status {
                     NodeStatus::Ready => self.start_node(run, i)?,
-                    NodeStatus::Running
-                    | NodeStatus::AwaitingAnswer
-                    | NodeStatus::AwaitingResume
+                    NodeStatus::Running | NodeStatus::AwaitingAnswer
                         if !run.nodes[i].agent_instances.is_empty() =>
                     {
                         self.top_up(run, i)?
@@ -57,12 +55,10 @@ impl Engine {
                         .iter()
                         .any(|a| a.status == InstanceStatus::Queued))
         });
-        let pending_question = run.nodes.iter().any(|n| {
-            matches!(
-                n.status,
-                NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
-            )
-        });
+        let pending_question = run
+            .nodes
+            .iter()
+            .any(|n| n.status == NodeStatus::AwaitingAnswer);
         let idle = !self.jobs().any(|f| f.run_id == run.id);
         if live(run)
             && run.budget_approval.is_none()
@@ -89,7 +85,6 @@ impl Engine {
             RunStatus::Succeeded
         } else if any(NodeStatus::AwaitingApproval)
             || any(NodeStatus::AwaitingAnswer)
-            || any(NodeStatus::AwaitingResume)
             || any(NodeStatus::Blocked)
             || run.budget_approval.is_some()
         {
@@ -258,7 +253,7 @@ impl Engine {
             && run.budget_approval.is_none()
             && matches!(
                 run.nodes[i].status,
-                NodeStatus::Running | NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
+                NodeStatus::Running | NodeStatus::AwaitingAnswer
             )
         {
             let state = &run.nodes[i];
@@ -302,8 +297,6 @@ impl Engine {
             let run_budget = budget_left(run);
             let state = &mut run.nodes[i];
             let progress = &mut state.agent_instances[index];
-            let interrupted = answered && progress.native_recovery && progress.session.is_some();
-            let native_recovery = interrupted || self.backend.recovery_configured(&profile);
             if !answered {
                 progress.budget_usd = run_budget;
             }
@@ -337,11 +330,7 @@ impl Engine {
                 None
             };
             if let Some(code) = failure {
-                if interrupted {
-                    pause_instance(state, index, &code.into());
-                } else {
-                    self.finish_instance(run, i, index, Some(code))?;
-                }
+                self.finish_instance(run, i, index, Some(code))?;
                 staged_any = true;
                 continue;
             }
@@ -352,23 +341,8 @@ impl Engine {
                 answered || progress.checkpoint.is_some() || progress.resume_worktree;
             let continuation = recover_work.then(|| Continuation {
                 checkpoint: progress.checkpoint.clone(),
-                reported_cost_usd: progress.session_cost_usd,
-                prompt: if interrupted {
-                    agent::recovery_prompt(asking, profile.output_schema.trim())
-                } else {
-                    agent::answer_prompt(
-                        progress
-                            .history
-                            .last()
-                            .map_or("", |pair| pair.answer.as_str()),
-                        asking,
-                        profile.output_schema.trim(),
-                    )
-                },
-                interrupted,
             });
             let history = progress.history.clone();
-            let session = progress.session.clone();
             let stopped_at_limit = progress.stopped_at_limit;
             let round = state.round;
             let dispatch = if progress.started {
@@ -381,8 +355,6 @@ impl Engine {
             };
             progress.status = InstanceStatus::Running;
             progress.resume_worktree = recover_work;
-            progress.native_recovery = native_recovery;
-            progress.resume_failure = None;
             progress.dispatch = dispatch;
             state.status = state.agent_status();
             let tree = TreeSpec {
@@ -468,8 +440,6 @@ impl Engine {
                 profile,
                 cancel: cancel.clone(),
                 asking,
-                session,
-                recovery_checkpoint: native_recovery.then(String::new),
                 memory,
                 endpoint,
             };

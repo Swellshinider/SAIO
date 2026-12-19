@@ -195,25 +195,6 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
     assert_eq!(fs::read_to_string(&path).unwrap(), log);
 }
 
-#[test]
-fn closing_a_stream_reserves_its_last_session_metadata_for_the_caller() {
-    let id = "0b44c212-ef2b-4e6d-a1ea-818f86985d61";
-    let mut stream = Stream::new(
-        Client::Codex,
-        Arc::new(Redactor::new([])),
-        None,
-        (Some(100), Some(1)),
-        Arc::new(AtomicBool::new(false)),
-        (None, Arc::new(AtomicBool::new(false))),
-    )
-    .native(None);
-    let line = format!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
-    stream.feed(line.as_bytes());
-    assert_eq!(stream.native_session(), None);
-    assert_eq!(stream.close().native_session(), Some(id));
-    assert_eq!(stream.native_session(), None);
-}
-
 /// Feeds the lines to a stream with a log and returns the log's lines.
 fn logged(client: Client, lines: &[String]) -> Vec<String> {
     logged_with(client, Redactor::new([]), lines)
@@ -487,8 +468,6 @@ fn a_failure_carries_what_was_spent_whatever_ended_it() {
             tokens: Some(11),
             usage: Default::default(),
             checkpoint: None,
-            session: None,
-            reported_session_cost_usd: None,
         }
     );
     // A run stopped before its result has the tokens its messages used, and no cost.
@@ -677,7 +656,7 @@ fn the_operators_mcp_servers_are_expected_only_with_their_configuration() {
             ..Events::default()
         };
         events.line(Client::ClaudeCode, init);
-        events.mismatched()
+        events.mismatch
     };
     assert!(read(false));
     assert!(!read(true));
@@ -701,7 +680,7 @@ fn only_the_memory_server_and_its_tools_are_expected_when_memory_is_on() {
             ..Events::default()
         };
         events.line(Client::ClaudeCode, line);
-        events.mismatched()
+        events.mismatch
     };
     let ok = init(
         r#"[{"name":"saio_memory","status":"connected"}]"#,

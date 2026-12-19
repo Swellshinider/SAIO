@@ -125,8 +125,7 @@ them ([Antigravity repository
 configuration](../security/agent-processes.md#antigravity-repository-configuration)).
 
 **Checked at start-up.** The `init` event must report the permission mode `request-review` and
-no tool SAIO does not know, or the client is stopped with `client_mismatch`. A run has no native
-session recovery.
+no tool SAIO does not know, or the client is stopped with `client_mismatch`.
 
 ## Limits and cost
 

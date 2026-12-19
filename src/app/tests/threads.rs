@@ -408,7 +408,6 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
         std::collections::VecDeque::from(vec![
             Ok(crate::run::AgentResult {
                 question: Some("Which branch target should we use?".into()),
-                session: Some("sess-q1".into()),
                 ..Default::default()
             }),
             Ok(crate::run::AgentResult::default()),

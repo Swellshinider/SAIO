@@ -17,19 +17,10 @@ pub struct Paths<'a> {
     pub memory: Option<&'a Server>,
 }
 
-/// The question envelope and whether the backend has an owned session to keep or resume.
+/// The question envelope.
 #[derive(Clone, Copy, Default)]
-pub struct Ask<'a> {
+pub struct Ask {
     pub asking: bool,
-    pub persist: bool,
-    pub resume: Option<&'a str>,
-    pub start_id: Option<&'a str>,
-}
-
-impl Ask<'_> {
-    fn keeps_session(self) -> bool {
-        self.persist || self.resume.is_some()
-    }
 }
 
 /// How to start a client.
@@ -74,15 +65,7 @@ pub fn plan(
     ask: Ask,
 ) -> Result<Plan, &'static str> {
     let model = profile.model_policy.model.trim();
-    if !safe_model(model)
-        || ask.resume.is_some_and(|id| !safe_session(id))
-        || ask.start_id.is_some_and(|id| {
-            client != Client::ClaudeCode
-                || !ask.persist
-                || ask.resume.is_some()
-                || !session_uuid(id)
-        })
-    {
+    if !safe_model(model) {
         return Err("client_unsafe");
     }
     let name = profile.output_schema.trim();
@@ -166,17 +149,8 @@ pub fn plan(
                     .map(s),
                 );
             }
-            // A start that may be continued keeps its session, the one place the client writes
-            // the conversation outside the project.
-            if !ask.keeps_session() {
-                args.push(s("--no-session-persistence"));
-            }
-            if let Some(id) = ask.resume {
-                args.extend([s("--resume"), s(id)]);
-            }
-            if let Some(id) = ask.start_id {
-                args.extend([s("--session-id"), s(id)]);
-            }
+            // The client would write the conversation outside the project.
+            args.push(s("--no-session-persistence"));
             if let Some(usd) = budget_usd {
                 if !usd.is_finite() || usd <= 0.0 {
                     return Err("budget_exceeded");
@@ -216,9 +190,6 @@ pub fn plan(
             };
             let web = controls.web.to_string();
             args.push(s("exec"));
-            if ask.resume.is_some() {
-                args.push(s("resume"));
-            }
             args.push(s("--json"));
             // Without the operator's configuration, the user's (MCP servers among it) and the
             // repository's rules are not loaded. The sign-in is still found.
@@ -239,15 +210,8 @@ pub fn plan(
                 ]
                 .map(s),
             );
-            if !ask.keeps_session() {
-                args.push(s("--ephemeral"));
-            }
-            // `exec resume` has no `--sandbox`, the setting it stands for does the same.
-            if ask.resume.is_some() {
-                args.extend([s("-c"), format!("sandbox_mode={sandbox}")]);
-            } else {
-                args.extend([s("--sandbox"), s(sandbox)]);
-            }
+            args.push(s("--ephemeral"));
+            args.extend([s("--sandbox"), s(sandbox)]);
             if controls.write {
                 args.extend([
                     s("-c"),
@@ -301,10 +265,6 @@ pub fn plan(
             if let Some(schema) = &schema {
                 args.extend([s("--output-schema"), s(paths.schema)]);
                 plan.schema = Some(schema.to_string());
-            }
-            // `exec resume` reads the session, then the prompt, after its options.
-            if let Some(id) = ask.resume {
-                args.push(s(id));
             }
             args.push(s("-"));
         }

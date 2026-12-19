@@ -26,7 +26,6 @@ mod prompt;
 #[cfg(test)]
 pub use controls::Refusal;
 use controls::destructive_rules;
-pub(super) use controls::session_uuid;
 pub use controls::{
     Controls, controls, flow_controls, needs_review_report, runnable, safe_model, safe_session,
 };
@@ -35,7 +34,7 @@ pub use output::Lines;
 pub use plan::Plan;
 pub use plan::{Ask, Expect, Paths, plan, shim_safe};
 pub(super) use prompt::append_question_history;
-pub use prompt::{Dynamic, LIMIT_NOTE, answer_prompt, prompt, recovery_prompt, runtime_text};
+pub use prompt::{Dynamic, LIMIT_NOTE, prompt, runtime_text};
 use prompt::{cut, shorten};
 pub(crate) use prompt::{neutralised, nonce};
 
@@ -155,11 +154,6 @@ pub struct Events {
     mismatch: bool,
     /// The agent may end with a question: its final message is a question or a report.
     asking: bool,
-    /// The client's session, as its first event named it, if it is a name SAIO passes on.
-    session: Option<String>,
-    /// Native starts must positively identify their transcript before it can be used.
-    native: bool,
-    expected_session: Option<String>,
 }
 
 /// Everything read from a client while it runs: lines, events, and the log.

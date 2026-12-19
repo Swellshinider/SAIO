@@ -148,7 +148,6 @@ impl Events {
     /// SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
-        self.start_session(event["session_id"].as_str());
         let Some(expect) = &self.expect else {
             return;
         };
@@ -166,39 +165,6 @@ impl Events {
         let mcp = expect.user_config
             || crate::memory::claude_servers_ok(&event["mcp_servers"], expect.memory);
         self.mismatch |= !(mode && tools && mcp);
-    }
-
-    fn start_session(&mut self, id: Option<&str>) {
-        if self.native {
-            let valid = id.is_some_and(session_uuid)
-                && self
-                    .expected_session
-                    .as_deref()
-                    .is_none_or(|expected| Some(expected) == id)
-                && self
-                    .session
-                    .as_deref()
-                    .is_none_or(|previous| Some(previous) == id);
-            if !valid {
-                self.mismatch = true;
-                return;
-            }
-        }
-        if let Some(id) = id.filter(|id| safe_session(id)) {
-            self.session = Some(id.to_owned());
-        }
-    }
-
-    pub fn native_session(&self) -> Option<&str> {
-        if self.native && !self.mismatch {
-            self.session.as_deref()
-        } else {
-            None
-        }
-    }
-
-    pub fn mismatched(&self) -> bool {
-        self.mismatch
     }
 
     fn codex(&mut self, event: &Value) {
@@ -223,9 +189,6 @@ impl Events {
                     _ => {}
                 }
             }
-            Some("thread.started") => {
-                self.start_session(event["thread_id"].as_str());
-            }
             Some("turn.completed") => {
                 self.done = true;
                 let usage = &event["usage"];
@@ -244,7 +207,6 @@ impl Events {
             // know, or nothing says whether the profile allows it.
             "init" => {
                 self.init_seen = true;
-                self.start_session(event["conversation_id"].as_str());
                 let Some(expect) = &self.expect else {
                     return;
                 };
@@ -328,8 +290,6 @@ impl Events {
             tokens: self.used_tokens(),
             usage: self.usage(),
             checkpoint: None,
-            session: None,
-            reported_session_cost_usd: None,
         }
     }
 
@@ -356,9 +316,6 @@ impl Events {
             End::Exit(code) => {
                 // A client that never said what it was, or said it was not as asked.
                 if self.mismatch || (self.expect.is_some() && !self.init_seen) {
-                    return Err(self.fail("client_mismatch"));
-                }
-                if self.native && self.session.is_none() && code == Some(0) && self.done {
                     return Err(self.fail("client_mismatch"));
                 }
                 if self.over_limit(profile.limits.max_turns, profile.limits.max_tool_calls) {
@@ -391,7 +348,6 @@ impl Events {
                                 .take(report::MAX_QUESTION)
                                 .collect(),
                         ),
-                        session: self.session.clone(),
                         usage: self.usage(),
                         ..AgentResult::default()
                     });
@@ -451,26 +407,9 @@ impl Stream {
     }
 
     /// Reads the final message as a question or a report, for an agent that may ask.
-    /// `resume` is the session being continued: it stays the session if the client does not name
-    /// one again.
-    pub fn asking(mut self, asking: bool, resume: Option<&str>) -> Self {
+    pub fn asking(mut self, asking: bool) -> Self {
         self.events.asking = asking;
-        self.events.session = resume.map(str::to_owned);
         self
-    }
-
-    pub fn native(mut self, expected_session: Option<&str>) -> Self {
-        self.events.native = true;
-        self.events.session = None;
-        self.events.expected_session = expected_session.map(str::to_owned);
-        self
-    }
-
-    pub fn native_session(&self) -> Option<&str> {
-        if self.closed {
-            return None;
-        }
-        self.events.native_session()
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {

@@ -18,7 +18,6 @@ pub(crate) mod file_context;
 pub mod git;
 pub mod logs;
 pub mod process;
-pub(crate) mod recovery_profile;
 pub(crate) mod redact;
 pub mod report;
 pub mod revision;
@@ -28,7 +27,6 @@ mod session_antigravity;
 mod session_claude;
 mod session_codex;
 mod session_wire;
-mod sessions;
 pub mod thread;
 pub mod transcript;
 pub mod usage;
@@ -87,13 +85,8 @@ pub struct AgentJob {
     /// Set when the run is cancelled or interrupted. The backend must then
     /// stop the agent and everything it started.
     pub cancel: Arc<AtomicBool>,
-    /// The agent may end with a question instead of its report, and the client keeps its
-    /// session so the answer can continue it.
+    /// The agent may end with a question instead of its report.
     pub asking: bool,
-    /// The client session to continue, with `prompt` as the operator's answer.
-    pub session: Option<String>,
-    /// The verified worktree of a launch eligible for native session recovery.
-    pub recovery_checkpoint: Option<String>,
     /// The agent gets the project memory tool (App Settings → Conversations).
     pub memory: bool,
     /// The local server the client talks to, for a local server provider.
@@ -110,13 +103,10 @@ pub struct AgentResult {
     /// for a profile without a known `output_schema`). Bounded, and redacted.
     pub report: Option<String>,
     /// What the agent asked the operator instead of reporting: bounded, and redacted. The
-    /// run then waits for the answer, and `session` is what continues it.
+    /// run then waits for the answer.
     pub question: Option<String>,
-    /// The client's session, for an agent that may ask.
-    pub session: Option<String>,
     pub usage: crate::model::AgentUsage,
     pub checkpoint: Option<String>,
-    pub reported_session_cost_usd: Option<f64>,
 }
 
 /// Why an agent job failed, and what it spent before it did. The cost reaches the
@@ -130,8 +120,6 @@ pub struct AgentFailure {
     pub usage: crate::model::AgentUsage,
     /// The kept work of a client stopped at its limit, to continue from.
     pub checkpoint: Option<String>,
-    pub session: Option<Box<str>>,
-    pub reported_session_cost_usd: Option<f64>,
 }
 
 impl From<Failure> for AgentFailure {
@@ -142,8 +130,6 @@ impl From<Failure> for AgentFailure {
             tokens: None,
             usage: Default::default(),
             checkpoint: None,
-            session: None,
-            reported_session_cost_usd: None,
         }
     }
 }
@@ -314,13 +300,6 @@ pub trait Vcs: Send + Sync {
     ) -> std::result::Result<PathBuf, Failure> {
         self.worktree(spec)
     }
-    fn resume_existing_worktree(
-        &self,
-        _spec: &TreeSpec,
-        _checkpoint: &str,
-    ) -> std::result::Result<PathBuf, Failure> {
-        Err("worktree_failed")
-    }
     /// Commits what changed in `dir`. Nothing changed, nothing committed.
     fn commit(
         &self,
@@ -388,16 +367,6 @@ pub trait Backend: Send + Sync {
     fn vcs_with_policy(&self, policy: &ToolPolicy) -> Arc<dyn Vcs>;
     /// A failure carries what the agent spent before it, so the run's budget sees it.
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure>;
-    fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
-        true
-    }
-    fn recovery_configured(&self, _profile: &AgentProfile) -> bool {
-        false
-    }
-    fn cleanup_sessions(&self, _run: &Run, _current: &dyn Fn() -> bool) {}
-    fn cumulative_session_cost(&self, _job: &AgentJob) -> bool {
-        false
-    }
     /// `passed` when every command passed, not when a test failed, and `Err`
     /// when the commands could not run.
     fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure>;
@@ -439,12 +408,6 @@ pub enum Command {
     Begin(String),
     /// Continue an interrupted run.
     Resume(String),
-    ResumeAgent {
-        run: String,
-        node: String,
-        instance: u32,
-        dispatch: u32,
-    },
     Cancel(String),
     Approve(String),
     Reject(String),

@@ -39,10 +39,10 @@ pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
-    ci_failure_text, concurrency_limit, condition_rework_feedback, cumulative_cost,
-    dependencies_done, feedback_for, findings_text, flow_node, has_downstream_checks_condition,
-    has_downstream_review_condition, is_condition_agent, live, max_questions, node_actor, over,
-    pause_instance, questions_available, spent, upstream_reports, writer_branches, writes,
+    ci_failure_text, concurrency_limit, condition_rework_feedback, dependencies_done, feedback_for,
+    findings_text, flow_node, has_downstream_checks_condition, has_downstream_review_condition,
+    is_condition_agent, live, max_questions, node_actor, over, questions_available, spent,
+    upstream_reports, writer_branches, writes,
 };
 pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
@@ -269,7 +269,7 @@ impl Engine {
             .map(|(runs, _)| runs)
             .unwrap_or_default()
             .into_iter()
-            .filter(|run| run.status == RunStatus::Interrupted || over(run.status))
+            .filter(|run| run.status == RunStatus::Interrupted)
             .map(|run| {
                 let keep = checkpoint_worktrees(&run);
                 let epoch = self.epoch(&run.id);
@@ -286,12 +286,9 @@ impl Engine {
                     let map = shared.lock().unwrap_or_else(|e| e.into_inner());
                     map.get(&run.id).copied().unwrap_or(0) == epoch
                 };
-                if run.status == RunStatus::Interrupted {
-                    backend
-                        .vcs()
-                        .remove_worktrees_except(&run.id, &keep, &current);
-                }
-                backend.cleanup_sessions(&run, &current);
+                backend
+                    .vcs()
+                    .remove_worktrees_except(&run.id, &keep, &current);
             }
         }));
     }
@@ -390,17 +387,6 @@ impl Engine {
         }));
     }
 
-    fn clean_up_sessions(&mut self, run: Run) {
-        let epoch = self.epoch(&run.id);
-        let (backend, epochs) = (self.backend.clone(), self.epochs.clone());
-        self.workers.push(thread::spawn(move || {
-            backend.cleanup_sessions(&run, &|| {
-                let map = epochs.lock().unwrap_or_else(|e| e.into_inner());
-                map.get(&run.id).copied().unwrap_or(0) == epoch
-            });
-        }));
-    }
-
     fn epoch(&self, run_id: &str) -> u64 {
         let map = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
         map.get(run_id).copied().unwrap_or(0)
@@ -438,53 +424,7 @@ impl Engine {
                     return Err(Error::Validation("run_active"));
                 }
                 run.status = RunStatus::Running;
-                for node in &mut run.nodes {
-                    let mut resumed = false;
-                    for instance in &mut node.agent_instances {
-                        if instance.status == InstanceStatus::AwaitingResume
-                            && instance.session.is_some()
-                            && instance.checkpoint.is_some()
-                        {
-                            instance.status = InstanceStatus::Answered;
-                            resumed = true;
-                        }
-                    }
-                    if resumed {
-                        node.status = node.agent_status();
-                    }
-                }
                 me.event(run, Actor::Operator, EventKind::RunResumed, None, None)
-            }),
-            Command::ResumeAgent {
-                run,
-                node,
-                instance,
-                dispatch,
-            } => self.update(&run, |me, run| {
-                let i = run
-                    .node_index(&node)
-                    .filter(|_| live(run))
-                    .ok_or_else(invalid)?;
-                let state = &mut run.nodes[i];
-                let agent = state
-                    .agent_instances
-                    .get_mut(instance as usize)
-                    .filter(|agent| {
-                        agent.status == InstanceStatus::AwaitingResume
-                            && agent.dispatch == dispatch
-                            && agent.session.is_some()
-                            && agent.checkpoint.is_some()
-                    })
-                    .ok_or_else(invalid)?;
-                agent.status = InstanceStatus::Answered;
-                state.status = state.agent_status();
-                me.event(
-                    run,
-                    Actor::Operator,
-                    EventKind::AgentResumed,
-                    Some(&node),
-                    Some(&(instance + 1).to_string()),
-                )
             }),
             Command::Cancel(id) => self.update(&id, |me, run| {
                 if !run.status.is_active() && run.status != RunStatus::Interrupted {
@@ -506,11 +446,7 @@ impl Engine {
             Command::Retry { run, node } => self.update(&run, |me, run| {
                 let i = run
                     .node_index(&node)
-                    .filter(|&i| {
-                        live(run)
-                            && (run.nodes[i].status == NodeStatus::Blocked
-                                || run.nodes[i].can_restart_interrupted())
-                    })
+                    .filter(|&i| live(run) && run.nodes[i].status == NodeStatus::Blocked)
                     .ok_or_else(invalid)?;
                 // A plan or a decision that could not be used is made again, so the planner
                 // or orchestrator behind it starts over too. They ask for approval again if
@@ -793,12 +729,6 @@ impl Engine {
             // run, but an effect that reached the outside is still written down.
             self.flights.remove(position);
             self.charge_late(&done.run_id, &done.outcome)?;
-            if !self.jobs().any(|f| f.run_id == done.run_id)
-                && let Ok(run) = self.store.run(&done.run_id)
-                && over(run.status)
-            {
-                self.clean_up_sessions(run);
-            }
             let kind = match done.outcome {
                 Outcome::Push(Ok(_)) => EventKind::BranchPushed,
                 Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
@@ -901,16 +831,6 @@ impl Engine {
         }
         if over(run.status) && !over(before.status) {
             self.clean_up(&run.id);
-        }
-        let sweep = if over(run.status) {
-            !over(before.status) && !self.jobs().any(|job| job.run_id == run.id)
-        } else {
-            run.nodes.iter().zip(&before.nodes).any(|(node, old)| {
-                node.status.satisfies_dependents() && !old.status.satisfies_dependents()
-            })
-        };
-        if sweep {
-            self.clean_up_sessions(run);
         }
         Ok(())
     }

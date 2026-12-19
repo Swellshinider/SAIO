@@ -19,12 +19,6 @@ pub(super) fn charge(run: &mut Run, outcome: &Outcome) {
     run.totals.tokens += tokens;
 }
 
-pub(super) fn cumulative_cost(reported: &mut Option<f64>, previous: f64) -> Option<f64> {
-    let total = reported.filter(|total| total.is_finite() && *total >= previous);
-    *reported = total.map(|total| total - previous);
-    Some(total.unwrap_or(previous))
-}
-
 pub(super) fn add_usage(instance: &mut AgentInstance, usage: AgentUsage, cost: Option<f64>) {
     instance.usage.turns = instance.usage.turns.saturating_add(usage.turns);
     instance.usage.tool_calls = instance.usage.tool_calls.saturating_add(usage.tool_calls);
@@ -34,32 +28,6 @@ pub(super) fn add_usage(instance: &mut AgentInstance, usage: AgentUsage, cost: O
         .unwrap_or(0.0);
 }
 
-pub(super) fn pause_instance(state: &mut NodeState, index: usize, failure: &AgentFailure) {
-    let agent = &mut state.agent_instances[index];
-    add_usage(agent, failure.usage, failure.cost_usd);
-    agent.checkpoint = failure
-        .checkpoint
-        .clone()
-        .or_else(|| agent.checkpoint.take());
-    agent.session = failure
-        .session
-        .as_deref()
-        .filter(|_| agent.checkpoint.is_some())
-        .map(str::to_owned);
-    agent.resume_failure = (!matches!(
-        failure.code,
-        "cancelled" | "session_interrupted" | "session_unavailable"
-    ))
-    .then(|| failure.code.to_owned());
-    if let Some(cost) = failure.reported_session_cost_usd {
-        agent.session_cost_usd = cost;
-    }
-    agent.native_recovery = true;
-    agent.resume_worktree = true;
-    agent.status = InstanceStatus::AwaitingResume;
-    state.status = state.agent_status();
-}
-
 pub(super) fn checkpoint_worktrees(run: &Run) -> Vec<String> {
     run.nodes
         .iter()
@@ -67,7 +35,7 @@ pub(super) fn checkpoint_worktrees(run: &Run) -> Vec<String> {
             node.agent_instances
                 .iter()
                 .enumerate()
-                .filter(|(_, instance)| instance.checkpoint.is_some() || instance.native_recovery)
+                .filter(|(_, instance)| instance.checkpoint.is_some())
                 .map(|(index, _)| tree_name(&node.node_id, index as u32))
         })
         .collect()

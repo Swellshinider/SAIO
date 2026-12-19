@@ -117,16 +117,6 @@ What remains exposed, and is not neutralized:
   4000 characters. Fresh prompts label and delimit that history as data. An answer grants
   no tool, sandbox, or approval permissions. A continued instance gets its remaining
   allowance and can reuse its worktree after the Git ownership checks pass.
-- **Session recovery stores plaintext in a dedicated local profile.** The operator opts in
-  and signs in through the client. SAIO keeps IDs, worktree checkpoints and usage with
-  the run, and uses the client's own transcript for context. It resumes only from the
-  expected profile and verifies the session, worktree and file ownership. It reapplies
-  the run's saved controls and remaining limits. Cleanup checks manifest ownership again
-  and removes only verified transcripts for work that completed or ended. The client can
-  retain other profile files, and transcripts in ordinary provider homes are outside this
-  cleanup. The history stays in the profile in plain text until cleanup or the provider's own
-  retention removes it. Only [verified client builds](verified-clients.md#verified-clients) are resumed, and
-  [Recovery](../agents/runner.md#recovery) describes the lifecycle.
 - **Plan items and decisions are untrusted text.** A fan-out takes at most the budget's "Max
   plan items" (default 16, 1 to 256; more block the step, they are never cut), each cut to 200
   characters (title), 8,192 (description) and
@@ -234,7 +224,7 @@ get (a `CLAUDE_CODE_USE_*` switch sends it to a cloud provider instead of the ba
 
 A profile with "Load my client configuration" is refused on a local server provider
 (`permission_not_enforceable`), because the operator's own settings could set another address.
-A local server provider has no subscription usage query and no recovery profile.
+A local server provider has no subscription usage query.
 
 A check result is stored only when the provider still has the address it checked, so a check
 that finishes after the address changed is dropped. A conversation's session reopens when the

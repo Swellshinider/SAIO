@@ -19,8 +19,7 @@ turn.
 - An idle session process is closed after the minutes set in App Settings → Conversations
   (`ThreadLimits`, default 10, 1 to 1440). The conversation limits apply to every project and
   reach running conversations at their next check (`ThreadSupervisor::set_limits`). Sessions open
-  with `resumable: false`, because no client build is verified for resume (see
-  [Verified clients](verified-clients.md#verified-clients)): a lost or closed process is never resumed. The next
+  with `resumable: false`: a lost or closed process is never resumed. The next
   message opens a fresh session, and the conversation stays available in the project.
 - When a new session process opens on an existing thread (after idle shutdown, a restart, or a
   profile, policy, model, mode, skills or local server address change that needs a fresh process), SAIO prepends a
@@ -145,7 +144,7 @@ the tree, so it saves any secret the agent wrote to a file Git does not ignore, 
 without its contents, and then deletes files Git ignores along with the folder. The branch
 stays. Deleting a conversation does the same unless the operator ticks the branch in the
 confirmation: then the folder goes without a commit and the branch is deleted with `git branch -D`,
-dropping unmerged work. A `Local` thread requires an explicit choice and works in the project checkout. Its
+dropping unmerged work. A `Local` thread, the composer's preselected workspace, works in the project checkout. Its
 Commit (`git add -A` and a commit) and Discard (`git reset --hard` and `git clean -fd`,
 excluding `/.saio/` and keeping ignored files) act on the checkout itself. It has no branch of
 its own, so Merge, Push and Open pull request need a `Worktree` thread

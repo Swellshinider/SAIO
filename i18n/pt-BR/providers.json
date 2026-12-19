@@ -33,12 +33,6 @@
   "providers.never_checked": "Nunca verificado",
   "providers.test": "Testar",
   "providers.checking": "Verificando…",
-  "providers.recovery.prepare": "Preparar perfil de retomada",
-  "providers.recovery.enable": "Usar perfil de retomada",
-  "providers.recovery.instructions": "Entre com o cliente em um terminal usando este perfil. O cliente guarda o histórico da sessão em texto claro.",
-  "providers.recovery.unverified": "A retomada de sessões ainda não foi verificada para esta versão do cliente e plataforma.",
-  "providers.recovery.ready": "Perfil de retomada ativo",
-  "providers.recovery.failed": "Não foi possível preparar um perfil privado de retomada.",
   "providers.models": "Modelos disponíveis",
   "providers.models_none": "Nenhum modelo disponível no catálogo para este provedor."
 }

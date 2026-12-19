@@ -106,9 +106,7 @@ src/run/dynamic.rs the dynamic nodes: Split plan, Condition (IF) routing (`src/r
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
-src/run/sessions.rs the per-run inventory of provider transcripts
 src/run/transcript.rs a step's chat, read back from its redacted event log
-src/run/recovery_profile.rs native client homes reserved for SAIO
 src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and app)
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
@@ -205,10 +203,6 @@ database gets none. Provider credentials are in neither database. The app opens 
 thread supervisor. If it cannot be opened, SAIO shows the error and global configuration stays
 unavailable.
 
-The recovery profiles are per user as well. Their overlap guard (a project may not hold the
-profile home or sit inside it) is enforced only at run time (`recovery_profile::disjoint`), and
-a project that overlaps gets no recovery profile.
-
 ## Workflow definitions and the engine
 
 A workflow definition is a graph of nodes with agent profiles, spawn limits, conditional branches
@@ -271,11 +265,9 @@ runner down when it drops it, which interrupts an active run.
 Closing a project or window with a run active or preparing asks first. Runners shut down
 on background threads and finish reconciliation before releasing each project's lock.
 
-The engine sweeps abandoned worktrees and owned transcripts when a project opens.
-It preserves and revalidates worktrees needed by pending questions and recoverable native
-sessions. Native transcript checks and cleanup belong to the backend. The scheduler
-records recovery and usage per instance in the run document and treats a resume as an
-operator decision. [Session recovery](agents/runner.md#recovery) describes the lifecycle.
+The engine sweeps abandoned worktrees when a project opens. It preserves and revalidates
+worktrees needed by pending questions, and the scheduler records usage per instance in the run
+document. [Recovery](agents/runner.md#recovery) describes the lifecycle.
 
 `src/ui/runs.rs` reads runs, events,
 approvals and the log tail from the `Store` and `run::logs` when a notice says something
