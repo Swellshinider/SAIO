@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::model::{Model, Provider, ProviderKind, ProviderStatus};
-use crate::run::process;
+use crate::run::backend;
 
 struct Entry {
     id: &'static str,
@@ -239,16 +239,22 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs the provider's check on a thread. The receiver yields one result. A local server
 /// (`endpoint`) is available only when its client answers and the server lists its models.
-pub fn spawn_check(provider_id: &str, endpoint: Option<&str>) -> mpsc::Receiver<CheckResult> {
+/// No folder in `projects` supplies the client.
+pub fn spawn_check(
+    provider_id: &str,
+    endpoint: Option<&str>,
+    projects: &[PathBuf],
+) -> mpsc::Receiver<CheckResult> {
     let (sender, receiver) = mpsc::channel();
     let id = provider_id.to_owned();
     let command = command(provider_id);
     let endpoint = endpoint
         .filter(|_| is_local(provider_id))
         .map(str::to_owned);
+    let projects = projects.to_vec();
     std::thread::spawn(move || {
         let (mut status, version) = match command {
-            Some(command) => check_client(command),
+            Some(command) => check_client(command, &projects),
             None => (ProviderStatus::Configured, None),
         };
         let mut models = Vec::new();
@@ -269,19 +275,18 @@ pub fn spawn_check(provider_id: &str, endpoint: Option<&str>) -> mpsc::Receiver<
     receiver
 }
 
-fn check_client(command: &str) -> (ProviderStatus, Option<String>) {
-    match client_command(command) {
+fn check_client(command: &str, projects: &[PathBuf]) -> (ProviderStatus, Option<String>) {
+    match client_command(command, projects) {
         Some(mut process) => run_version(&mut process, TIMEOUT),
         None => (ProviderStatus::Unavailable, None),
     }
 }
 
-/// `<client> --version`, run from a neutral folder. The project folder is untrusted
-/// (it may hold a `claude.cmd` of its own), so the client is found only on the PATH, as the
-/// runner finds it: the version shown is the one that runs.
-fn client_command(name: &str) -> Option<Command> {
-    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, &[]);
-    let program = process::find_program(&dirs, name)?;
+/// `<client> --version`, run from a neutral folder. A project folder is untrusted
+/// (it may hold a `claude.cmd` of its own), so the client is found as the runner finds it,
+/// on the PATH and outside `projects`: the version shown is the one that runs.
+fn client_command(name: &str, projects: &[PathBuf]) -> Option<Command> {
+    let (program, _) = backend::find_client(name, projects)?;
     // `Command` starts a `.cmd` shim through `cmd.exe` itself.
     let mut command = Command::new(program.path);
     command
@@ -475,7 +480,7 @@ mod tests {
 
     #[test]
     fn unknown_providers_are_not_checked() {
-        let result = spawn_check("anthropic", None).recv().unwrap();
+        let result = spawn_check("anthropic", None, &[]).recv().unwrap();
         assert_eq!(
             result,
             CheckResult {
@@ -491,13 +496,25 @@ mod tests {
     #[test]
     fn the_client_is_found_on_the_path_and_runs_from_a_neutral_folder() {
         // `cargo test` puts cargo on the PATH.
-        let process = client_command("cargo").expect("cargo on the PATH");
+        let process = client_command("cargo", &[]).expect("cargo on the PATH");
         assert!(std::path::Path::new(process.get_program()).is_absolute());
         assert_eq!(
             process.get_current_dir(),
             Some(std::env::temp_dir().as_path())
         );
-        assert!(client_command("saio-definitely-not-installed").is_none());
+        // No lookup in the folder the user launched SAIO from.
+        let mut env = process.get_envs();
+        assert!(env.any(|(name, value)| {
+            name == "NoDefaultCurrentDirectoryInExePath" && value == Some("1".as_ref())
+        }));
+        assert!(client_command("saio-definitely-not-installed", &[]).is_none());
+        // A folder the caller excludes does not supply the client.
+        let home = std::path::Path::new(process.get_program())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let outside = client_command("cargo", std::slice::from_ref(&home));
+        assert!(outside.is_none_or(|p| !std::path::Path::new(p.get_program()).starts_with(&home)));
     }
 
     #[test]

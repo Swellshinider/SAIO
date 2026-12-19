@@ -51,6 +51,44 @@ fn a_run_goes_through_an_approval_to_success(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_blocked_step_counts_as_waiting_on_the_operator(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let (_dir, app, task, flow) = app_on("blocked-step", &fake, cx);
+    app.update(cx, |app, _| {
+        app.projects[0].screens.runs.set_start_choice(task, flow);
+    });
+    act(&app, ui::runs::Act::Start, cx);
+    pump_until(&app, cx, "the run to wait at its gate", |app| {
+        app.projects[0].attention_count == 1
+    });
+    let approval_id = app.read_with(cx, |app, _| {
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            panic!()
+        };
+        ws.store
+            .approvals(&first_run(app).unwrap().id)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == ApprovalStatus::Pending)
+            .expect("the gate asks")
+            .id
+    });
+
+    act(&app, ui::runs::Act::Send(Command::Reject(approval_id)), cx);
+    pump_until(&app, cx, "the rejected step to wait", |app| {
+        app.projects[0].attention_count == 1
+            && matches!(
+                app.projects[0].attention_items[..],
+                [AttentionItem {
+                    kind: AttentionKind::BlockedStep { .. },
+                    ..
+                }]
+            )
+    });
+}
+
+#[gpui_kit::test]
 fn closing_with_a_run_asks_and_stopping_interrupts_it(cx: &mut TestAppContext) {
     init_test_app(cx);
     let fake = Scripted::shared();
@@ -213,6 +251,8 @@ fn home_composer_creates_task_and_starts_run_and_blocks_without_stray_tasks(
             .expect("linked thread selected");
         let thread = ws.store.thread(tid).unwrap();
         assert_eq!(thread.task_id.as_deref(), Some(existing_task.as_str()));
+        // Chat preselects Local; a workflow's conversation does not take it.
+        assert_eq!(thread.location, crate::model::ExecutionLocation::Worktree);
         let (items, _) = ws.store.thread_items_lenient(tid).unwrap();
         let run = first_run(app).unwrap();
         assert_eq!(

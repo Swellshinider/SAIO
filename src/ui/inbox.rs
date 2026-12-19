@@ -222,6 +222,9 @@ fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
                 format!("{head} · {preview}")
             }
         }
+        AttentionKind::BlockedStep { node_id } => {
+            locale.format("nav.inbox.attention.blocked", &[("node", node_id)])
+        }
         AttentionKind::ThreadApproval { preview, .. } => {
             let head = locale.text("nav.inbox.attention.thread_approval");
             if preview.is_empty() {

@@ -149,7 +149,7 @@ permissions bound all guidance, and the order of precedence is in
 ### Inbox
 
 A cross-project feed aggregating pending run and thread approvals, unanswered agent questions,
-and recent or archived threads and runs across all open
+blocked run steps, and recent or archived threads and runs across all open
 workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`), a
 search input (matching titles, runs and message snippets), a project scope picker, inline
 **Restore** for archived conversations, and direct jump to each thread or run.

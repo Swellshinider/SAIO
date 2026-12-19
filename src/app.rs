@@ -273,6 +273,9 @@ pub(crate) enum AttentionKind {
         node_id: String,
         preview: String,
     },
+    BlockedStep {
+        node_id: String,
+    },
     ThreadApproval {
         thread_id: String,
         preview: String,

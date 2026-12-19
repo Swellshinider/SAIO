@@ -249,17 +249,24 @@ fn local_server(
     Ok(())
 }
 
+/// The client `name` on the `PATH`, and the folders searched. No `PATH` entry inside one of the
+/// `excluded` folders is used, nor a shim on a path `cmd.exe` cannot be given.
+pub(crate) fn find_client(
+    name: &str,
+    excluded: &[PathBuf],
+) -> Option<(process::Program, Vec<PathBuf>)> {
+    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, excluded);
+    let program = process::find_program(&dirs, name)?;
+    (!program.shim || shim_path_safe(&program.path)).then_some((program, dirs))
+}
+
 /// The client program and its environment for a query that belongs to no project. No `PATH`
 /// entry inside one of the `excluded` folders is used.
 pub(super) fn app_client(
     client: Client,
     excluded: &[PathBuf],
 ) -> Option<(process::Program, Vec<(OsString, OsString)>)> {
-    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, excluded);
-    let program = process::find_program(&dirs, client.program())?;
-    if program.shim && !shim_path_safe(&program.path) {
-        return None;
-    }
+    let (program, dirs) = find_client(client.program(), excluded)?;
     let env = child_env(
         &|name| std::env::var_os(name),
         std::env::join_paths(&dirs).ok(),

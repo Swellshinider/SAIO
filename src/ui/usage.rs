@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::app::SaioApp;
 use crate::i18n::Locale;
 use crate::model::{Provider, ProviderKind, ProviderUsage, UsageWindow};
+use crate::run::usage;
 use crate::theme::px;
 use crate::theme::{self, Tone};
 
@@ -169,7 +170,8 @@ pub(super) fn section(
         column = column.child(note(locale.text("providers.usage.never").to_owned()));
     }
     if let Some(code) = app.providers_ui.usage_error(&provider.id) {
-        column = column.child(if provider.usage.is_some() {
+        let answered = matches!(code, usage::FAILED | usage::UNAVAILABLE);
+        column = column.child(if answered && provider.usage.is_some() {
             // The bars above still say something: a note, not an alarm.
             note(locale.text("providers.usage.stale").to_owned()).into_any_element()
         } else {

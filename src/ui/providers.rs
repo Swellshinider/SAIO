@@ -135,17 +135,19 @@ impl State {
     }
 
     /// Starts a provider's check, unless one is running.
-    fn check(&mut self, provider: &Provider) {
+    /// `projects` are the open ones, whose folders cannot supply the client.
+    fn check(&mut self, provider: &Provider, projects: &[PathBuf]) {
         if !self.is_checking(&provider.id) {
-            let receiver = providers::spawn_check(&provider.id, provider.endpoint.as_deref());
+            let receiver =
+                providers::spawn_check(&provider.id, provider.endpoint.as_deref(), projects);
             self.pending.push((provider.id.clone(), receiver));
         }
     }
 
     /// Starts a provider's check now, dropping one that was running for an older address.
-    fn recheck(&mut self, provider: &Provider) {
+    fn recheck(&mut self, provider: &Provider, projects: &[PathBuf]) {
         self.pending.retain(|(id, _)| id != &provider.id);
-        self.check(provider);
+        self.check(provider, projects);
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -406,7 +408,8 @@ fn render_card(
                     None => Err(Error::Validation("invalid_state")),
                 };
                 if saved.is_ok() && *next && kind != ProviderKind::Api {
-                    app.providers_ui.check(&toggled);
+                    let roots = app.project_roots();
+                    app.providers_ui.check(&toggled, &roots);
                 }
                 if let Err(err) = saved {
                     app.toasts.push(error_text(app.locale, &err), Tone::Danger);
@@ -493,7 +496,8 @@ fn render_card(
                 .icon(theme::icon::REFRESH)
                 .label(locale.text("providers.test").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.providers_ui.check(&tested);
+                    let roots = app.project_roots();
+                    app.providers_ui.check(&tested, &roots);
                     app.notify_wake();
                     cx.notify();
                 }))
@@ -607,7 +611,8 @@ fn render_endpoint(
                                         state.set_value(stored, window, cx)
                                     });
                                     if provider.enabled {
-                                        app.providers_ui.recheck(&provider);
+                                        let roots = app.project_roots();
+                                        app.providers_ui.recheck(&provider, &roots);
                                     }
                                 }
                                 Err(err) => {

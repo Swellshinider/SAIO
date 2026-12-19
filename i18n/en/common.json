@@ -72,6 +72,7 @@
   "nav.inbox.review": "Review",
   "nav.inbox.empty_title": "All clear",
   "nav.inbox.empty_body": "No approvals, questions, or activity need attention across your open workspaces.",
+  "nav.inbox.attention.blocked": "Step {node} is blocked",
   "nav.inbox.attention.question": "Question in {node}",
   "nav.inbox.attention.thread_approval": "Approval requested in conversation",
   "nav.fleet_attention": "{count} waiting",

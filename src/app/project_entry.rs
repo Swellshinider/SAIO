@@ -287,6 +287,20 @@ impl ProjectEntry {
                 });
             }
             for node in &run.nodes {
+                if node.status == NodeStatus::Blocked {
+                    active_attention += 1;
+                    run_attention += 1;
+                    items.push(AttentionItem {
+                        project_root: project_root.clone(),
+                        project_name: project_name.clone(),
+                        run_id: run.id.clone(),
+                        task_title: run.task.title.clone(),
+                        kind: AttentionKind::BlockedStep {
+                            node_id: node.node_id.clone(),
+                        },
+                        at: run.updated_at.clone(),
+                    });
+                }
                 if node.status == NodeStatus::AwaitingAnswer {
                     for inst in &node.agent_instances {
                         if let Some(q) = inst.question.as_deref() {

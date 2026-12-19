@@ -69,6 +69,7 @@
   "nav.inbox.review": "Revisar",
   "nav.inbox.empty_title": "Todo al día",
   "nav.inbox.empty_body": "Ninguna aprobación, pregunta o actividad requiere atención en tus espacios de trabajo abiertos.",
+  "nav.inbox.attention.blocked": "El paso {node} está bloqueado",
   "nav.inbox.attention.question": "Pregunta en {node}",
   "nav.inbox.attention.thread_approval": "Aprobación solicitada en una conversación",
   "nav.fleet_attention": "{count} en espera",
