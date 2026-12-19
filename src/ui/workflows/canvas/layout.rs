@@ -112,14 +112,55 @@ pub fn cycle_edges(issues: &[FlowIssue]) -> HashSet<(String, String)> {
 
 pub fn mermaid(form: &FlowForm) -> String {
     let index = |id: &str| form.nodes.iter().position(|n| n.node.id == id);
+    let esc_node = |text: &str| text.replace('"', "#quot;");
+    let esc_edge = |text: &str| text.replace('|', "/").replace('"', "#quot;");
     let mut out = String::from("flowchart LR\n");
-    for (i, form) in form.nodes.iter().enumerate() {
-        let label = format!("{} \u{b7} {}", form.node.id, form.node.kind.key());
-        out += &format!("    n{i}[\"{}\"]\n", label.replace('"', "#quot;"));
+    for (i, nf) in form.nodes.iter().enumerate() {
+        let label = format!("{} \u{b7} {}", nf.node.id, nf.node.kind.key());
+        if nf.node.kind == NodeKind::Condition {
+            out += &format!("    n{i}{{\"{}\"}}\n", esc_node(&label));
+        } else {
+            out += &format!("    n{i}[\"{}\"]\n", esc_node(&label));
+        }
     }
-    for (to, form) in form.nodes.iter().enumerate() {
-        for from in form.node.depends_on.iter().filter_map(|d| index(d)) {
-            out += &format!("    n{from} --> n{to}\n");
+    for (to, nf) in form.nodes.iter().enumerate() {
+        for dep_id in &nf.node.depends_on {
+            let Some(from) = index(dep_id) else {
+                continue;
+            };
+            let src = &form.nodes[from].node;
+            let branch_label = (src.kind == NodeKind::Condition)
+                .then(|| {
+                    let labels: Vec<&str> = src
+                        .config
+                        .condition
+                        .branches
+                        .iter()
+                        .filter(|b| b.target == nf.node.id)
+                        .map(|b| {
+                            if b.label.trim().is_empty() {
+                                b.when.as_str()
+                            } else {
+                                b.label.as_str()
+                            }
+                        })
+                        .collect();
+                    (!labels.is_empty()).then(|| labels.join(" / "))
+                })
+                .flatten();
+            match branch_label {
+                Some(lbl) => out += &format!("    n{from} -->|{}| n{to}\n", esc_edge(&lbl)),
+                None => out += &format!("    n{from} --> n{to}\n"),
+            }
+        }
+    }
+    for rw in super::super::handoff::condition_rework_loops(form) {
+        if let (Some(from), Some(to)) = (index(&rw.from), index(&rw.to)) {
+            out += &format!(
+                "    n{from} -.->|{} \u{d7}{}| n{to}\n",
+                esc_edge(&rw.label),
+                rw.max_loops
+            );
         }
     }
     for edge in &form.edges {
@@ -185,15 +226,58 @@ pub(super) fn dependency_edges(
     out
 }
 
-/// Rework arcs `(from port, to port, max loops)`.
-fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<(Pt, Pt, u32)> {
+/// Rework arc painted as a dashed curve with an apex badge.
+#[derive(Clone, Debug)]
+pub(super) struct ReworkArc {
+    pub(super) from: Pt,
+    pub(super) to: Pt,
+    pub(super) label: String,
+    pub(super) tone: Tone,
+}
+
+/// Rework arcs from both flow-level `ReworkEdge`s and ancestor-targeting `Condition` branches.
+pub(super) fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<ReworkArc> {
     let index = card_index(cards);
-    form.edges
+    let mut out: Vec<ReworkArc> = form
+        .edges
         .iter()
         .filter_map(|e| {
             let from = index.get(e.from.as_str())?;
             let to = index.get(e.to.as_str())?;
-            Some((port_pos(*from, true), port_pos(*to, false), e.max_loops))
+            Some(ReworkArc {
+                from: port_pos(*from, true),
+                to: port_pos(*to, false),
+                label: format!("\u{d7}{}", e.max_loops),
+                tone: Tone::Neutral,
+            })
+        })
+        .collect();
+    for rw in super::super::handoff::condition_rework_loops(form) {
+        if let (Some(from), Some(to)) = (index.get(rw.from.as_str()), index.get(rw.to.as_str())) {
+            out.push(ReworkArc {
+                from: port_pos(*from, true),
+                to: port_pos(*to, false),
+                label: format!("\u{21ba} {} \u{d7}{}", rw.label, rw.max_loops),
+                tone: Tone::Warning,
+            });
+        }
+    }
+    out
+}
+
+/// Midpoint pill badges on forward Condition branch edges and key data handoff edges.
+pub(super) fn edge_badges(
+    form: &FlowForm,
+    edges: &[(String, String, Pt, Pt)],
+    agents: &[AgentProfile],
+    loc: Locale,
+) -> Vec<(Pt, super::super::handoff::EdgeBadge)> {
+    edges
+        .iter()
+        .filter_map(|(from_id, to_id, from_pt, to_pt)| {
+            let badge = super::super::handoff::edge_label(form, from_id, to_id, agents, loc)?;
+            let mid = sample(&curve(*from_pt, *to_pt), 2)[1];
+            Some((mid, badge))
         })
         .collect()
 }
@@ -204,7 +288,8 @@ pub(super) struct Geometry {
     pub(super) key: GeometryKey,
     pub(super) cards: Rc<Vec<(String, Rect2)>>,
     pub(super) edges: Rc<Vec<(String, String, Pt, Pt)>>,
-    pub(super) rework: Rc<Vec<(Pt, Pt, u32)>>,
+    pub(super) edge_badges: Rc<Vec<(Pt, super::super::handoff::EdgeBadge)>>,
+    pub(super) rework: Rc<Vec<ReworkArc>>,
     pub(super) cycles: Rc<HashSet<(String, String)>>,
     pub(super) metas: Rc<Vec<CardMeta>>,
 }
@@ -220,15 +305,18 @@ impl Geometry {
         agents: &[AgentProfile],
     ) -> Self {
         let cards = card_rects(form);
+        let edges = dependency_edges(form, &cards);
+        let badges = edge_badges(form, &edges, agents, key.2);
         Self {
             key,
-            edges: Rc::new(dependency_edges(form, &cards)),
+            edges: Rc::new(edges),
+            edge_badges: Rc::new(badges),
             rework: Rc::new(rework_arcs(form, &cards)),
             cycles: Rc::new(cycle_edges(issues)),
             metas: Rc::new(
                 form.nodes
                     .iter()
-                    .map(|n| card_meta(n, issues, agents, key.2))
+                    .map(|n| card_meta(form, n, issues, agents, key.2))
                     .collect(),
             ),
             cards: Rc::new(cards),
@@ -243,8 +331,14 @@ pub(super) struct AddItem {
     pub(super) profile: Option<String>,
 }
 
-pub(super) fn add_items(agents: &[AgentProfile], loc: Locale) -> Vec<AddItem> {
-    let mut items: Vec<AddItem> = agents
+#[derive(Clone)]
+pub(super) struct AddGroup {
+    pub(super) title: String,
+    pub(super) items: Vec<AddItem>,
+}
+
+pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> {
+    let mut agent_items: Vec<AddItem> = agents
         .iter()
         .filter(|a| a.enabled)
         .map(|a| AddItem {
@@ -253,32 +347,80 @@ pub(super) fn add_items(agents: &[AgentProfile], loc: Locale) -> Vec<AddItem> {
             profile: Some(a.id.clone()),
         })
         .collect();
-    if items.is_empty() {
-        items.push(AddItem {
-            label: loc.text("workflows.canvas.no_profile").to_owned(),
-            kind: NodeKind::Agent,
+    agent_items.push(AddItem {
+        label: loc.text("workflows.canvas.no_profile").to_owned(),
+        kind: NodeKind::Agent,
+        profile: None,
+    });
+
+    let flow_items = vec![
+        AddItem {
+            label: loc.text("workflows.kind.condition").to_owned(),
+            kind: NodeKind::Condition,
             profile: None,
-        });
-    }
-    items.extend(
-        NodeKind::ALL
-            .iter()
-            .filter(|kind| **kind != NodeKind::Agent)
-            .map(|kind| AddItem {
-                label: loc
-                    .text(&format!("workflows.kind.{}", kind.key()))
-                    .to_owned(),
-                kind: *kind,
-                profile: None,
-            }),
-    );
-    items
+        },
+        AddItem {
+            label: loc.text("workflows.kind.human_approval").to_owned(),
+            kind: NodeKind::HumanApproval,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.dynamic_fanout").to_owned(),
+            kind: NodeKind::DynamicFanout,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.join").to_owned(),
+            kind: NodeKind::Join,
+            profile: None,
+        },
+    ];
+
+    let git_test_items = vec![
+        AddItem {
+            label: loc.text("workflows.kind.test_pipeline").to_owned(),
+            kind: NodeKind::TestPipeline,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.add.integration").to_owned(),
+            kind: NodeKind::Integration,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.add.source_control").to_owned(),
+            kind: NodeKind::SourceControl,
+            profile: None,
+        },
+    ];
+
+    vec![
+        AddGroup {
+            title: loc.text("workflows.add_group.agents").to_owned(),
+            items: agent_items,
+        },
+        AddGroup {
+            title: loc.text("workflows.add_group.flow").to_owned(),
+            items: flow_items,
+        },
+        AddGroup {
+            title: loc.text("workflows.add_group.git_tests").to_owned(),
+            items: git_test_items,
+        },
+    ]
 }
 
 pub(super) fn kind_accent(kind: NodeKind, cx: &App) -> Hsla {
     let s = theme::surfaces(cx);
     match kind {
         NodeKind::Agent => s.accent,
+        NodeKind::Condition => {
+            if cx.theme().is_dark() {
+                rgb(0xA78BFA).into()
+            } else {
+                rgb(0x7C3AED).into()
+            }
+        }
         NodeKind::HumanApproval => theme::tone_colors(Tone::Warning, cx).fg,
         NodeKind::TestPipeline => theme::tone_colors(Tone::Success, cx).fg,
         NodeKind::OrchestratorDecision => s.running,
@@ -293,13 +435,14 @@ pub(super) struct CardMeta {
     pub(super) kind: NodeKind,
     pub(super) kind_label: String,
     pub(super) spawn: Option<String>,
-    pub(super) agent: Option<String>,
+    pub(super) hint: Option<String>,
     pub(super) worst: Option<Severity>,
     pub(super) issues: usize,
     pub(super) tip: String,
 }
 
 pub(super) fn card_meta(
+    form: &FlowForm,
     node: &NodeForm,
     issues: &[FlowIssue],
     agents: &[AgentProfile],
@@ -315,32 +458,23 @@ pub(super) fn card_meta(
     } else {
         mine.first().map(|i| i.severity)
     };
-    let agent = (node.kind == NodeKind::Agent).then(|| {
-        match node
-            .profile_id
-            .as_ref()
-            .and_then(|p| agents.iter().find(|a| a.id == *p))
-        {
-            Some(a) if a.enabled => a.name.clone(),
-            Some(a) => loc.format("workflows.profile_disabled", &[("name", &a.name)]),
-            None if node.profile_id.is_some() => loc.text("workflows.agent_missing").to_owned(),
-            None => loc.text("common.none").to_owned(),
-        }
-    });
     let kind_label = loc
         .text(&format!("workflows.kind.{}", node.kind.key()))
         .to_owned();
-    let spawn =
-        (node.spawn.policy != SpawnPolicy::Fixed || node.spawn.max_instances > 1).then(|| {
+    let spawn = (node.kind == NodeKind::Agent
+        && (node.spawn.policy != SpawnPolicy::Fixed || node.spawn.max_instances > 1))
+        .then(|| {
             let key = format!("workflows.spawn.{}", node.spawn.policy.key());
             format!("{} \u{d7}{}", loc.text(&key), node.spawn.max_instances)
         });
+    let card_hint = super::super::handoff::describe_step(form, node, agents, loc).card_hint;
+    let hint = (!card_hint.trim().is_empty()).then_some(card_hint);
     CardMeta {
         id: node.id.clone(),
         kind: node.kind,
         kind_label,
         spawn,
-        agent,
+        hint,
         worst,
         issues: mine.len(),
         tip: mine

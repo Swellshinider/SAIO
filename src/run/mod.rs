@@ -772,6 +772,27 @@ impl Drop for Runner {
     }
 }
 
+/// Effective profile for a `Condition` node that runs its own AI router agent:
+/// always strictly read-only (`AgentPermissions::read_only()`), non-mutating, and
+/// validated against `DecisionReport.v1`.
+pub(crate) fn condition_router_profile(profile: &AgentProfile) -> AgentProfile {
+    let mut router = profile.clone();
+    router.output_schema = report::DECISION.to_owned();
+    if agent::needs_review_report(&router) {
+        router.role = "orchestrator".to_owned();
+    }
+    router.permissions = AgentPermissions::read_only();
+    router
+}
+
+/// Effective tool policy for a `Condition` router agent: strips custom tool assignments
+/// so `assigned()` is always empty and the router can never obtain shell access.
+pub(crate) fn condition_router_policy(policy: &ToolPolicy) -> ToolPolicy {
+    let mut router_policy = policy.clone();
+    router_policy.tools.clear();
+    router_policy
+}
+
 /// Checks that `flow_id` can run on `task_id` and creates the run, queued.
 /// Nothing is created when it is refused. Git is asked before the transaction
 /// opens, so a slow repository never holds the database.
@@ -874,11 +895,14 @@ pub fn prepare_with_guidance(
 
         let mut profiles: Vec<AgentProfile> = Vec::new();
         for node in &flow.nodes {
+            let is_condition_agent = node.kind == NodeKind::Condition
+                && node.config.condition.mode == ConditionMode::AgentDecision
+                && node.profile_id.is_some();
             // The id becomes part of a branch name and a path.
             let makes_tree = matches!(
                 node.kind,
                 NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
-            );
+            ) || is_condition_agent;
             // The folder `<node>-<n>` is a ref component too, so it has to fit as well.
             let last = node.spawn.min_instances.max(node.spawn.max_instances);
             let names_fit =
@@ -902,7 +926,7 @@ pub fn prepare_with_guidance(
                     return Err(Error::Validation("flow_invalid"));
                 }
             }
-            if node.kind != NodeKind::Agent {
+            if node.kind != NodeKind::Agent && !is_condition_agent {
                 continue;
             }
             let profile = agents
@@ -919,7 +943,15 @@ pub fn prepare_with_guidance(
             // What the client cannot enforce is refused now, never dropped later.
             let client = agent::Client::for_provider(&profile.model_policy.provider)
                 .ok_or(Error::Validation("provider_not_runnable"))?;
-            agent::runnable(client, profile, &policy).map_err(Error::Validation)?;
+            let (effective, effective_policy) = if is_condition_agent {
+                (
+                    condition_router_profile(profile),
+                    condition_router_policy(&policy),
+                )
+            } else {
+                (profile.clone(), policy.clone())
+            };
+            agent::runnable(client, &effective, &effective_policy).map_err(Error::Validation)?;
             if !profiles.iter().any(|p| p.id == profile.id) {
                 profiles.push(profile.clone());
             }
@@ -964,6 +996,7 @@ pub fn prepare_with_guidance(
             task,
             nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
             rework_loops: vec![0; flow.rework_edges.len()],
+            condition_loops: Default::default(),
             rework_notes: Vec::new(),
             plan_revisions: Vec::new(),
             flow,

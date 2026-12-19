@@ -393,6 +393,9 @@ pub struct Run {
     pub nodes: Vec<NodeState>,
     /// Loops used by each entry of `flow.rework_edges`, in the same order.
     pub rework_loops: Vec<u32>,
+    /// Bounded rework loops triggered by `Condition` branches, keyed by `"<condition_id>-><target_id>"`.
+    #[serde(default)]
+    pub condition_loops: std::collections::BTreeMap<String, u32>,
     /// What the reviewers asked for at each rework, newest last, for the prompts of the
     /// nodes that run again. Node resets do not clear it. At most `MAX_REWORK_NOTES`.
     #[serde(default)]
@@ -417,7 +420,12 @@ impl Run {
         self.flow
             .nodes
             .iter()
-            .filter(|node| node.kind == NodeKind::Agent)
+            .filter(|node| {
+                node.kind == NodeKind::Agent
+                    || (node.kind == NodeKind::Condition
+                        && node.config.condition.mode == ConditionMode::AgentDecision
+                        && node.profile_id.is_some())
+            })
             .filter_map(|node| {
                 self.profiles
                     .iter()

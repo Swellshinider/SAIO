@@ -15,7 +15,8 @@ pub(super) struct Scene {
     pub(super) secondary: Hsla,
     pub(super) accent: Hsla,
     pub(super) danger: Hsla,
-    pub(super) rework: Rc<Vec<(Pt, Pt, u32)>>,
+    pub(super) warning: Hsla,
+    pub(super) rework: Rc<Vec<ReworkArc>>,
     pub(super) edges: Rc<Vec<(String, String, Pt, Pt)>>,
     pub(super) cycles: Rc<HashSet<(String, String)>>,
     pub(super) selected_edge: Option<(String, String)>,
@@ -110,10 +111,15 @@ pub(super) fn paint(scene: &Scene, bounds: Bounds<Pixels>, window: &mut Window) 
     }
 
     // 2. Dashed rework arcs.
-    for (from, to, _) in scene.rework.iter() {
-        let c = arc(*from, *to);
+    for rw in scene.rework.iter() {
+        let c = arc(rw.from, rw.to);
         let pts = [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])];
-        paint_arrow(window, pts, 1.5, scene.muted, true, ui);
+        let color = if rw.tone == Tone::Warning {
+            scene.warning
+        } else {
+            scene.muted
+        };
+        paint_arrow(window, pts, 1.5, color, true, ui);
     }
 
     // 3. Dependency curves (red cycles > selected accent > default).

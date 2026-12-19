@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{AgentProfile, FlowInput, NodeKind};
+use crate::model::{AgentProfile, ConditionMode, ConditionRule, FlowInput, NodeKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -31,12 +31,14 @@ pub enum IssueCode {
     InvalidSpawn,
     /// Flow settings are out of range.
     InvalidSettings,
+    /// A condition step has invalid branches, targets, or criteria.
+    InvalidCondition,
     EmptyFlow,
 }
 
 impl IssueCode {
     #[cfg(test)]
-    pub const ALL: [IssueCode; 10] = [
+    pub const ALL: [IssueCode; 11] = [
         Self::Cycle,
         Self::NoTerminal,
         Self::ReworkUnbounded,
@@ -46,6 +48,7 @@ impl IssueCode {
         Self::MissingProfile,
         Self::InvalidSpawn,
         Self::InvalidSettings,
+        Self::InvalidCondition,
         Self::EmptyFlow,
     ];
 
@@ -60,6 +63,7 @@ impl IssueCode {
             Self::MissingProfile => "missing_profile",
             Self::InvalidSpawn => "invalid_spawn",
             Self::InvalidSettings => "invalid_settings",
+            Self::InvalidCondition => "invalid_condition",
             Self::EmptyFlow => "empty_flow",
         }
     }
@@ -257,11 +261,21 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     }
     let mut memo = HashMap::new();
     let mut totals: Vec<(u32, &str, u32)> = Vec::new();
-    for node in nodes.iter().filter(|n| n.kind == NodeKind::Agent) {
+    for node in nodes {
+        let instances = if node.kind == NodeKind::Agent {
+            node.spawn.max_instances
+        } else if node.kind == NodeKind::Condition
+            && node.config.condition.mode == ConditionMode::AgentDecision
+            && node.profile_id.is_some()
+        {
+            1
+        } else {
+            continue;
+        };
         let s = stage(&node.id, &deps, &mut memo, &mut HashSet::new());
         match totals.iter_mut().find(|t| t.0 == s) {
-            Some(total) => total.2 += node.spawn.max_instances,
-            None => totals.push((s, &node.id, node.spawn.max_instances)),
+            Some(total) => total.2 += instances,
+            None => totals.push((s, &node.id, instances)),
         }
     }
     let limit = settings.max_concurrency;
@@ -364,6 +378,93 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                         }
                     }
                 }
+            }
+        }
+
+        if node.kind == NodeKind::Condition {
+            let cond = &node.config.condition;
+            let ancestors = ancestors_of(&node.id);
+            let mut condition_invalid = cond.branches.len() < 2;
+            let mut seen_when: HashSet<&str> = HashSet::new();
+            for branch in &cond.branches {
+                let label = branch.label.trim();
+                let when = branch.when.trim();
+                let label_ok = !label.is_empty()
+                    && label.chars().count() <= 64
+                    && !branch.label.chars().any(char::is_control);
+                let when_ok = !when.is_empty()
+                    && when == branch.when
+                    && when.chars().count() <= 64
+                    && !when.chars().any(char::is_control)
+                    && seen_when.insert(when);
+                let rule_ok = match (cond.mode, cond.rule) {
+                    (ConditionMode::Rule, ConditionRule::ReviewApproved) => {
+                        matches!(when, "approved" | "changes_requested")
+                    }
+                    (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
+                        matches!(when, "passed" | "failed")
+                    }
+                    _ => true,
+                };
+                if !label_ok || !when_ok || !rule_ok {
+                    condition_invalid = true;
+                }
+                if !branch.target.is_empty() {
+                    if branch.target == node.id {
+                        condition_invalid = true;
+                    } else if let Some(target_node) = by_id.get(branch.target.as_str()) {
+                        if ancestors.contains(branch.target.as_str()) {
+                            let max = branch.max_loops.unwrap_or(0);
+                            if max < 1 || max > settings.max_rework_loops {
+                                add(
+                                    IssueCode::ReworkUnbounded,
+                                    Severity::Error,
+                                    Some(&node.id),
+                                    vec![
+                                        ("from", node.id.clone()),
+                                        ("to", branch.target.clone()),
+                                        ("max_loops", max.to_string()),
+                                        ("limit", settings.max_rework_loops.to_string()),
+                                    ],
+                                );
+                            }
+                        } else if !target_node.depends_on.iter().any(|d| d == &node.id) {
+                            condition_invalid = true;
+                        }
+                    } else {
+                        condition_invalid = true;
+                    }
+                }
+            }
+            if cond.mode == ConditionMode::AgentDecision {
+                if cond.criteria.chars().count() > 2000 {
+                    condition_invalid = true;
+                }
+                if let Some(pid) = node.profile_id.as_deref() {
+                    match profiles_by_id.get(pid).copied() {
+                        None => add(
+                            IssueCode::MissingProfile,
+                            Severity::Error,
+                            Some(&node.id),
+                            vec![("profile", pid.to_owned())],
+                        ),
+                        Some(profile) if !profile.enabled => add(
+                            IssueCode::MissingProfile,
+                            Severity::Warning,
+                            Some(&node.id),
+                            vec![("profile", profile.id.clone())],
+                        ),
+                        Some(_) => {}
+                    }
+                }
+            }
+            if condition_invalid {
+                add(
+                    IssueCode::InvalidCondition,
+                    Severity::Error,
+                    Some(&node.id),
+                    vec![],
+                );
             }
         }
 
@@ -596,5 +697,233 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    fn branch(label: &str, when: &str, target: &str, max_loops: Option<u32>) -> ConditionBranch {
+        ConditionBranch {
+            label: label.into(),
+            when: when.into(),
+            target: target.into(),
+            max_loops,
+        }
+    }
+
+    fn condition(
+        id: &str,
+        mode: ConditionMode,
+        rule: ConditionRule,
+        profile_id: Option<&str>,
+        deps: &[&str],
+        branches: Vec<ConditionBranch>,
+    ) -> FlowNode {
+        let mut node = FlowNode::new(id, NodeKind::Condition);
+        node.profile_id = profile_id.map(str::to_owned);
+        node.depends_on = deps.iter().map(|d| d.to_string()).collect();
+        node.config.condition = ConditionConfig {
+            mode,
+            rule,
+            criteria: String::new(),
+            branches,
+        };
+        node
+    }
+
+    #[test]
+    fn condition_validates_branches_targets_loop_bounds_and_profiles() {
+        let mut disabled = profile("off", "orchestrator", false);
+        disabled.enabled = false;
+        let profiles = [
+            profile("m", "manager", false),
+            profile("r", "reviewer", false),
+            disabled,
+        ];
+
+        // Valid rule condition with bounded ancestor rework loop and empty finish target.
+        let valid_rule = vec![
+            agent("build", "m", &[]),
+            agent("review", "r", &["build"]),
+            condition(
+                "check",
+                ConditionMode::Rule,
+                ConditionRule::ReviewApproved,
+                None,
+                &["review"],
+                vec![
+                    branch("Approved", "approved", "", None),
+                    branch("Needs fixes", "changes_requested", "build", Some(2)),
+                ],
+            ),
+        ];
+        assert!(validate(&flow(valid_rule, vec![]), &profiles).is_empty());
+
+        // Fewer than 2 branches -> InvalidCondition.
+        let one_branch = vec![
+            agent("review", "r", &[]),
+            condition(
+                "check",
+                ConditionMode::Rule,
+                ConditionRule::ReviewApproved,
+                None,
+                &["review"],
+                vec![branch("Approved", "approved", "", None)],
+            ),
+        ];
+        assert!(
+            codes(&validate(&flow(one_branch, vec![]), &profiles))
+                .contains(&IssueCode::InvalidCondition)
+        );
+
+        // Wrong `when` value for ReviewApproved -> InvalidCondition.
+        let bad_when = vec![
+            agent("review", "r", &[]),
+            condition(
+                "check",
+                ConditionMode::Rule,
+                ConditionRule::ReviewApproved,
+                None,
+                &["review"],
+                vec![
+                    branch("Passed", "passed", "", None),
+                    branch("Failed", "failed", "", None),
+                ],
+            ),
+        ];
+        assert!(
+            codes(&validate(&flow(bad_when, vec![]), &profiles))
+                .contains(&IssueCode::InvalidCondition)
+        );
+
+        // Nonexistent target or self-target -> InvalidCondition.
+        let ghost_target = vec![
+            agent("review", "r", &[]),
+            condition(
+                "check",
+                ConditionMode::Rule,
+                ConditionRule::ReviewApproved,
+                None,
+                &["review"],
+                vec![
+                    branch("Approved", "approved", "ghost", None),
+                    branch("Needs fixes", "changes_requested", "check", None),
+                ],
+            ),
+        ];
+        assert!(
+            codes(&validate(&flow(ghost_target, vec![]), &profiles))
+                .contains(&IssueCode::InvalidCondition)
+        );
+
+        // Forward target missing `depends_on` -> InvalidCondition.
+        let unlinked_forward = vec![
+            agent("review", "r", &[]),
+            condition(
+                "check",
+                ConditionMode::Rule,
+                ConditionRule::ReviewApproved,
+                None,
+                &["review"],
+                vec![
+                    branch("Approved", "approved", "ship", None),
+                    branch("Needs fixes", "changes_requested", "", None),
+                ],
+            ),
+            agent("ship", "m", &["review"]), // does not depend on `check`
+        ];
+        assert!(
+            codes(&validate(&flow(unlinked_forward, vec![]), &profiles))
+                .contains(&IssueCode::InvalidCondition)
+        );
+
+        // Ancestor rework target without max_loops or exceeding max_rework_loops -> ReworkUnbounded.
+        for bad_loops in [None, Some(0), Some(4)] {
+            let bad_rework = vec![
+                agent("build", "m", &[]),
+                agent("review", "r", &["build"]),
+                condition(
+                    "check",
+                    ConditionMode::Rule,
+                    ConditionRule::ReviewApproved,
+                    None,
+                    &["review"],
+                    vec![
+                        branch("Approved", "approved", "", None),
+                        branch("Needs fixes", "changes_requested", "build", bad_loops),
+                    ],
+                ),
+            ];
+            assert!(
+                codes(&validate(&flow(bad_rework, vec![]), &profiles))
+                    .contains(&IssueCode::ReworkUnbounded),
+                "{bad_loops:?}"
+            );
+        }
+
+        // AgentDecision profile checks: unknown -> Error, disabled -> Warning, criteria > 2000 -> Error.
+        let mut route = condition(
+            "route",
+            ConditionMode::AgentDecision,
+            ConditionRule::DecisionChoice,
+            Some("ghost"),
+            &[],
+            vec![
+                branch("A", "a", "node_a", None),
+                branch("B", "b", "node_b", None),
+            ],
+        );
+        let nodes_unknown = vec![
+            route.clone(),
+            agent("node_a", "m", &["route"]),
+            agent("node_b", "m", &["route"]),
+        ];
+        let issues = validate(&flow(nodes_unknown, vec![]), &profiles);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == IssueCode::MissingProfile && i.severity == Severity::Error)
+        );
+
+        route.profile_id = Some("off".into());
+        let nodes_disabled = vec![
+            route.clone(),
+            agent("node_a", "m", &["route"]),
+            agent("node_b", "m", &["route"]),
+        ];
+        let issues = validate(&flow(nodes_disabled, vec![]), &profiles);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == IssueCode::MissingProfile && i.severity == Severity::Warning)
+        );
+        assert!(!has_errors(&issues));
+
+        route.profile_id = Some("m".into());
+        route.config.condition.criteria = "x".repeat(2001);
+        let nodes_long = vec![
+            route,
+            agent("node_a", "m", &["route"]),
+            agent("node_b", "m", &["route"]),
+        ];
+        assert!(
+            codes(&validate(&flow(nodes_long, vec![]), &profiles))
+                .contains(&IssueCode::InvalidCondition)
+        );
+    }
+
+    #[test]
+    fn condition_agent_counts_toward_stage_concurrency() {
+        let mut profiles = [profile("m", "manager", false)];
+        profiles[0].limits.max_instances = 6;
+        let mut a = agent("a", "m", &[]);
+        a.spawn.max_instances = 6;
+        let route = condition(
+            "route",
+            ConditionMode::AgentDecision,
+            ConditionRule::DecisionChoice,
+            Some("m"),
+            &[],
+            vec![branch("A", "a", "", None), branch("B", "b", "", None)],
+        );
+        let issues = validate(&flow(vec![a, route], vec![]), &profiles);
+        assert!(codes(&issues).contains(&IssueCode::ConcurrencyExceeded));
     }
 }

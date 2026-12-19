@@ -13,6 +13,7 @@ use crate::project::{self, tests::Scratch};
 use crate::store::tests::{agent_input, memory, task_input};
 
 mod approvals;
+mod conditions;
 mod dynamic_nodes;
 mod instructions;
 mod limits;
@@ -80,6 +81,7 @@ struct Fake {
     workdirs: Mutex<Vec<(String, std::path::PathBuf)>>,
     steps: Mutex<HashMap<String, VecDeque<Step>>>,
     tests: Mutex<HashMap<String, VecDeque<std::result::Result<bool, Failure>>>>,
+    test_results: Mutex<HashMap<String, VecDeque<std::result::Result<TestResult, Failure>>>>,
     /// Node ids in the order their agents started.
     launched: Mutex<Vec<String>>,
     /// What each agent was told and could still spend: (node id, prompt, budget left).
@@ -111,6 +113,17 @@ impl Fake {
 
     fn script_tests(&self, node: &str, results: Vec<std::result::Result<bool, Failure>>) {
         self.tests
+            .lock()
+            .unwrap()
+            .insert(node.into(), results.into());
+    }
+
+    fn script_test_results(
+        &self,
+        node: &str,
+        results: Vec<std::result::Result<TestResult, Failure>>,
+    ) {
+        self.test_results
             .lock()
             .unwrap()
             .insert(node.into(), results.into());
@@ -286,6 +299,15 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .push((job.node_id.clone(), job.commands.clone()));
+        if let Some(res) = self
+            .test_results
+            .lock()
+            .unwrap()
+            .get_mut(&job.node_id)
+            .and_then(VecDeque::pop_front)
+        {
+            return res;
+        }
         self.tests
             .lock()
             .unwrap()

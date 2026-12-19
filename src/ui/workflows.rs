@@ -1,9 +1,11 @@
 //! Settings → Workflows: a grid of workflow cards (status, steps, agents) and a resizable
 //! GPU canvas + side inspector editor.
 mod canvas;
+mod condition_inspector;
 mod editor;
 mod flow_inspector;
 mod form;
+mod handoff;
 mod inputs;
 mod list;
 mod step_inspector;
@@ -29,8 +31,9 @@ use crate::error::Error;
 use crate::flow::{self, FlowIssue, Severity};
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, MergeMethod,
-    NodeConfig, NodeKind, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
+    AgentProfile, ConditionMode, ConditionRule, FailureAction, FlowInput, FlowMode, FlowNode,
+    FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, Spawn, SpawnPolicy,
+    WorkflowDefinition, clamp_position,
 };
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -58,18 +61,25 @@ struct FlowInputs {
     _subs: Vec<Subscription>,
 }
 
+pub(super) struct BranchInputs {
+    pub(super) label: Entity<InputState>,
+    pub(super) when: Entity<InputState>,
+}
+
 pub(super) struct StepInputs {
-    node_id: String,
-    id: Entity<InputState>,
-    id_invalid: bool,
-    min_instances: Entity<InputState>,
-    max_instances: Entity<InputState>,
-    concurrency_cap: Entity<InputState>,
-    timeout: Entity<InputState>,
-    max_retries: Entity<InputState>,
-    expiry: Entity<InputState>,
-    commands: Entity<TextareaState>,
-    options: Entity<TextareaState>,
+    pub(super) node_id: String,
+    pub(super) id: Entity<InputState>,
+    pub(super) id_invalid: bool,
+    pub(super) min_instances: Entity<InputState>,
+    pub(super) max_instances: Entity<InputState>,
+    pub(super) concurrency_cap: Entity<InputState>,
+    pub(super) timeout: Entity<InputState>,
+    pub(super) max_retries: Entity<InputState>,
+    pub(super) expiry: Entity<InputState>,
+    pub(super) commands: Entity<TextareaState>,
+    pub(super) options: Entity<TextareaState>,
+    pub(super) criteria: Entity<TextareaState>,
+    pub(super) branch_inputs: Vec<BranchInputs>,
     _subs: Vec<Subscription>,
 }
 
@@ -84,6 +94,7 @@ pub(super) struct Editing {
     pub(super) canvas: canvas::State,
     pub(super) confirm_leave: bool,
     warnings_open: bool,
+    pub(super) advanced_open: bool,
     split_state: Option<Entity<ResizableState>>,
     flow_inputs: Option<FlowInputs>,
     pub(super) step_inputs: Option<StepInputs>,
@@ -121,6 +132,7 @@ impl Editing {
             canvas: canvas::State::default(),
             confirm_leave: false,
             warnings_open: false,
+            advanced_open: false,
             split_state: None,
             flow_inputs: None,
             step_inputs: None,
@@ -241,6 +253,10 @@ impl State {
 
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
+    }
+
+    pub fn open_template(&mut self, input: FlowInput) {
+        self.editing = Some(Editing::new(FlowForm::from_input(&input), None, None));
     }
 
     /// Dismisses the delete or unsaved-changes confirmation modal on Escape.

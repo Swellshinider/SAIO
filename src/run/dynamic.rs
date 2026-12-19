@@ -13,6 +13,9 @@ use super::git::one_line;
 use super::report::{self, Report};
 use crate::model::*;
 
+mod condition;
+pub use condition::*;
+
 /// The most options a decision node can have, and the longest one.
 const MAX_OPTIONS: usize = 32;
 const MAX_OPTION_CHARS: usize = 64;
@@ -40,7 +43,7 @@ pub struct Refusal {
 
 /// Every rule `check` can refuse a workflow for.
 #[cfg(test)]
-pub const RULES: [&str; 11] = [
+pub const RULES: [&str; 12] = [
     "policy_not_agent",
     "per_item_fanout",
     "orchestrated_decision",
@@ -52,6 +55,7 @@ pub const RULES: [&str; 11] = [
     "decision_unread",
     "decision_option_unread",
     "decision_shared",
+    "condition_source",
 ];
 
 /// The node nearest upstream of `from` that `wanted` accepts: by the fewest dependency
@@ -218,15 +222,30 @@ pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), Refusa
                         return refuse("decision_option_unread");
                     }
                     let shared = nodes.iter().any(|other| {
-                        other.id != node.id
-                            && other.kind == NodeKind::OrchestratorDecision
+                        if other.id == node.id {
+                            return false;
+                        }
+                        if other.kind == NodeKind::OrchestratorDecision
                             && decision_source(nodes, profiles, &other.id)
                                 .is_some_and(|s| s.id == source.id)
-                            && !same_options(&other.config.options, options)
+                        {
+                            return !same_options(&other.config.options, options);
+                        }
+                        if condition::reads_upstream_decision(other)
+                            && decision_source(nodes, profiles, &other.id)
+                                .is_some_and(|s| s.id == source.id)
+                        {
+                            let other_options = condition::condition_when_options(other);
+                            return !same_options(&other_options, options);
+                        }
+                        false
                     });
                     if shared {
                         return refuse("decision_shared");
                     }
+                }
+                NodeKind::Condition => {
+                    condition::check_condition(nodes, profiles, node)?;
                 }
                 _ => {}
             },
@@ -259,9 +278,46 @@ pub fn left_out(run: &Run, node: &FlowNode) -> Option<&'static str> {
     let nodes = &run.flow.nodes;
     let state = |n: Option<&FlowNode>| n.and_then(|n| run.node(&n.id));
     let skipped = |n: Option<&FlowNode>| state(n).is_some_and(|s| s.status == NodeStatus::Skipped);
+    let auto_skipped = |s: &NodeState| {
+        s.status == NodeStatus::Skipped
+            && matches!(
+                s.skip_reason.as_deref(),
+                Some(NOT_CHOSEN) | Some(SOURCE_SKIPPED)
+            )
+    };
     let because_of_source = |n: Option<&FlowNode>| {
         state(n).is_some_and(|s| s.skip_reason.as_deref() == Some(SOURCE_SKIPPED))
     };
+
+    // Inspect incoming dependency edges for Condition routing and chain/diamond propagation.
+    let mut deps_seen = 0usize;
+    let mut inactive_deps = 0usize;
+    let mut direct_condition_skip: Option<&'static str> = None;
+    for dep_id in &node.depends_on {
+        let Some(dep_node) = nodes.iter().find(|n| n.id == *dep_id) else {
+            continue;
+        };
+        deps_seen += 1;
+        if dep_node.kind == NodeKind::Condition {
+            if let Some(reason) = condition::condition_edge_skip(run, dep_node, &node.id) {
+                inactive_deps += 1;
+                direct_condition_skip.get_or_insert(reason);
+            }
+        } else if run.node(dep_id).is_some_and(auto_skipped) {
+            inactive_deps += 1;
+        }
+    }
+
+    if node.kind == NodeKind::Join {
+        return (deps_seen > 0 && inactive_deps == deps_seen).then_some(SOURCE_SKIPPED);
+    }
+    if let Some(reason) = direct_condition_skip {
+        return Some(reason);
+    }
+    if deps_seen > 0 && inactive_deps == deps_seen {
+        return Some(SOURCE_SKIPPED);
+    }
+
     match node.kind {
         NodeKind::DynamicFanout => {
             skipped(plan_source(nodes, &run.profiles, &node.id)).then_some(SOURCE_SKIPPED)
@@ -269,6 +325,8 @@ pub fn left_out(run: &Run, node: &FlowNode) -> Option<&'static str> {
         NodeKind::OrchestratorDecision => {
             skipped(decision_source(nodes, &run.profiles, &node.id)).then_some(SOURCE_SKIPPED)
         }
+        NodeKind::Condition => skipped(condition::condition_source(nodes, &run.profiles, node))
+            .then_some(SOURCE_SKIPPED),
         NodeKind::Agent => {
             let decision = decision_of(nodes, &node.id);
             match node.spawn.policy {
@@ -380,6 +438,9 @@ pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
         {
             ids.extend(decision_source(nodes, &run.profiles, &node.id));
         }
+        NodeKind::Condition if ["invalid_report", "invalid_decision"].contains(&code) => {
+            ids.extend(condition::condition_source(nodes, &run.profiles, node));
+        }
         NodeKind::Agent
             if node.spawn.policy == SpawnPolicy::PerPlanItem
                 && ["too_many_items", "no_plan_items"].contains(&code) =>
@@ -417,6 +478,11 @@ pub fn options_for(run: &Run, node: &FlowNode) -> Vec<String> {
                     options.push(option.clone());
                 }
             }
+        }
+    }
+    for (when, _) in condition::condition_branches_for(run, node) {
+        if !options.contains(&when) {
+            options.push(when);
         }
     }
     options
@@ -633,6 +699,7 @@ mod tests {
             "decision_unread",
             "decision_option_unread",
             "decision_shared",
+            "condition_source",
         ] {
             assert!(RULES.contains(&rule), "{rule}");
         }
@@ -839,6 +906,7 @@ mod tests {
             branch: String::new(),
             nodes: states,
             rework_loops: vec![],
+            condition_loops: Default::default(),
             rework_notes: vec![],
             plan_revisions: vec![],
             totals: RunTotals::default(),

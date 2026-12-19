@@ -247,6 +247,7 @@ fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
         branch: String::new(),
         nodes: vec![],
         rework_loops: vec![],
+        condition_loops: Default::default(),
         rework_notes: vec![],
         plan_revisions: vec![],
         totals: RunTotals::default(),

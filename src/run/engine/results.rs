@@ -117,15 +117,19 @@ impl Engine {
             }
             Outcome::Tests(Ok(result)) => {
                 run.nodes[i].reports.extend(result.report);
-                // A failing test is deterministic: never retried.
-                self.event(
-                    run,
-                    Actor::Agent,
-                    EventKind::NodeFailed,
-                    Some(&done.node_id),
-                    Some("tests_failed"),
-                )?;
-                return self.block(run, i, "tests_failed");
+                if has_downstream_checks_condition(run, &done.node_id) {
+                    run.nodes[i].finished += 1;
+                } else {
+                    // A failing test is deterministic: never retried.
+                    self.event(
+                        run,
+                        Actor::Agent,
+                        EventKind::NodeFailed,
+                        Some(&done.node_id),
+                        Some("tests_failed"),
+                    )?;
+                    return self.block(run, i, "tests_failed");
+                }
             }
             // The tests could not run at all (a timeout, a crash). That is the
             // runtime failing, not the tests, so the node's failure action applies.
@@ -212,7 +216,16 @@ impl Engine {
     }
 
     fn node_succeeded(&mut self, run: &mut Run, i: usize) -> Result<()> {
-        if run.nodes[i].verdict == Some(Verdict::ChangesRequested) {
+        let node = flow_node(run, i)?;
+        if node.kind == NodeKind::Condition {
+            return match dynamic::condition_agent_choice(run, &node) {
+                Ok(choice) => self.apply_condition_choice(run, i, &node, choice, Actor::Agent),
+                Err(code) => self.block(run, i, code),
+            };
+        }
+        if run.nodes[i].verdict == Some(Verdict::ChangesRequested)
+            && !has_downstream_review_condition(run, &run.nodes[i].node_id)
+        {
             return self.rework(run, i);
         }
         run.nodes[i].status = NodeStatus::Succeeded;
@@ -224,6 +237,73 @@ impl Engine {
         }
         let by = node_actor(run, i);
         self.event(run, by, EventKind::NodeSucceeded, Some(&id), None)
+    }
+
+    /// Applies the matched branch of a `Condition` node: either loops back to an ancestor
+    /// (respecting `branch.max_loops` via `run.condition_loops`) or marks the Condition
+    /// `Succeeded` so its chosen forward target activates while other branches are skipped.
+    pub(super) fn apply_condition_choice(
+        &mut self,
+        run: &mut Run,
+        i: usize,
+        node: &FlowNode,
+        choice: String,
+        actor: Actor,
+    ) -> Result<()> {
+        let Some(branch) = node
+            .config
+            .condition
+            .branches
+            .iter()
+            .find(|b| b.when == choice)
+            .cloned()
+        else {
+            return self.block(run, i, "invalid_decision");
+        };
+        run.nodes[i].decision = Some(NodeDecision {
+            choice: branch.when.clone(),
+            count: None,
+        });
+        let is_ancestor = !branch.target.is_empty()
+            && upstream(&run.flow.nodes, &node.id)
+                .iter()
+                .any(|n| n.id != node.id && n.id == branch.target);
+        if is_ancestor {
+            let key = format!("{}->{}", node.id, branch.target);
+            let max = branch.max_loops.unwrap_or(1);
+            let used = run.condition_loops.get(&key).copied().unwrap_or(0);
+            if used >= max {
+                return self.block(run, i, "rework_exhausted");
+            }
+            let loop_number = used + 1;
+            run.condition_loops.insert(key, loop_number);
+            let findings = condition_rework_feedback(run, node);
+            run.rework_notes.push(ReworkNote {
+                from: node.id.clone(),
+                to: branch.target.clone(),
+                loop_number,
+                findings,
+            });
+            let extra = run.rework_notes.len().saturating_sub(MAX_REWORK_NOTES);
+            run.rework_notes.drain(..extra);
+            for node_id in downstream(&run.flow.nodes, &branch.target) {
+                if let Some(j) = run.node_index(&node_id) {
+                    self.cancel_flights(&run.id, Some(&node_id));
+                    self.withdraw_approvals(run, Some(&node_id))?;
+                    run.nodes[j].reset();
+                }
+            }
+            let loops = loop_number.to_string();
+            return self.event(
+                run,
+                Actor::System,
+                EventKind::Rework,
+                Some(&branch.target),
+                Some(&loops),
+            );
+        }
+        run.nodes[i].status = NodeStatus::Succeeded;
+        self.event(run, actor, EventKind::NodeSucceeded, Some(&node.id), None)
     }
 
     /// The project's `HEAD` is not the base commit. Recorded, never fixed: the

@@ -1,6 +1,7 @@
 //! The pure form model of a workflow being edited.
 
 use super::*;
+use crate::model::{ConditionBranch, ConditionConfig, ConditionMode, ConditionRule};
 
 // ---- Form model (pure) -----------------------------------------------------
 
@@ -126,9 +127,20 @@ impl FlowForm {
                     } else {
                         vec![]
                     },
+                    condition: if node.kind == NodeKind::Condition {
+                        node.config.condition.clone()
+                    } else {
+                        ConditionConfig::default()
+                    },
                 };
-                if node.kind != NodeKind::Agent {
+                let keeps_profile = node.kind == NodeKind::Agent
+                    || (node.kind == NodeKind::Condition
+                        && node.config.condition.mode == ConditionMode::AgentDecision);
+                if !keeps_profile {
                     node.profile_id = None;
+                }
+                if node.kind != NodeKind::Agent {
+                    node.spawn = Spawn::default();
                 }
                 node
             })
@@ -177,6 +189,9 @@ impl FlowForm {
         };
         for form in &mut self.nodes {
             form.node.depends_on.iter_mut().for_each(swap);
+            for branch in &mut form.node.config.condition.branches {
+                swap(&mut branch.target);
+            }
         }
         for edge in &mut self.edges {
             swap(&mut edge.from);
@@ -192,6 +207,11 @@ impl FlowForm {
         let gone = self.nodes.remove(index).node.id;
         for form in &mut self.nodes {
             form.node.depends_on.retain(|d| *d != gone);
+            for branch in &mut form.node.config.condition.branches {
+                if branch.target == gone {
+                    branch.target.clear();
+                }
+            }
         }
         self.edges.retain(|e| e.from != gone && e.to != gone);
         self.layout.remove(&gone);
@@ -209,8 +229,18 @@ impl FlowForm {
     }
 
     pub(super) fn connect(&mut self, from: &str, to: &str) -> bool {
-        if from == to || !self.nodes.iter().any(|n| n.node.id == from) {
+        if from == to
+            || !self.nodes.iter().any(|n| n.node.id == from)
+            || !self.nodes.iter().any(|n| n.node.id == to)
+        {
             return false;
+        }
+        let from_is_condition = self
+            .nodes
+            .iter()
+            .any(|n| n.node.id == from && n.node.kind == NodeKind::Condition);
+        if from_is_condition {
+            return self.connect_from_condition(from, to);
         }
         match self.nodes.iter_mut().find(|n| n.node.id == to) {
             Some(n) if !n.node.depends_on.iter().any(|d| d == from) => {
@@ -221,13 +251,289 @@ impl FlowForm {
         }
     }
 
-    pub(super) fn disconnect(&mut self, from: &str, to: &str) -> bool {
-        let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == to) else {
+    fn connect_from_condition(&mut self, from: &str, to: &str) -> bool {
+        let ancestors = handoff::form_ancestors(self, from);
+        let is_ancestor = ancestors.contains(to);
+        let Some(from_pos) = self.nodes.iter().position(|n| n.node.id == from) else {
             return false;
         };
-        let before = n.node.depends_on.len();
-        n.node.depends_on.retain(|d| d != from);
-        n.node.depends_on.len() != before
+        let cond = &mut self.nodes[from_pos].node.config.condition;
+        let already_branch = cond.branches.iter().any(|b| b.target == to);
+        let can_append =
+            cond.mode == ConditionMode::AgentDecision || cond.rule == ConditionRule::DecisionChoice;
+
+        let mut bound = false;
+        if !already_branch {
+            if let Some(slot) = cond.branches.iter_mut().find(|b| b.target.is_empty()) {
+                slot.target = to.to_owned();
+                slot.max_loops = is_ancestor.then_some(2);
+                bound = true;
+            } else if can_append {
+                let when = fresh_when_slug(&cond.branches, to);
+                cond.branches.push(ConditionBranch {
+                    label: to.to_owned(),
+                    when,
+                    target: to.to_owned(),
+                    max_loops: is_ancestor.then_some(2),
+                });
+                bound = true;
+            }
+        }
+
+        if !already_branch && !bound {
+            return false;
+        }
+
+        if is_ancestor {
+            if let Some(target_node) = self.nodes.iter_mut().find(|n| n.node.id == to) {
+                target_node.node.depends_on.retain(|d| d != from);
+            }
+            return bound;
+        }
+
+        let mut added_dep = false;
+        if let Some(target_node) = self.nodes.iter_mut().find(|n| n.node.id == to)
+            && !target_node.node.depends_on.iter().any(|d| d == from)
+        {
+            target_node.node.depends_on.push(from.to_owned());
+            added_dep = true;
+        }
+        added_dep || bound
+    }
+
+    pub(super) fn disconnect(&mut self, from: &str, to: &str) -> bool {
+        let mut changed = false;
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == to) {
+            let before = n.node.depends_on.len();
+            n.node.depends_on.retain(|d| d != from);
+            changed |= n.node.depends_on.len() != before;
+        }
+        if let Some(src) = self
+            .nodes
+            .iter_mut()
+            .find(|n| n.node.id == from && n.node.kind == NodeKind::Condition)
+        {
+            for branch in &mut src.node.config.condition.branches {
+                if branch.target == to {
+                    branch.target.clear();
+                    branch.max_loops = None;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Updates `branch_idx`'s target on a `Condition` node and keeps graph `depends_on` edges
+    /// and ancestor rework loop bounds consistent.
+    pub(super) fn set_condition_branch_target(
+        &mut self,
+        cond_id: &str,
+        branch_idx: usize,
+        new_target: String,
+    ) -> bool {
+        let ancestors = handoff::form_ancestors(self, cond_id);
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return false;
+        };
+        let Some(old_target) = self.nodes[pos]
+            .node
+            .config
+            .condition
+            .branches
+            .get(branch_idx)
+            .map(|b| b.target.clone())
+        else {
+            return false;
+        };
+        if new_target == cond_id {
+            return false;
+        }
+
+        let is_ancestor = !new_target.is_empty() && ancestors.contains(&new_target);
+        if let Some(branch) = self.nodes[pos]
+            .node
+            .config
+            .condition
+            .branches
+            .get_mut(branch_idx)
+        {
+            branch.target = new_target.clone();
+            if is_ancestor {
+                branch.max_loops = Some(branch.max_loops.unwrap_or(2).max(1));
+            } else {
+                branch.max_loops = None;
+            }
+        }
+
+        if !new_target.is_empty()
+            && let Some(target_node) = self.nodes.iter_mut().find(|n| n.node.id == new_target)
+        {
+            if is_ancestor {
+                target_node.node.depends_on.retain(|d| d != cond_id);
+            } else if !target_node.node.depends_on.iter().any(|d| d == cond_id) {
+                target_node.node.depends_on.push(cond_id.to_owned());
+            }
+        }
+
+        if !old_target.is_empty() && old_target != new_target {
+            self.cleanup_orphan_condition_dep(cond_id, &old_target);
+        }
+        true
+    }
+
+    pub(super) fn remove_condition_branch(&mut self, cond_id: &str, branch_idx: usize) -> bool {
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return false;
+        };
+        let branches = &mut self.nodes[pos].node.config.condition.branches;
+        if branch_idx >= branches.len() || branches.len() <= 2 {
+            return false;
+        }
+        let removed = branches.remove(branch_idx);
+        if !removed.target.is_empty() {
+            self.cleanup_orphan_condition_dep(cond_id, &removed.target);
+        }
+        true
+    }
+
+    pub(super) fn add_condition_branch(&mut self, cond_id: &str) -> bool {
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return false;
+        };
+        let branches = &mut self.nodes[pos].node.config.condition.branches;
+        let next_num = branches.len() + 1;
+        let slug = fresh_when_slug(branches, &format!("branch_{next_num}"));
+        branches.push(ConditionBranch {
+            label: format!("Branch {next_num}"),
+            when: slug,
+            target: String::new(),
+            max_loops: None,
+        });
+        true
+    }
+
+    pub(super) fn set_condition_mode(&mut self, cond_id: &str, mode: ConditionMode, loc: Locale) {
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return;
+        };
+        self.nodes[pos].node.config.condition.mode = mode;
+        if mode == ConditionMode::Rule {
+            self.nodes[pos].node.profile_id = None;
+            let rule = self.nodes[pos].node.config.condition.rule;
+            self.seed_condition_rule_branches(cond_id, rule, loc);
+        }
+    }
+
+    pub(super) fn set_condition_rule(&mut self, cond_id: &str, rule: ConditionRule, loc: Locale) {
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return;
+        };
+        self.nodes[pos].node.config.condition.rule = rule;
+        self.seed_condition_rule_branches(cond_id, rule, loc);
+    }
+
+    /// Auto-seeds standard branches when switching a Condition node to `ReviewApproved` or
+    /// `ChecksPassed` and removes now-orphaned forward `depends_on` edges from dropped branches.
+    fn seed_condition_rule_branches(&mut self, cond_id: &str, rule: ConditionRule, loc: Locale) {
+        let expected: Option<(&str, &str, &str, &str)> = match rule {
+            ConditionRule::ReviewApproved => Some((
+                "approved",
+                "workflows.cond.branch.approved",
+                "changes_requested",
+                "workflows.cond.branch.needs_fixes",
+            )),
+            ConditionRule::ChecksPassed => Some((
+                "passed",
+                "workflows.cond.branch.passed",
+                "failed",
+                "workflows.cond.branch.failed",
+            )),
+            ConditionRule::DecisionChoice => None,
+        };
+        let Some((k1, l1, k2, l2)) = expected else {
+            return;
+        };
+        let Some(pos) = self
+            .nodes
+            .iter()
+            .position(|n| n.node.id == cond_id && n.node.kind == NodeKind::Condition)
+        else {
+            return;
+        };
+        let cond = &mut self.nodes[pos].node.config.condition;
+        let matches_keys = cond.branches.len() == 2
+            && cond.branches.iter().any(|b| b.when == k1)
+            && cond.branches.iter().any(|b| b.when == k2);
+        if matches_keys {
+            return;
+        }
+        let old_0 = cond.branches.first().cloned();
+        let old_1 = cond.branches.get(1).cloned();
+        let dropped: Vec<String> = cond
+            .branches
+            .iter()
+            .skip(2)
+            .filter(|b| !b.target.is_empty())
+            .map(|b| b.target.clone())
+            .collect();
+        cond.branches = vec![
+            ConditionBranch {
+                label: loc.text(l1).to_owned(),
+                when: k1.to_owned(),
+                target: old_0.as_ref().map(|b| b.target.clone()).unwrap_or_default(),
+                max_loops: old_0.and_then(|b| b.max_loops),
+            },
+            ConditionBranch {
+                label: loc.text(l2).to_owned(),
+                when: k2.to_owned(),
+                target: old_1.as_ref().map(|b| b.target.clone()).unwrap_or_default(),
+                max_loops: old_1.and_then(|b| b.max_loops),
+            },
+        ];
+        for target in dropped {
+            self.cleanup_orphan_condition_dep(cond_id, &target);
+        }
+    }
+
+    fn cleanup_orphan_condition_dep(&mut self, cond_id: &str, old_target: &str) {
+        let still_referenced = self
+            .nodes
+            .iter()
+            .find(|n| n.node.id == cond_id)
+            .is_some_and(|n| {
+                n.node
+                    .config
+                    .condition
+                    .branches
+                    .iter()
+                    .any(|b| b.target == old_target)
+            });
+        if !still_referenced
+            && let Some(target_node) = self.nodes.iter_mut().find(|n| n.node.id == old_target)
+        {
+            target_node.node.depends_on.retain(|d| d != cond_id);
+        }
     }
 
     fn fresh_id(&self, base: &str) -> String {
@@ -262,12 +568,31 @@ impl FlowForm {
         let mut node = FlowNode::new(id.clone(), kind);
         node.profile_id = profile_id;
         node.on_failure.action = self.settings.default_on_failure;
+        if kind == NodeKind::Condition {
+            node.config.condition = default_condition_config(None);
+        }
         self.nodes.push(NodeForm {
             node,
             expiry: 0,
             commands: String::new(),
             options: String::new(),
         });
+        id
+    }
+
+    pub(super) fn add_node_localized(
+        &mut self,
+        kind: NodeKind,
+        profile_id: Option<String>,
+        at: [f32; 2],
+        loc: Locale,
+    ) -> String {
+        let id = self.add_node(kind, profile_id, at);
+        if kind == NodeKind::Condition
+            && let Some(nf) = self.nodes.iter_mut().find(|n| n.node.id == id)
+        {
+            nf.node.config.condition = default_condition_config(Some(loc));
+        }
         id
     }
 
@@ -280,4 +605,62 @@ impl FlowForm {
             });
         }
     }
+}
+
+pub(super) fn default_condition_config(loc: Option<Locale>) -> ConditionConfig {
+    let (approved, needs_fixes) = match loc {
+        Some(l) => (
+            l.text("workflows.cond.branch.approved").to_owned(),
+            l.text("workflows.cond.branch.needs_fixes").to_owned(),
+        ),
+        None => ("Approved".to_owned(), "Needs fixes".to_owned()),
+    };
+    ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::ReviewApproved,
+        criteria: String::new(),
+        branches: vec![
+            ConditionBranch {
+                label: approved,
+                when: "approved".into(),
+                target: String::new(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: needs_fixes,
+                when: "changes_requested".into(),
+                target: String::new(),
+                max_loops: None,
+            },
+        ],
+    }
+}
+
+fn fresh_when_slug(branches: &[ConditionBranch], base: &str) -> String {
+    let cleaned: String = base
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = if cleaned.is_empty() {
+        "branch".to_owned()
+    } else {
+        cleaned
+    };
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}_{n}")
+            }
+        })
+        .find(|slug| !branches.iter().any(|b| b.when == *slug))
+        .expect("unbounded range")
 }

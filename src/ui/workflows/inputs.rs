@@ -204,12 +204,18 @@ pub(super) fn ensure_step_inputs(
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
+    let branch_count = app
+        .workflows_ui
+        .editing
+        .as_ref()
+        .and_then(|ed| ed.form.nodes.iter().find(|n| n.node.id == node_id))
+        .map_or(0, |nf| nf.node.config.condition.branches.len());
     let already = app
         .workflows_ui
         .editing
         .as_ref()
         .and_then(|ed| ed.step_inputs.as_ref())
-        .is_some_and(|si| si.node_id == node_id);
+        .is_some_and(|si| si.node_id == node_id && si.branch_inputs.len() == branch_count);
     if already {
         return;
     }
@@ -243,6 +249,15 @@ pub(super) fn ensure_step_inputs(
     let expiry = cx.new(|cx| InputState::new(window, cx).default_value(nf.expiry.to_string()));
     let commands = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.commands.clone()));
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
+    let criteria = cx.new(|cx| {
+        TextareaState::new(window, cx).default_value(nf.node.config.condition.criteria.clone())
+    });
+    let mut branch_inputs = Vec::with_capacity(nf.node.config.condition.branches.len());
+    for branch in &nf.node.config.condition.branches {
+        let label = cx.new(|cx| InputState::new(window, cx).default_value(branch.label.clone()));
+        let when = cx.new(|cx| InputState::new(window, cx).default_value(branch.when.clone()));
+        branch_inputs.push(BranchInputs { label, when });
+    }
 
     let mut subs = Vec::new();
     // Step ID: validate live on Change, commit rename on Blur / PressEnter (guarded by entity identity).
@@ -490,6 +505,62 @@ pub(super) fn ensure_step_inputs(
             }
         }),
     );
+    subs.push(
+        cx.subscribe_in(&criteria, window, |app, inp, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+                && let Some(cur) = ed
+                    .step_inputs
+                    .as_ref()
+                    .filter(|si| si.criteria == *inp)
+                    .map(|si| si.node_id.clone())
+                && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+            {
+                nf.node.config.condition.criteria = inp.read(cx).value().to_string();
+                cx.notify();
+            }
+        }),
+    );
+    for (bi, bi_inputs) in branch_inputs.iter().enumerate() {
+        subs.push(cx.subscribe_in(
+            &bi_inputs.label,
+            window,
+            move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(ed) = app.workflows_ui.editing.as_mut()
+                    && let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.branch_inputs.get(bi).is_some_and(|b| b.label == *inp))
+                        .map(|si| si.node_id.clone())
+                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    && let Some(branch) = nf.node.config.condition.branches.get_mut(bi)
+                {
+                    branch.label = inp.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &bi_inputs.when,
+            window,
+            move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(ed) = app.workflows_ui.editing.as_mut()
+                    && let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.branch_inputs.get(bi).is_some_and(|b| b.when == *inp))
+                        .map(|si| si.node_id.clone())
+                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    && let Some(branch) = nf.node.config.condition.branches.get_mut(bi)
+                {
+                    branch.when = inp.read(cx).value().trim().to_owned();
+                    cx.notify();
+                }
+            },
+        ));
+    }
     if let Some(ed) = app.workflows_ui.editing.as_mut() {
         ed.step_inputs = Some(StepInputs {
             node_id: nf.node.id,
@@ -503,6 +574,8 @@ pub(super) fn ensure_step_inputs(
             expiry,
             commands,
             options,
+            criteria,
+            branch_inputs,
             _subs: subs,
         });
     }

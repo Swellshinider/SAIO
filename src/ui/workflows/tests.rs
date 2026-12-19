@@ -259,3 +259,373 @@ fn validation_is_redone_after_an_edit_and_not_after_a_card_move() {
     let again = ed.checked(&[]).issues.clone();
     assert!(!Rc::ptr_eq(&after, &again), "new agents validate again");
 }
+
+#[test]
+fn condition_form_rename_remove_connect_and_target_wiring() {
+    let mut form = sample();
+    let cond = form.add_node(NodeKind::Condition, None, [200.0, 0.0]);
+    assert!(form.connect("step", &cond));
+    let cond_node = &form.nodes.iter().find(|n| n.node.id == cond).unwrap().node;
+    assert_eq!(cond_node.config.condition.branches.len(), 2);
+    assert_eq!(cond_node.config.condition.branches[0].when, "approved");
+
+    // Forward connect auto-binds the first unassigned branch.
+    let next_a = form.add_node(NodeKind::Join, None, [400.0, 0.0]);
+    assert!(form.connect(&cond, &next_a));
+    assert_eq!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == cond)
+            .unwrap()
+            .node
+            .config
+            .condition
+            .branches[0]
+            .target,
+        next_a
+    );
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == next_a)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+
+    // Connecting from Condition to an ancestor binds a bounded rework loop without adding a forward cycle.
+    assert!(form.connect(&cond, "step"));
+    let cond_branches = &form
+        .nodes
+        .iter()
+        .find(|n| n.node.id == cond)
+        .unwrap()
+        .node
+        .config
+        .condition
+        .branches;
+    assert_eq!(cond_branches[1].target, "step");
+    assert_eq!(cond_branches[1].max_loops, Some(2));
+    assert!(
+        !form
+            .nodes
+            .iter()
+            .find(|n| n.node.id == "step")
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond),
+        "ancestor rework branch must not introduce a forward cycle"
+    );
+
+    // Switching branch 0 target to a different forward step cleans up the old forward dependency.
+    let next_b = form.add_node(NodeKind::Join, None, [400.0, 120.0]);
+    assert!(form.set_condition_branch_target(&cond, 0, next_b.clone()));
+    assert!(
+        !form
+            .nodes
+            .iter()
+            .find(|n| n.node.id == next_a)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == next_b)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+
+    // Renaming a target updates ConditionBranch.target; removing clears it.
+    let pos_b = form.nodes.iter().position(|n| n.node.id == next_b).unwrap();
+    assert!(form.rename_node(pos_b, "finish_step"));
+    assert_eq!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == cond)
+            .unwrap()
+            .node
+            .config
+            .condition
+            .branches[0]
+            .target,
+        "finish_step"
+    );
+    let pos_fin = form
+        .nodes
+        .iter()
+        .position(|n| n.node.id == "finish_step")
+        .unwrap();
+    form.remove_node(pos_fin);
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == cond)
+            .unwrap()
+            .node
+            .config
+            .condition
+            .branches[0]
+            .target
+            .is_empty()
+    );
+
+    // AgentDecision preserves profile_id and criteria in to_input; Rule drops profile_id.
+    let cond_pos = form.nodes.iter().position(|n| n.node.id == cond).unwrap();
+    form.nodes[cond_pos].node.config.condition.mode = ConditionMode::AgentDecision;
+    form.nodes[cond_pos].node.config.condition.criteria = "Pick A or B".into();
+    form.nodes[cond_pos].node.profile_id = Some("router_1".into());
+    let out_ai = form.to_input();
+    assert_eq!(
+        out_ai.nodes[cond_pos].profile_id.as_deref(),
+        Some("router_1")
+    );
+    assert_eq!(
+        out_ai.nodes[cond_pos].config.condition.criteria,
+        "Pick A or B"
+    );
+    form.nodes[cond_pos].node.config.condition.mode = ConditionMode::Rule;
+    let out_rule = form.to_input();
+    assert_eq!(out_rule.nodes[cond_pos].profile_id, None);
+}
+
+#[test]
+fn non_agent_steps_normalize_spawn_to_default_in_to_input() {
+    let mut form = sample();
+    form.nodes[0].node.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: 4,
+        concurrency_cap: 4,
+    };
+    assert_eq!(
+        form.to_input().nodes[0].spawn.policy,
+        SpawnPolicy::PerPlanItem
+    );
+
+    for kind in [NodeKind::Condition, NodeKind::Join, NodeKind::DynamicFanout] {
+        form.nodes[0].node.kind = kind;
+        let out = form.to_input();
+        assert_eq!(out.nodes[0].spawn, Spawn::default(), "{kind:?}");
+    }
+}
+
+#[test]
+fn rule_condition_refuses_unbound_third_target_and_cleans_dropped_branch_deps() {
+    let mut form = sample();
+    let cond = form.add_node(NodeKind::Condition, None, [200.0, 0.0]);
+    assert!(form.connect("step", &cond));
+    let t1 = form.add_node(NodeKind::Join, None, [400.0, 0.0]);
+    let t2 = form.add_node(NodeKind::Join, None, [400.0, 100.0]);
+    let t3 = form.add_node(NodeKind::Join, None, [400.0, 200.0]);
+
+    // Both branches of ReviewApproved bind cleanly; a 3rd forward target is refused cleanly.
+    assert!(form.connect(&cond, &t1));
+    assert!(form.connect(&cond, &t2));
+    assert!(
+        !form.connect(&cond, &t3),
+        "full 2-branch Rule Condition must refuse an unbound 3rd forward target"
+    );
+    assert!(
+        !form
+            .nodes
+            .iter()
+            .find(|n| n.node.id == t3)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond),
+        "refused 3rd target must not receive an unbound depends_on entry"
+    );
+
+    // Switch to AgentDecision, append a 3rd branch to t3, then switch back to Rule (ChecksPassed):
+    // branch 2 (t3) is dropped and its orphaned depends_on entry is removed.
+    form.set_condition_mode(&cond, ConditionMode::AgentDecision, Locale::English);
+    assert!(form.connect(&cond, &t3));
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == t3)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+    assert_eq!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == cond)
+            .unwrap()
+            .node
+            .config
+            .condition
+            .branches
+            .len(),
+        3
+    );
+
+    form.set_condition_mode(&cond, ConditionMode::Rule, Locale::English);
+    form.set_condition_rule(&cond, ConditionRule::ChecksPassed, Locale::English);
+    assert_eq!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == cond)
+            .unwrap()
+            .node
+            .config
+            .condition
+            .branches
+            .len(),
+        2
+    );
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == t1)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+    assert!(
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == t2)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond)
+    );
+    assert!(
+        !form
+            .nodes
+            .iter()
+            .find(|n| n.node.id == t3)
+            .unwrap()
+            .node
+            .depends_on
+            .contains(&cond),
+        "dropped 3rd branch target must have its orphaned depends_on entry removed"
+    );
+}
+
+#[gpui_kit::test]
+fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(crate::project::ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("wf-editor-cond-ui");
+    let ws = project::create(&dir.0, plain("Demo")).unwrap();
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let agents = {
+        let store = Store::open_app(&app_db).unwrap();
+        crate::defaults::seed(&store).unwrap();
+        store.agents().unwrap()
+    };
+
+    let fake = crate::run::fake::Scripted::shared();
+    let f: crate::app::BackendFactory = std::sync::Arc::new({
+        let fake = fake.clone();
+        move |_| fake.clone()
+    });
+    let root = dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                crate::project::Registry::default(),
+                f,
+                app_db,
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    // 1. Open Plan, build & review template and verify flow inspector has NO wf-step-jump side list.
+    let pbr = crate::defaults::template_plan_build_review(&agents);
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.global_view = crate::app::GlobalView::Workflows;
+            app.workflows_ui.open_template(pbr);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        visual_cx.debug_bounds("wf-step-jump").is_none(),
+        "side Steps list must not be rendered in flow inspector"
+    );
+
+    // 2. Select Condition (IF) step -> handoff card and Condition mode control render.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.selected = Some("review_check".into());
+                ed.step_inputs = None;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        visual_cx.debug_bounds("wf-step-handoff").is_some(),
+        "step communication card renders for Condition"
+    );
+    assert!(
+        visual_cx.debug_bounds("wf-cond-mode").is_some(),
+        "Condition mode control renders"
+    );
+
+    // 3. Select Split plan (DynamicFanout) step -> explanatory note renders cleanly.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.selected = Some("split_plan".into());
+                ed.step_inputs = None;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        visual_cx.debug_bounds("wf-split-plan-note").is_some(),
+        "Split plan explanatory note renders"
+    );
+
+    // 4. Open Conditional routing (Agent A / Agent B) template and select its AI router Condition.
+    let routing = crate::defaults::template_conditional_routing(&agents);
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.workflows_ui.open_template(routing);
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.selected = Some("route".into());
+                ed.step_inputs = None;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        visual_cx.debug_bounds("wf-cond-mode").is_some(),
+        "AI routing Condition renders cleanly"
+    );
+}

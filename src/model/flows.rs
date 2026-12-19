@@ -13,6 +13,7 @@ pub enum NodeKind {
     HumanApproval,
     TestPipeline,
     OrchestratorDecision,
+    Condition,
     Integration,
     SourceControl,
     DynamicFanout,
@@ -20,11 +21,12 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 8] = [
+    pub const ALL: [NodeKind; 9] = [
         Self::Agent,
         Self::HumanApproval,
         Self::TestPipeline,
         Self::OrchestratorDecision,
+        Self::Condition,
         Self::Integration,
         Self::SourceControl,
         Self::DynamicFanout,
@@ -37,12 +39,86 @@ impl NodeKind {
             Self::HumanApproval => "human_approval",
             Self::TestPipeline => "test_pipeline",
             Self::OrchestratorDecision => "orchestrator_decision",
+            Self::Condition => "condition",
             Self::Integration => "integration",
             Self::SourceControl => "source_control",
             Self::DynamicFanout => "dynamic_fanout",
             Self::Join => "join",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionMode {
+    /// Evaluates a structured outcome from an upstream step without calling a model.
+    #[default]
+    Rule,
+    /// Uses an AI agent (either this node's own profile or the nearest upstream DecisionReport.v1 agent) to pick a branch.
+    AgentDecision,
+}
+
+impl ConditionMode {
+    pub const ALL: [Self; 2] = [Self::Rule, Self::AgentDecision];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::AgentDecision => "agent_decision",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionRule {
+    /// Upstream Reviewer verdict: "approved" vs "changes_requested".
+    #[default]
+    ReviewApproved,
+    /// Upstream TestPipeline (or CI) outcome: "passed" vs "failed".
+    ChecksPassed,
+    /// Nearest upstream DecisionReport.v1 choice matches branch `when`.
+    DecisionChoice,
+}
+
+impl ConditionRule {
+    pub const ALL: [Self; 3] = [
+        Self::ReviewApproved,
+        Self::ChecksPassed,
+        Self::DecisionChoice,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ReviewApproved => "review_approved",
+            Self::ChecksPassed => "checks_passed",
+            Self::DecisionChoice => "decision_choice",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConditionBranch {
+    /// Human-readable label shown on the canvas edge pill (e.g., "Approved", "Needs fixes", "Frontend", "Backend").
+    pub label: String,
+    /// Match key ("approved", "changes_requested", "passed", "failed", or custom option slug).
+    pub when: String,
+    /// Target step id to activate, or empty string `""` meaning finish/end this path.
+    /// May be a forward dependent OR an ancestor step (for a bounded rework loop!).
+    pub target: String,
+    /// Bounded loop limit when `target` is an ancestor of the Condition node.
+    #[serde(default)]
+    pub max_loops: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ConditionConfig {
+    pub mode: ConditionMode,
+    pub rule: ConditionRule,
+    /// Natural-language routing criteria (used when `mode == AgentDecision` with this node's own `profile_id`).
+    pub criteria: String,
+    pub branches: Vec<ConditionBranch>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,13 +131,6 @@ pub enum SpawnPolicy {
 }
 
 impl SpawnPolicy {
-    pub const ALL: [SpawnPolicy; 4] = [
-        Self::Fixed,
-        Self::Orchestrator,
-        Self::PerPlanItem,
-        Self::Conditional,
-    ];
-
     pub fn key(self) -> &'static str {
         match self {
             Self::Fixed => "fixed",
@@ -155,6 +224,9 @@ pub struct NodeConfig {
     /// How a source control step merges its pull request.
     #[serde(default)]
     pub merge_method: MergeMethod,
+    /// Condition routing configuration for `NodeKind::Condition`.
+    #[serde(default)]
+    pub condition: ConditionConfig,
 }
 
 /// How `gh` merges a pull request.
@@ -183,7 +255,8 @@ impl MergeMethod {
 pub struct FlowNode {
     pub id: String,
     pub kind: NodeKind,
-    /// Required for `agent` nodes, `None` for every other kind.
+    /// Required for `agent` nodes, optional for `condition` nodes in `agent_decision` mode,
+    /// and `None` for every other kind.
     pub profile_id: Option<String>,
     /// Ids of the nodes this one waits for.
     pub depends_on: Vec<String>,

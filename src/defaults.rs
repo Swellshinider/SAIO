@@ -87,6 +87,160 @@ fn node(id: &str, kind: NodeKind, profile_id: Option<&str>, depends_on: &[&str])
     }
 }
 
+fn find_agent(
+    agents: &[AgentProfile],
+    pred: impl Fn(&AgentProfile) -> bool,
+) -> Option<&AgentProfile> {
+    agents
+        .iter()
+        .find(|a| a.enabled && pred(a))
+        .or_else(|| agents.iter().find(|a| pred(a)))
+}
+
+/// Starter template: plan -> approve_plan -> split_plan -> build (per plan item) -> integrate
+/// -> review -> review_check (`Condition`, `ReviewApproved` with bounded rework loop to `build`).
+pub fn template_plan_build_review(agents: &[AgentProfile]) -> FlowInput {
+    let planner = find_agent(agents, |a| a.output_schema.trim() == report::PLAN)
+        .or_else(|| find_agent(agents, |a| a.role.eq_ignore_ascii_case("planner")));
+    let builder = find_agent(agents, |a| a.role.eq_ignore_ascii_case("worker"))
+        .or_else(|| find_agent(agents, |a| a.output_schema.trim() == report::WORKER));
+    let reviewer = find_agent(agents, |a| a.output_schema.trim() == report::REVIEW)
+        .or_else(|| find_agent(agents, |a| a.role.eq_ignore_ascii_case("reviewer")));
+
+    let max_builders = builder.map_or(4, |b| b.limits.max_instances.clamp(1, 4));
+    let mut build = node(
+        "build",
+        NodeKind::Agent,
+        builder.map(|a| a.id.as_str()),
+        &["split_plan"],
+    );
+    build.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: max_builders,
+        concurrency_cap: max_builders,
+    };
+
+    let mut review_check = node("review_check", NodeKind::Condition, None, &["review"]);
+    review_check.config.condition = ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::ReviewApproved,
+        criteria: String::new(),
+        branches: vec![
+            ConditionBranch {
+                label: "Approved".into(),
+                when: "approved".into(),
+                target: String::new(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: "Needs fixes".into(),
+                when: "changes_requested".into(),
+                target: "build".into(),
+                max_loops: Some(2),
+            },
+        ],
+    };
+
+    FlowInput {
+        name: "Plan, build, review".into(),
+        description: "A planner splits the task, you approve the plan, builders work on the items \
+                      in parallel, a reviewer checks the integrated branch, and a condition routes \
+                      requested fixes back to build."
+            .into(),
+        nodes: vec![
+            node("plan", NodeKind::Agent, planner.map(|a| a.id.as_str()), &[]),
+            node("approve_plan", NodeKind::HumanApproval, None, &["plan"]),
+            node(
+                "split_plan",
+                NodeKind::DynamicFanout,
+                None,
+                &["approve_plan"],
+            ),
+            build,
+            node("integrate", NodeKind::Integration, None, &["build"]),
+            node(
+                "review",
+                NodeKind::Agent,
+                reviewer.map(|a| a.id.as_str()),
+                &["integrate"],
+            ),
+            review_check,
+        ],
+        rework_edges: Vec::new(),
+        settings: FlowSettings::default(),
+    }
+}
+
+/// Starter template: `route` (`Condition` in `AgentDecision` mode) -> `agent_a` / `agent_b` -> `join`.
+pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
+    let router = find_agent(agents, |a| a.role.eq_ignore_ascii_case("orchestrator"))
+        .or_else(|| find_agent(agents, |a| a.output_schema.trim() == report::DECISION))
+        .or_else(|| find_agent(agents, |a| a.role.eq_ignore_ascii_case("planner")))
+        .or_else(|| find_agent(agents, |_| true));
+    let worker_a = find_agent(agents, |a| a.role.eq_ignore_ascii_case("worker"))
+        .or_else(|| find_agent(agents, |_| true));
+    let worker_b = worker_a
+        .and_then(|first| {
+            find_agent(agents, |a| {
+                a.id != first.id && a.role.eq_ignore_ascii_case("worker")
+            })
+        })
+        .or(worker_a);
+
+    let mut route = node(
+        "route",
+        NodeKind::Condition,
+        router.map(|a| a.id.as_str()),
+        &[],
+    );
+    route.config.condition = ConditionConfig {
+        mode: ConditionMode::AgentDecision,
+        rule: ConditionRule::DecisionChoice,
+        criteria: "Inspect the task and pick the branch that best fits the work.".into(),
+        branches: vec![
+            ConditionBranch {
+                label: "Path A".into(),
+                when: "path_a".into(),
+                target: "agent_a".into(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: "Path B".into(),
+                when: "path_b".into(),
+                target: "agent_b".into(),
+                max_loops: None,
+            },
+        ],
+    };
+
+    FlowInput {
+        name: "Conditional routing".into(),
+        description:
+            "An AI condition inspects the task, routes work to the matching agent branch, \
+                      and rejoins the flow cleanly."
+                .into(),
+        nodes: vec![
+            route,
+            node(
+                "agent_a",
+                NodeKind::Agent,
+                worker_a.map(|a| a.id.as_str()),
+                &["route"],
+            ),
+            node(
+                "agent_b",
+                NodeKind::Agent,
+                worker_b.map(|a| a.id.as_str()),
+                &["route"],
+            ),
+            node("join", NodeKind::Join, None, &["agent_a", "agent_b"]),
+        ],
+        rework_edges: Vec::new(),
+        settings: FlowSettings::default(),
+    }
+}
+
 /// Seeds the starter roles into `store` if none exist yet.
 pub fn seed_roles(store: &Store) -> Result<()> {
     if !store.roles()?.is_empty() {
@@ -165,38 +319,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
         report::REVIEW,
     ))?;
 
-    let mut build = node("build", NodeKind::Agent, Some(&builder.id), &["fanout"]);
-    build.spawn = Spawn {
-        policy: SpawnPolicy::PerPlanItem,
-        min_instances: 1,
-        max_instances: 4,
-        concurrency_cap: 4,
-    };
-    store.create_flow(FlowInput {
-        name: "Plan, build, review".into(),
-        description: "A planner splits the task, you approve the plan, builders work on the items \
-                      in parallel, and a reviewer checks the integrated branch."
-            .into(),
-        nodes: vec![
-            node("plan", NodeKind::Agent, Some(&planner.id), &[]),
-            node("approve_plan", NodeKind::HumanApproval, None, &["plan"]),
-            node("fanout", NodeKind::DynamicFanout, None, &["approve_plan"]),
-            build,
-            node("integrate", NodeKind::Integration, None, &["build"]),
-            node(
-                "review",
-                NodeKind::Agent,
-                Some(&reviewer.id),
-                &["integrate"],
-            ),
-        ],
-        rework_edges: vec![ReworkEdge {
-            from: "review".into(),
-            to: "build".into(),
-            max_loops: 2,
-        }],
-        settings: FlowSettings::default(),
-    })?;
+    store.create_flow(template_plan_build_review(&[planner, builder, reviewer]))?;
 
     Ok(())
 }
@@ -254,7 +377,27 @@ mod tests {
                 let issues = flow::validate(&FlowInput::from_definition(flow), &agents);
                 assert!(issues.is_empty(), "{client:?}: {issues:?}");
                 dynamic::check(&flow.nodes, &agents).unwrap();
+                assert!(flow.rework_edges.is_empty());
+                assert!(flow.nodes.iter().any(|n| n.id == "split_plan"));
+                assert!(
+                    flow.nodes
+                        .iter()
+                        .any(|n| n.id == "review_check" && n.kind == NodeKind::Condition)
+                );
             }
+
+            // Both public template builders pass validation and dynamic wiring checks.
+            let pbr = template_plan_build_review(&agents);
+            assert!(flow::validate(&pbr, &agents).is_empty(), "{client:?}");
+            dynamic::check(&pbr.nodes, &agents).unwrap();
+
+            let routing = template_conditional_routing(&agents);
+            let routing_issues = flow::validate(&routing, &agents);
+            assert!(
+                !flow::has_errors(&routing_issues),
+                "{client:?}: {routing_issues:?}"
+            );
+            dynamic::check(&routing.nodes, &agents).unwrap();
 
             let strict = ToolPolicy::default();
             let without_denied_paths = ToolPolicy {
@@ -283,6 +426,16 @@ mod tests {
                     runnable(client, agent, expected),
                     Ok(()),
                     "{client:?}: {}",
+                    agent.name
+                );
+                assert_eq!(
+                    runnable(
+                        client,
+                        &crate::run::condition_router_profile(agent),
+                        expected
+                    ),
+                    Ok(()),
+                    "{client:?} condition router: {}",
                     agent.name
                 );
             }

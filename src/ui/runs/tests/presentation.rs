@@ -789,3 +789,42 @@ fn a_run_result_marks_omitted_reports_even_when_the_shown_lines_fit() {
     assert_eq!(result[0].lines.len(), SHOWN_REPORTS);
     assert!(result[0].cut);
 }
+
+#[test]
+fn condition_decision_shows_its_branch_label_in_dynamic_steps() {
+    let s = seed("runs-cond-label");
+    let mut run = s.ws.store.run("run-seed0").unwrap();
+    let mut cond = FlowNode::new("review_check", NodeKind::Condition);
+    cond.config.condition = ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::ReviewApproved,
+        criteria: String::new(),
+        branches: vec![
+            ConditionBranch {
+                label: "Approved".into(),
+                when: "approved".into(),
+                target: String::new(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: "Needs fixes".into(),
+                when: "changes_requested".into(),
+                target: "a".into(),
+                max_loops: Some(2),
+            },
+        ],
+    };
+    run.flow.nodes.push(cond);
+    run.nodes.push(NodeState {
+        node_id: "review_check".into(),
+        status: NodeStatus::Succeeded,
+        decision: Some(NodeDecision {
+            choice: "changes_requested".into(),
+            count: None,
+        }),
+        ..NodeState::new("review_check")
+    });
+    let steps = build_dynamic_steps(Locale::English, &run);
+    let view = steps.iter().find(|v| v.node_id == "review_check").unwrap();
+    assert_eq!(view.decision.as_deref(), Some("Decision: Needs fixes"));
+}

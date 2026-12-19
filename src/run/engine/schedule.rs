@@ -146,6 +146,7 @@ impl Engine {
             return Ok(true);
         }
         let mut count = 0;
+        let condition_agent = is_condition_agent(&node);
         if node.kind == NodeKind::Agent {
             match dynamic::instances(run, &node) {
                 Instances::Run(n) => count = n,
@@ -154,8 +155,11 @@ impl Engine {
                     return Ok(true);
                 }
             }
+        } else if condition_agent {
+            count = 1;
         }
-        let executes = matches!(node.kind, NodeKind::Agent | NodeKind::TestPipeline);
+        let executes =
+            matches!(node.kind, NodeKind::Agent | NodeKind::TestPipeline) || condition_agent;
         let manual = run.flow.settings.mode == FlowMode::Manual;
         if (node.approval_required || (executes && manual)) && !run.nodes[i].cleared {
             self.request_node_approval(
@@ -188,10 +192,19 @@ impl Engine {
                 }
                 Ok(true)
             }
+            NodeKind::Condition if !condition_agent => {
+                match dynamic::evaluate_condition(run, &node) {
+                    Ok(choice) => {
+                        self.apply_condition_choice(run, i, &node, choice, Actor::System)?;
+                    }
+                    Err(code) => self.block(run, i, code)?,
+                }
+                Ok(true)
+            }
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
-            NodeKind::Agent => {
+            NodeKind::Agent | NodeKind::Condition => {
                 if self.agent_jobs() >= concurrency_limit(run)
                     || run.totals.agent_runs >= run.budget.max_agent_runs
                 {
@@ -272,12 +285,19 @@ impl Engine {
             {
                 break;
             }
+            let is_condition = node.kind == NodeKind::Condition;
             let mut profile = run
                 .profiles
                 .iter()
                 .find(|p| Some(&p.id) == node.profile_id.as_ref())
                 .cloned()
                 .ok_or(Error::Validation("flow_invalid"))?;
+            let job_policy = if is_condition {
+                profile = super::super::condition_router_profile(&profile);
+                super::super::condition_router_policy(&run.tool_policy)
+            } else {
+                run.tool_policy.clone()
+            };
             let cancel = Arc::new(AtomicBool::new(false));
             let run_budget = budget_left(run);
             let state = &mut run.nodes[i];
@@ -378,7 +398,7 @@ impl Engine {
                 base: run.base_commit.clone(),
                 merge: Vec::new(),
             };
-            let commit = writes(&profile).then(|| author(&profile));
+            let commit = (!is_condition && writes(&profile)).then(|| author(&profile));
             // A plan item goes to its own instance, which is not shown the others, and an
             // agent that a decision reads is told what it may choose.
             let items = dynamic::items_of(run, &node);
@@ -386,6 +406,10 @@ impl Engine {
                 .get(instance as usize)
                 .map(|i| (instance as usize + 1, items.len(), i));
             let options = dynamic::options_for(run, &node);
+            let condition_branches = dynamic::condition_branches_for(run, &node);
+            let condition_criteria = is_condition
+                .then_some(node.config.condition.criteria.as_str())
+                .filter(|c| !c.trim().is_empty());
             let mut upstream = upstream_reports(run, &node.id);
             if item.is_some() {
                 let hidden = dynamic::hidden_from_item(run, &node);
@@ -407,8 +431,10 @@ impl Engine {
                         .collect(),
                     item,
                     options: &options,
+                    condition_branches: &condition_branches,
+                    condition_criteria,
                     nonce: None,
-                    tools: assigned(&profile, &run.tool_policy).collect(),
+                    tools: assigned(&profile, &job_policy).collect(),
                     asking,
                     skills: resolved_skills,
                     instructions: crate::instructions::resolve_run_instructions(
@@ -430,7 +456,7 @@ impl Engine {
                 round: dispatch,
                 workdir: PathBuf::new(),
                 timeout_seconds,
-                policy: run.tool_policy.clone(),
+                policy: job_policy,
                 prompt,
                 budget_left_usd,
                 profile,

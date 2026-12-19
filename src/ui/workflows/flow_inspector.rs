@@ -92,34 +92,7 @@ fn render_flow_inspector(
             .into_any_element()
     };
 
-    // 2. Keyboard-accessible steps list.
-    let steps_list = (!ed.form.nodes.is_empty()).then(|| {
-        let mut col = v_flex().w_full().gap(px(4.0));
-        for (idx, nf) in ed.form.nodes.iter().enumerate() {
-            let id = nf.node.id.clone();
-            let kind = loc
-                .text(&format!("workflows.kind.{}", nf.node.kind.key()))
-                .to_owned();
-            col = col.child(
-                Button::new(("wf-step-jump", idx))
-                    .ghost()
-                    .xsmall()
-                    .label(format!("{id} \u{b7} {kind}"))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                            ed.selected = Some(id.clone());
-                            ed.focus = Some(id.clone());
-                            ed.canvas.edge = None;
-                            ed.step_inputs = None;
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        theme::section(loc.text("workflows.steps").to_owned(), None, col, cx)
-    });
-
-    // 3. General (name & description) + Settings.
+    // 2. General (name & description) + Settings.
     let general_and_settings = ed.flow_inputs.as_ref().map(|fi| {
         let mode = ed.form.settings.mode;
         let def_fail = ed.form.settings.default_on_failure;
@@ -258,10 +231,11 @@ fn render_flow_inspector(
             ))
     });
 
-    // 4. Rework edges.
+    // 3. Rework loops (flow-level rework edges + Condition branch rework loops).
     let ids = ed.form.ids();
+    let cond_loops = handoff::condition_rework_loops(&ed.form);
     let mut rework_body = v_flex().w_full().gap(px(8.0));
-    if ed.form.edges.is_empty() {
+    if ed.form.edges.is_empty() && cond_loops.is_empty() {
         rework_body = rework_body.child(
             div()
                 .text_xs()
@@ -269,6 +243,57 @@ fn render_flow_inspector(
                 .child(loc.text("workflows.rework_empty").to_owned()),
         );
     } else {
+        for (ci, rw) in cond_loops.iter().enumerate() {
+            let cond_id = rw.from.clone();
+            let summary = loc.format(
+                "workflows.cond.rework_summary",
+                &[
+                    ("from", &rw.from),
+                    ("branch", &rw.label),
+                    ("to", &rw.to),
+                    ("max", &rw.max_loops.to_string()),
+                ],
+            );
+            rework_body = rework_body.child(
+                h_flex()
+                    .id(("wf-cond-rw-go", ci))
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .hover(|st| st.border_color(s.border_strong))
+                    .cursor_pointer()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                            ed.selected = Some(cond_id.clone());
+                            ed.focus = Some(cond_id.clone());
+                            ed.canvas.edge = None;
+                            ed.step_inputs = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(s.text)
+                            .truncate()
+                            .child(summary),
+                    )
+                    .child(theme::tone_chip(
+                        Tone::Warning,
+                        loc.text("workflows.kind.condition").to_owned(),
+                        cx,
+                    )),
+            );
+        }
         for (ei, edge) in ed.form.edges.iter().enumerate() {
             let h_from = cx.entity().clone();
             let ids_from = ids.clone();
@@ -449,7 +474,6 @@ fn render_flow_inspector(
         .w_full()
         .gap(px(12.0))
         .child(validation_el)
-        .when_some(steps_list, |col, el| col.child(el))
         .when_some(general_and_settings, |col, el| col.child(el))
         .child(theme::section(
             loc.text("workflows.rework").to_owned(),
