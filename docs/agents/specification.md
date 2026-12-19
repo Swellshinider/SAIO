@@ -46,6 +46,10 @@ workflow engine. See
   of its own: one active run per project, one active Local conversation per project, Merge,
   push and pull requests only from Worktree conversations, at most 8 rework notes per run, a
   project budget above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
+- Per-project task automation runs locally in the app process (`src/run/automation.rs`), selecting
+  open tasks by priority or with a strictly read-only AI Task Picker and starting runs of a chosen
+  workflow. Reopening a project with automation enabled keeps the loop paused until the operator
+  clicks **Resume**.
 
 See the [architecture](../architecture.md) and the [security model](../security.md).
 
@@ -53,7 +57,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
 
 - Provider sign-in checks and direct API providers.
 - External task sources.
-- Cloud execution, scheduled automation and MCP settings.
+- Cloud execution and MCP settings.
 - Embedded browsing and image attachments.
 
 ## Feature specifications

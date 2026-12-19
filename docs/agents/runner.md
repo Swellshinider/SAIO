@@ -98,8 +98,8 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | HumanApproval | Waits for the operator, with the optional expiry in hours (`expiry_hours`). |
 | TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](agent-execution.md#denied-commands). |
 | Join | Succeeds when all dependencies have. |
-| Integration | Builds the run branch from the base commit and merges the worker branches into it. |
-| SourceControl | Pushes the run branch, opens a pull request with `gh` and, when set to, merges it. Each asks for its own approval unless the step skips approvals. |
+| Integration | Builds the run branch from the base commit (or resumes the existing run branch on rework rounds) and merges the worker branches into it. |
+| SourceControl | Pushes the run branch, opens a pull request with `gh`, optionally waits for GitHub CI checks, merges the pull request and fast-forwards the local base branch. Supports `full`, `publish_pr` and `wait_ci_and_merge` actions. Each mutating step asks for its own approval unless the step skips approvals. |
 | DynamicFanout | Split plan: reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
 | Condition | Condition (IF): evaluates a rule (`ReviewApproved`, `ChecksPassed`, `DecisionChoice`) or runs an inline read-only router agent (`AgentDecision`), activates the matching branch (or bounded ancestor rework loop), and skips unchosen branches. |
 | OrchestratorDecision | Reads the decision of the orchestrator before it, checks it against its options and records the choice (and a count). It starts no agent and ends at once. |
@@ -316,7 +316,8 @@ after. A node that starts again starts without them.
 
 - Each agent instance gets a worktree in `.saio/worktrees/<run>/<node>-<n>` on its own
   branch, `saio/<run>/<node>-<n>`, created from the base commit, or from the run branch for
-  later stages (an Integration node comes before them). A retry, a rework loop or a resume
+  later stages (an Integration node comes before them) and for rework rounds of writer agents
+  once Integration has created the run branch. A retry, a rework loop or a resume
   makes the worktree again and resets that branch to its start point, so an earlier
   attempt's commits are no longer on it. The job carries the worktree as its working
   directory. A job told to stop before its thread started makes no worktree.
@@ -349,19 +350,31 @@ after. A node that starts again starts without them.
   not rebase, and the work still starts from the base commit.
 - **SourceControl** needs an Integration node before it, because that is what makes the run
   branch, and a workflow without one is refused at start with `flow_invalid`.
-  - The step's settings, all off or default unless set: **skip approval** (`skip_approval`),
+  - The step's settings, all off or default unless set: **action** (`sc_action`: `full`, the
+    default, `publish_pr` to only push and open/update the PR, or `wait_ci_and_merge` to wait
+    for CI, merge and optionally sync the local base branch); **skip approval** (`skip_approval`),
     so it acts without asking; **merge** (`merge_pr`), so it also merges its pull request,
     with the **merge method** (`merge_method`: `merge`, the default, `squash` or `rebase`);
-    **force push** (`force_push`); and the expiry of its approvals (`expiry_hours`).
+    **wait for CI** (`wait_for_ci`), polling `gh pr checks` every `ci_poll_seconds` (default 30,
+    max 3600) up to `ci_timeout_minutes` (default 30, max 1440); **update base branch**
+    (`update_base_branch`), fast-forwarding the local `base_branch` from the remote after a
+    merge when it is clean and not diverged; **force push** (`force_push`); and the expiry of
+    its approvals (`expiry_hours`).
   - It first looks at the remote, before any approval: `git ls-remote` for exactly
     `refs/heads/<run branch>` (it counts only at the same commit as the local branch) and, if it
     is there, `gh pr list --head <branch>` for an open pull request. These are read-only, and
     they contact the tool policy's remote (default `origin`), see
     [Security](../security/git.md#git-and-gh).
-  - What exists is skipped and recorded as `reconciled`. What is missing is asked for: a
-    **push** approval, then the push, then an **open_pull_request** approval, then `gh pr
-    create`, then, for a step that merges, a **merge_pull_request** approval and a synchronous
-    merge request through `gh api`.
+  - What exists is skipped and recorded as `reconciled`. On a rework push, if an open pull
+    request already exists for the branch, `open_pull_request` is skipped and recorded as
+    `reconciled`. What is missing is asked for: a **push** approval, then the push, then an
+    **open_pull_request** approval, then `gh pr create`, then (when configured) CI check polling
+    via `gh pr checks`, then a **merge_pull_request** approval and a synchronous merge request
+    through `gh api`, followed by optional fast-forward synchronization of the local `base_branch`.
+    When CI checks fail, a downstream `Condition(ChecksPassed)` routes the `"failed"` branch with
+    the redacted failure summary in `rework_notes`; without a condition or rework edge, the step
+    blocks with `ci_failed`. Local base-branch sync skips dirty, diverged or detached checkouts
+    with a `warning` event and never fails a merged pull request.
     Each approval covers its own action and is asked in every approval mode. The approval
     records the branch, and the `approval_requested` event records the action. A step that
     skips approvals does each action as soon as the one before it ends.
@@ -402,14 +415,15 @@ minute per question. The app never calls it on the UI thread:
 [`Runner::start`](desktop-app.md#starting-from-the-app) does it on a worker.
 
 Failures carry codes on the node and in the event trail: `worktree_failed`, `commit_failed`,
-`merge_conflict`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed` and
-`pr_merge_failed`. Starting a
+`merge_conflict`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed`, `pr_merge_failed`,
+`ci_failed`, `ci_timeout` and `ci_check_failed`. Starting a
 run can also be refused with `git_missing`, `git_failed`, `git_timeout` (Git did not answer
 in time), `git_setup_unsafe` (SAIO's empty hooks folder, used while the policy does not run
 the repository's hooks, has something in it or is a link, or the repository defines more
 settings than can be checked) and `remote_invalid`. The events this adds
-are `warning`, `drift`, `reconciled`, `branch_pushed`, `pull_request_opened` and
-`pull_request_merged`, whose details are codes.
+are `warning`, `drift`, `reconciled`, `branch_pushed`, `pull_request_opened`,
+`pull_request_merged`, `ci_waiting`, `ci_passed`, `ci_failed` and `base_branch_synced`,
+whose details are codes.
 
 ## Recovery
 
@@ -486,7 +500,10 @@ commands belong to the project and a pull request needs `gh`: the run ends on it
 A plan of more than 4 items blocks `build` with `too_many_items`, and Retry plans again.
 
 `src/defaults.rs` also provides a **Conditional routing** template (`route` as a `Condition` in
-`AgentDecision` mode routing between `agent_a` and `agent_b`, followed by `join`).
+`AgentDecision` mode routing between `agent_a` and `agent_b`, followed by `join`) and an
+**Autonomous PR & CI** template (`plan` -> `split_plan` -> `build` -> `integrate` -> `open_pr`
+-> `review` -> `review_check` -> `ci_merge` -> `ci_check`, with bounded rework loops back to
+`build` on review changes or CI failures).
 
 A test checks that the defaults pass the workflow validation, the dynamic wiring rules and what
 Claude Code can enforce under the default tool policy.

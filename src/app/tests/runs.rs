@@ -328,3 +328,71 @@ fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
 }
+
+#[gpui_kit::test]
+fn automation_triggers_runner_and_marks_task_done_through_app_tick(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("auto-app-bridge", crate::run::fake::one_agent);
+    seed.ws
+        .store
+        .save_automation_config(&AutomationConfig {
+            enabled: false,
+            workflow_id: seed.flow.clone(),
+            interval_minutes: 15,
+            chain_on_success: false,
+            picker_mode: TaskPickerMode::Priority,
+            picker_profile_id: None,
+            picker_prompt: String::new(),
+            mark_task_done_on_success: true,
+            pause_on_failure: true,
+        })
+        .unwrap();
+
+    let root = seed.dir.0.clone();
+    let task_id = seed.task.clone();
+    let f = factory(&fake);
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            root.clone(),
+            Some(seed.ws),
+            Locale::English,
+            Registry::default(),
+            f,
+            seed.app_db.clone(),
+            cx,
+        )
+    });
+
+    app.update(cx, |app, _| {
+        app.projects[0]
+            .automation
+            .as_ref()
+            .expect("automation handle attached")
+            .start_loop();
+    });
+
+    pump_until(
+        &app,
+        cx,
+        "automation run to succeed and mark task done",
+        |app| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                return false;
+            };
+            let done = ws
+                .store
+                .tasks()
+                .ok()
+                .and_then(|list| list.into_iter().find(|t| t.id == task_id))
+                .is_some_and(|t| t.status == TaskStatus::Done);
+            let waiting = app.projects[0]
+                .automation
+                .as_ref()
+                .is_some_and(|a| matches!(a.status().phase, AutomationPhase::Waiting { .. }));
+            done && waiting
+        },
+    );
+
+    assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+}

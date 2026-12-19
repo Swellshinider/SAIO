@@ -21,7 +21,8 @@ use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished,
-    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, QuestionTarget, Remote, TestJob, TreeSpec, Vcs,
+    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, PrChecksStatus, QuestionTarget, Remote, SyncOutcome,
+    TestJob, TreeSpec, Vcs,
 };
 use crate::error::{Error, Result};
 use crate::model::*;
@@ -38,10 +39,10 @@ pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
-    concurrency_limit, condition_rework_feedback, cumulative_cost, dependencies_done, feedback_for,
-    findings_text, flow_node, has_downstream_checks_condition, has_downstream_review_condition,
-    is_condition_agent, live, max_questions, node_actor, over, pause_instance, questions_available,
-    spent, upstream_reports, writer_branches, writes,
+    ci_failure_text, concurrency_limit, condition_rework_feedback, cumulative_cost,
+    dependencies_done, feedback_for, findings_text, flow_node, has_downstream_checks_condition,
+    has_downstream_review_condition, is_condition_agent, live, max_questions, node_actor, over,
+    pause_instance, questions_available, spent, upstream_reports, writer_branches, writes,
 };
 pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
@@ -92,7 +93,9 @@ enum JobKind {
     Remote,
     Push,
     PullRequest,
+    CiWait,
     Merge,
+    BaseSync,
 }
 
 impl JobKind {
@@ -105,7 +108,9 @@ impl JobKind {
             Self::Remote => Outcome::Remote(Err(code)),
             Self::Push => Outcome::Push(Err(code)),
             Self::PullRequest => Outcome::PullRequest(Err(code)),
+            Self::CiWait => Outcome::CiWait(Err(code)),
             Self::Merge => Outcome::Merge(Err(code)),
+            Self::BaseSync => Outcome::BaseSync(Err(code)),
         }
     }
 }
@@ -795,9 +800,12 @@ impl Engine {
                 self.clean_up_sessions(run);
             }
             let kind = match done.outcome {
-                Outcome::Push(Ok(())) => EventKind::BranchPushed,
+                Outcome::Push(Ok(_)) => EventKind::BranchPushed,
                 Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
                 Outcome::Merge(Ok(())) => EventKind::PullRequestMerged,
+                Outcome::BaseSync(Ok(SyncOutcome::Updated | SyncOutcome::AlreadyUpToDate)) => {
+                    EventKind::BaseBranchSynced
+                }
                 _ => return Ok(()),
             };
             let node = Some(done.node_id.as_str());

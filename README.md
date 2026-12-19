@@ -67,11 +67,16 @@ details.
 
 ## What you can do
 
-- **Chat with an agent** on a separate copy of your project, check every changed file, then
-  commit, merge or open a pull request.
+- **Chat with an agent** on a separate copy of your project — use `/plan` mode to inspect and
+  approve an approach before editing, check every changed file, then commit, merge or open a pull
+  request.
 - **Decide how far agents go:** push permission is set per agent, and each workflow step sets
-  whether to push, open and merge the pull request with or without your approval.
-- **Hand a task to a team of agents** and follow the run: steps, logs, cost and questions.
+  whether to push, open a pull request, wait for CI checks, merge and sync the local base branch
+  with or without your approval.
+- **Hand a task to a team of agents** with visual **Condition (IF)** branching and rework loops,
+  and follow the run: steps, logs, cost and questions.
+- **Run local task automation per project:** pick Open tasks by priority or with a read-only AI
+  Task Picker and run your PR/CI workflow automatically (paused on reopen until you click Resume).
 - **Work on several projects** in one window, each with its own tasks.
 - **Reuse agents, roles, workflows, skills and instructions** across projects, with token
   estimates and per-project limits and tools.

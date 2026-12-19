@@ -356,6 +356,9 @@ struct RunFiles {
     /// `<node>-<instance>-<round>`, which every file's name starts with.
     stem: String,
     run_id: String,
+    /// True when a strictly read-only job (such as the AI Task Picker) runs directly in the
+    /// project root rather than inside `.saio/worktrees/<run>/<name>`.
+    at_root: bool,
 }
 
 impl RunFiles {
@@ -366,17 +369,27 @@ impl RunFiles {
             return Err("client_unsafe");
         }
         // The worktree is `.saio/worktrees/<run>/<name>`, and the client reaches the
-        // files by a path relative to it, made of checked names only.
+        // files by a path relative to it, made of checked names only. A strictly read-only
+        // job (such as the AI Task Picker) may run directly in `root` without creating a worktree.
         let saio = root.join(crate::project::DIR);
-        let layout = job.workdir.parent().and_then(|run| {
-            let worktrees = run.parent()?;
-            let dir = worktrees.parent()?;
-            let named = run.file_name()? == job.run_id.as_str()
-                && worktrees.file_name()? == "worktrees"
-                && normal(dir) == normal(&saio);
-            named.then_some(())
-        });
-        if layout.is_none() {
+        let in_worktree = job
+            .workdir
+            .parent()
+            .and_then(|run| {
+                let worktrees = run.parent()?;
+                let dir = worktrees.parent()?;
+                let named = run.file_name()? == job.run_id.as_str()
+                    && worktrees.file_name()? == "worktrees"
+                    && normal(dir) == normal(&saio);
+                named.then_some(())
+            })
+            .is_some();
+        let at_root = !in_worktree
+            && job.read_only_root
+            && job.profile.permissions == crate::model::AgentPermissions::read_only()
+            && normal(&job.workdir) == normal(root)
+            && real_dir(&job.workdir);
+        if !in_worktree && !at_root {
             return Err("worktree_failed");
         }
         let runs = saio.join("runs");
@@ -391,6 +404,7 @@ impl RunFiles {
             dir,
             stem: format!("{}-{}-{}", job.node_id, job.instance, job.round),
             run_id: job.run_id.clone(),
+            at_root,
         })
     }
 
@@ -400,7 +414,16 @@ impl RunFiles {
 
     /// How the client names the file, from its working directory.
     fn relative_path(&self, kind: &str) -> String {
-        format!("../../../runs/{}/{}", self.run_id, self.name(kind))
+        if self.at_root {
+            format!(
+                "{}/runs/{}/{}",
+                crate::project::DIR,
+                self.run_id,
+                self.name(kind)
+            )
+        } else {
+            format!("../../../runs/{}/{}", self.run_id, self.name(kind))
+        }
     }
 
     /// A new file. One a start of the same number left is replaced, but never a

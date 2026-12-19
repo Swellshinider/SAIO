@@ -6,6 +6,7 @@
 //! a second while a run is live, never every frame.
 
 mod attention;
+mod automation;
 mod overview;
 mod panes;
 mod render;
@@ -106,6 +107,7 @@ type ExtendKey = (String, String);
 
 pub struct State {
     pub(crate) revisions: super::plan_revision::State,
+    pub(crate) automation: automation::UiState,
     data: Option<Data>,
     /// A change was announced, or the screen must read again.
     stale: bool,
@@ -158,6 +160,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             revisions: super::plan_revision::State::default(),
+            automation: automation::UiState::default(),
             data: None,
             stale: false,
             read_at: None,
@@ -239,6 +242,12 @@ impl State {
     /// while preserving draft answer text in `self.answers`.
     pub fn invalidate_inputs(&mut self) {
         self.answer_inputs.clear();
+        self.automation.invalidate_inputs();
+    }
+
+    /// The automation worker announced a status or log change; refresh cached automation state.
+    pub fn automation_changed(&mut self) {
+        self.automation.mark_stale();
     }
 
     #[cfg(test)]
@@ -271,6 +280,7 @@ impl State {
     /// have changed under other tabs, so it is read again.
     pub fn entered(&mut self) {
         self.stale = true;
+        self.automation.mark_stale();
     }
 
     /// Opens the Start Run dialog (also invoked from the global Command Palette).
@@ -314,6 +324,7 @@ impl State {
     /// A read that fails is said once and tried again every few seconds, not every frame.
     /// Returns the delay until the next scheduled refresh, if any.
     pub(crate) fn refresh(&mut self, cx: &mut Ctx) -> Option<Duration> {
+        self.automation.refresh(&cx.ws.store, cx.app_store);
         let live = self.data.as_ref().is_some_and(Data::live);
         let wait = match (&self.data, live) {
             (None, _) => Some(RETRY),

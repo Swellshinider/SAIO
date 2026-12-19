@@ -9,6 +9,7 @@
 //! asks it before it opens its transaction.
 
 pub mod agent;
+pub mod automation;
 pub mod backend;
 pub mod dynamic;
 mod engine;
@@ -77,6 +78,10 @@ pub struct AgentJob {
     /// The agent's worktree. It exists when `run_agent` is called, and the
     /// client must run here and nowhere else.
     pub workdir: PathBuf,
+    /// Explicit opt-in allowing a strictly read-only job (such as the AI Task Picker) to run
+    /// directly in the project root instead of under `.saio/worktrees/<run_id>/`. Always `false`
+    /// for workflow runs.
+    pub read_only_root: bool,
     /// The shortest configured timeout, minus the instance's prior runtime.
     pub timeout_seconds: Option<u32>,
     /// Set when the run is cancelled or interrupted. The backend must then
@@ -236,6 +241,24 @@ pub enum Merged {
     UpToDate,
 }
 
+/// Outcome of polling GitHub CI checks on a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrChecksStatus {
+    Pending,
+    Passed,
+    Failed { summary: String },
+}
+
+/// Outcome of safely fast-forwarding the local base branch after a PR merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Updated,
+    AlreadyUpToDate,
+    SkippedDirty,
+    SkippedDiverged,
+    SkippedDetached,
+}
+
 /// Git and `gh`, for one project. Every call blocks, so the engine only calls
 /// them from worker threads, and `prepare` before it opens its transaction.
 pub trait Vcs: Send + Sync {
@@ -329,6 +352,14 @@ pub trait Vcs: Send + Sync {
         branch: &str,
         method: MergeMethod,
     ) -> std::result::Result<(), Failure>;
+    /// Status of CI checks on the pull request for `branch`.
+    fn pr_checks(&self, _branch: &str) -> std::result::Result<PrChecksStatus, Failure> {
+        Ok(PrChecksStatus::Passed)
+    }
+    /// Safely fast-forwards the local `base_branch` from the remote after a PR merge.
+    fn sync_base_branch(&self, _base_branch: &str) -> std::result::Result<SyncOutcome, Failure> {
+        Ok(SyncOutcome::AlreadyUpToDate)
+    }
     /// Removes the run's worktrees. Branches stay. `current` is asked while no
     /// worktree is being made, and a `false` means the run started again since:
     /// nothing is removed then. Returns whether none is left.
@@ -513,9 +544,12 @@ pub enum Outcome {
     Integration(std::result::Result<bool, Failure>),
     /// What the source control step found on the remote before acting.
     Remote(std::result::Result<Remote, Failure>),
-    Push(std::result::Result<(), Failure>),
+    /// Push completed. `true` when an open pull request already exists for the branch.
+    Push(std::result::Result<bool, Failure>),
     PullRequest(std::result::Result<(), Failure>),
+    CiWait(std::result::Result<PrChecksStatus, Failure>),
     Merge(std::result::Result<(), Failure>),
+    BaseSync(std::result::Result<SyncOutcome, Failure>),
 }
 
 /// The state of the remote when the source control step reaches it.
@@ -925,6 +959,9 @@ pub fn prepare_with_guidance(
                 if !integrated {
                     return Err(Error::Validation("flow_invalid"));
                 }
+                if node.config.ci_poll_seconds > 3600 || node.config.ci_timeout_minutes > 1440 {
+                    return Err(Error::Validation("node_not_runnable"));
+                }
             }
             if node.kind != NodeKind::Agent && !is_condition_agent {
                 continue;
@@ -991,6 +1028,7 @@ pub fn prepare_with_guidance(
         let run = Run {
             id,
             branch,
+            run_branch_created: false,
             base_commit: repo.head.clone(),
             base_branch: base_branch.clone(),
             task,

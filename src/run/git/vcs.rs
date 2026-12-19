@@ -428,17 +428,27 @@ impl Vcs for Git {
             if let Some(branch) = &spec.branch {
                 self.free_branch(branch)?;
             }
-            let start = match &spec.start {
-                Some(branch) if self.has_branch(branch) => format!("refs/heads/{branch}"),
-                _ => spec.base.clone(),
-            };
+            let resume_existing = spec.branch.as_deref().is_some_and(|branch| {
+                spec.start.as_deref() == Some(branch) && self.has_branch(branch)
+            });
             let path = dir.to_string_lossy();
+            let start;
             let mut args = vec!["worktree", "add", "--quiet"];
-            match &spec.branch {
-                Some(branch) => args.extend(["-B", branch]),
-                None => args.push("--detach"),
+            if resume_existing {
+                // Rework integration resumes the existing run branch at its current tip.
+                let branch = spec.branch.as_deref().unwrap();
+                args.extend(["--", &path, branch]);
+            } else {
+                start = match &spec.start {
+                    Some(branch) if self.has_branch(branch) => format!("refs/heads/{branch}"),
+                    _ => spec.base.clone(),
+                };
+                match &spec.branch {
+                    Some(branch) => args.extend(["-B", branch]),
+                    None => args.push("--detach"),
+                }
+                args.extend(["--", &path, &start]);
             }
-            args.extend(["--", &path, &start]);
             if !self.git_ok(&self.root, &args) {
                 return Err("worktree_failed");
             }
@@ -672,6 +682,155 @@ impl Vcs for Git {
                 Ok(())
             }
             _ => Err("pr_merge_failed"),
+        }
+    }
+
+    fn pr_checks(&self, branch: &str) -> Result<PrChecksStatus, Failure> {
+        if !is_safe_branch(branch) {
+            return Err("ci_check_failed");
+        }
+        let done = self
+            .gh(&pr_checks_args(branch), None)
+            .ok_or("ci_check_failed")?;
+        if done.truncated {
+            return Err("ci_check_failed");
+        }
+        // `gh pr checks` exits 0 (all pass), 1 (any fail), or 8 (pending) and emits JSON on stdout.
+        if matches!(done.code, Some(0 | 1 | 8)) && !done.stdout.trim().is_empty() {
+            let status = parse_pr_checks(&done.stdout)?;
+            if done.code == Some(8) && status == PrChecksStatus::Passed {
+                return Ok(PrChecksStatus::Pending);
+            }
+            if done.code == Some(1) && status == PrChecksStatus::Passed {
+                return Err("ci_check_failed");
+            }
+            return Ok(status);
+        }
+        if done.code == Some(8) {
+            return Ok(PrChecksStatus::Pending);
+        }
+        Err("ci_check_failed")
+    }
+
+    fn sync_base_branch(&self, base_branch: &str) -> Result<SyncOutcome, Failure> {
+        if base_branch.is_empty() {
+            return Ok(SyncOutcome::SkippedDetached);
+        }
+        if !is_safe_branch(base_branch) {
+            return Err("git_failed");
+        }
+        let _gate = self.lock();
+        let url = self.remote_url(false, "remote_failed")?;
+        let reference = format!("refs/heads/{base_branch}");
+        let fetch_args = [
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--upload-pack=git-upload-pack",
+            "--quiet",
+            "--",
+            &url,
+            &reference,
+        ];
+        match self.git_with(&self.root, &fetch_args, None, true) {
+            Some(done) if done.success() => {}
+            _ => return Err("remote_failed"),
+        }
+        let fetched = self.read_git(
+            &self.root,
+            None,
+            &["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"],
+        )?;
+        let fetch_head = fetched.stdout.trim();
+        if !fetched.success() || fetched.truncated || !is_commit_id(fetch_head) {
+            return Err("git_failed");
+        }
+        let local = self.branch_tip(base_branch).ok_or("git_failed")?;
+        if local == fetch_head {
+            return Ok(SyncOutcome::AlreadyUpToDate);
+        }
+        let ancestor = self.read_git(
+            &self.root,
+            None,
+            &["merge-base", "--is-ancestor", &reference, fetch_head],
+        )?;
+        match ancestor.code {
+            Some(0) => {}
+            Some(1) => return Ok(SyncOutcome::SkippedDiverged),
+            _ => return Err("git_failed"),
+        }
+        if self.current_branch()?.as_deref() == Some(base_branch) {
+            let git_dir = self.read_git(&self.root, None, &["rev-parse", "--absolute-git-dir"])?;
+            if !git_dir.success() || git_dir.truncated {
+                return Err("git_failed");
+            }
+            let git_dir = PathBuf::from(git_dir.stdout.trim());
+            if ["MERGE_HEAD", "rebase-merge", "rebase-apply"]
+                .iter()
+                .any(|name| fs::symlink_metadata(git_dir.join(name)).is_ok())
+            {
+                return Ok(SyncOutcome::SkippedDirty);
+            }
+            let status = self.read_git(
+                &self.root,
+                None,
+                &["status", "--porcelain", "--untracked-files=all"],
+            )?;
+            if !status.success() {
+                return Err("git_failed");
+            }
+            if status.truncated || !status.stdout.is_empty() {
+                return Ok(SyncOutcome::SkippedDirty);
+            }
+            // The checkout is clean, so any newly added file in `fetch_head` that already
+            // exists on disk is gitignored; refuse before fast-forwarding so it is never overwritten.
+            let added = self.read_git(
+                &self.root,
+                None,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--name-only",
+                    "--diff-filter=A",
+                    "-z",
+                    "HEAD",
+                    fetch_head,
+                    "--",
+                ],
+            )?;
+            if !added.success() || added.truncated {
+                return Err("git_failed");
+            }
+            if added
+                .stdout
+                .split('\0')
+                .filter(|p| !p.is_empty())
+                .any(|p| fs::symlink_metadata(self.root.join(p)).is_ok())
+            {
+                return Ok(SyncOutcome::SkippedDirty);
+            }
+            let merged = self.git(
+                &self.root,
+                &[
+                    "merge",
+                    "--ff-only",
+                    "--no-overwrite-ignore",
+                    "--no-verify-signatures",
+                    "--quiet",
+                    fetch_head,
+                ],
+            );
+            if merged.is_some_and(|d| d.success()) {
+                Ok(SyncOutcome::Updated)
+            } else {
+                Err("git_failed")
+            }
+        } else if self.git_ok(&self.root, &["update-ref", &reference, fetch_head, &local]) {
+            Ok(SyncOutcome::Updated)
+        } else {
+            Err("git_failed")
         }
     }
 

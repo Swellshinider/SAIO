@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::FlowForm;
 use crate::i18n::Locale;
-use crate::model::{AgentProfile, ConditionMode, ConditionRule, FlowNode, NodeKind, SpawnPolicy};
+use crate::model::{
+    AgentProfile, ConditionMode, ConditionRule, FlowNode, NodeKind, SourceControlAction,
+    SpawnPolicy,
+};
 use crate::run::report;
 use crate::theme::Tone;
 
@@ -186,7 +189,23 @@ fn upstream_input_line(
             loc.format("workflows.handoff.from_decision", &[("from", &dep.id)])
         }
         NodeKind::Join => loc.format("workflows.handoff.from_join", &[("from", &dep.id)]),
-        NodeKind::SourceControl => loc.format("workflows.handoff.from_git", &[("from", &dep.id)]),
+        NodeKind::SourceControl => {
+            let feeds_ci_condition = receiver.kind == NodeKind::Condition
+                && receiver.config.condition.mode == ConditionMode::Rule
+                && receiver.config.condition.rule == ConditionRule::ChecksPassed
+                && (dep.config.sc_action == SourceControlAction::WaitCiAndMerge
+                    || dep.config.wait_for_ci);
+            let key = if feeds_ci_condition {
+                "workflows.handoff.from_git_ci"
+            } else {
+                match dep.config.sc_action {
+                    SourceControlAction::PublishPr => "workflows.handoff.from_git_publish_pr",
+                    SourceControlAction::WaitCiAndMerge => "workflows.handoff.from_git_ci_merge",
+                    SourceControlAction::Full => "workflows.handoff.from_git",
+                }
+            };
+            loc.format(key, &[("from", &dep.id)])
+        }
     }
 }
 
@@ -273,7 +292,26 @@ pub(super) fn describe_step(
             "workflows.handoff.produces_condition",
             &[("count", &node.config.condition.branches.len().to_string())],
         ),
-        NodeKind::SourceControl => loc.text("workflows.handoff.produces_git").to_owned(),
+        NodeKind::SourceControl => {
+            let key = match node.config.sc_action {
+                SourceControlAction::PublishPr => "workflows.handoff.produces_git_publish_pr",
+                SourceControlAction::WaitCiAndMerge => {
+                    if node.config.wait_for_ci {
+                        "workflows.handoff.produces_git_ci_merge"
+                    } else {
+                        "workflows.handoff.produces_git_merge"
+                    }
+                }
+                SourceControlAction::Full => {
+                    if node.config.merge_pr && node.config.wait_for_ci {
+                        "workflows.handoff.produces_git_full_ci"
+                    } else {
+                        "workflows.handoff.produces_git"
+                    }
+                }
+            };
+            loc.text(key).to_owned()
+        }
         NodeKind::TestPipeline => loc.text("workflows.handoff.produces_tests").to_owned(),
         NodeKind::Join => loc.text("workflows.handoff.produces_join").to_owned(),
         NodeKind::HumanApproval => loc.text("workflows.handoff.produces_approval").to_owned(),

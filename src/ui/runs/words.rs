@@ -21,42 +21,7 @@ pub(super) fn actor_key(actor: Actor) -> &'static str {
 }
 
 pub(super) fn event_key(kind: EventKind) -> &'static str {
-    match kind {
-        EventKind::RunCreated => "run_created",
-        EventKind::RunStarted => "run_started",
-        EventKind::RunResumed => "run_resumed",
-        EventKind::RunInterrupted => "run_interrupted",
-        EventKind::AgentPaused => "agent_paused",
-        EventKind::AgentResumed => "agent_resumed",
-        EventKind::RunSucceeded => "run_succeeded",
-        EventKind::RunFailed => "run_failed",
-        EventKind::RunCancelled => "run_cancelled",
-        EventKind::NodeStarted => "node_started",
-        EventKind::NodeSucceeded => "node_succeeded",
-        EventKind::NodeFailed => "node_failed",
-        EventKind::NodeRetried => "node_retried",
-        EventKind::NodeBlocked => "node_blocked",
-        EventKind::NodeSkipped => "node_skipped",
-        EventKind::Rework => "rework",
-        EventKind::ApprovalRequested => "approval_requested",
-        EventKind::ApprovalApproved => "approval_approved",
-        EventKind::ApprovalRejected => "approval_rejected",
-        EventKind::PlanChangesRequested => "plan_changes_requested",
-        EventKind::ApprovalExpired => "approval_expired",
-        EventKind::ApprovalWithdrawn => "approval_withdrawn",
-        EventKind::BudgetWarning => "budget_warning",
-        EventKind::BudgetExceeded => "budget_exceeded",
-        EventKind::Warning => "warning",
-        EventKind::Drift => "drift",
-        EventKind::Reconciled => "reconciled",
-        EventKind::BranchPushed => "branch_pushed",
-        EventKind::PullRequestOpened => "pull_request_opened",
-        EventKind::PullRequestMerged => "pull_request_merged",
-        EventKind::QuestionAsked => "question_asked",
-        EventKind::QuestionAnswered => "question_answered",
-        EventKind::LimitExtended => "limit_extended",
-        EventKind::QuestionDeclined => "question_declined",
-    }
+    kind.key()
 }
 
 /// The translation of `<prefix>.<code>`, or the code itself for one this version does not
@@ -90,6 +55,15 @@ pub(super) fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> Str
         | EventKind::NodeSkipped
         | EventKind::RunFailed
         | EventKind::RunCancelled => lookup(locale, "runs.code", detail),
+        EventKind::Warning => {
+            let key = format!("runs.note.{detail}");
+            let text = locale.text(&key);
+            if text != key {
+                text.to_owned()
+            } else {
+                lookup(locale, "runs.code", detail)
+            }
+        }
         _ => lookup(locale, "runs.note", detail),
     }
 }

@@ -50,6 +50,7 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         budget_left_usd: None,
         profile: run.profiles[0].clone(),
         workdir: std::path::PathBuf::new(),
+        read_only_root: false,
         timeout_seconds: Some(10),
         cancel: Arc::new(AtomicBool::new(true)),
         asking: false,

@@ -424,9 +424,46 @@ pub(super) fn render_step_inspector(
             .into_any_element(),
         ),
         NodeKind::SourceControl => {
+            let cur_action = node.config.sc_action;
+            let h_action = cx.entity().clone();
+            let action_select = Button::new("wf-step-sc-action")
+                .debug_selector(|| "wf-step-sc-action".into())
+                .secondary()
+                .small()
+                .label(
+                    loc.text(&format!("workflows.sc_action.{}", cur_action.key()))
+                        .to_owned(),
+                )
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for action in SourceControlAction::ALL {
+                        let h = h_action.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(
+                                loc.text(&format!("workflows.sc_action.{}", action.key()))
+                                    .to_owned(),
+                            )
+                            .checked(cur_action == action)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                        && let Some(cur) = ed.selected.clone()
+                                    {
+                                        ed.form.set_source_control_action(&cur, action);
+                                        ed.step_inputs = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    menu
+                });
+
             let h_method = cx.entity().clone();
             let cur_method = node.config.merge_method;
             let method_select = Button::new("wf-step-merge-method")
+                .debug_selector(|| "wf-step-merge-method".into())
                 .secondary()
                 .small()
                 .label(
@@ -459,67 +496,165 @@ pub(super) fn render_step_inspector(
                     }
                     menu
                 });
-            Some(
-                v_flex()
-                    .w_full()
-                    .gap(px(10.0))
-                    .child(widgets::checkbox(
-                        "wf-step-ask-publish",
-                        loc.text("workflows.ask_publish").to_owned(),
-                        !node.config.skip_approval,
-                        cx.listener(|app, next: &bool, _, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                            {
-                                n.node.config.skip_approval = !*next;
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .child(widgets::checkbox(
-                        "wf-step-force-push",
-                        loc.text("workflows.force_push").to_owned(),
-                        node.config.force_push,
-                        cx.listener(|app, next: &bool, _, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                            {
-                                n.node.config.force_push = *next;
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .child(widgets::checkbox(
-                        "wf-step-merge",
-                        loc.text("workflows.merge_pr").to_owned(),
-                        node.config.merge_pr,
-                        cx.listener(|app, next: &bool, _, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                            {
-                                n.node.config.merge_pr = *next;
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                    .when(node.config.merge_pr, |col| {
-                        col.child(widgets::field(
+
+            let ask_label = match cur_action {
+                SourceControlAction::PublishPr => loc.text("workflows.ask_publish_pr"),
+                SourceControlAction::WaitCiAndMerge => loc.text("workflows.ask_merge"),
+                SourceControlAction::Full => loc.text("workflows.ask_publish"),
+            }
+            .to_owned();
+            let ask_checkbox = widgets::checkbox(
+                "wf-step-ask-publish",
+                ask_label,
+                !node.config.skip_approval,
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.skip_approval = !*next;
+                        cx.notify();
+                    }
+                }),
+            );
+            let force_push_checkbox = widgets::checkbox(
+                "wf-step-force-push",
+                loc.text("workflows.force_push").to_owned(),
+                node.config.force_push,
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.force_push = *next;
+                        cx.notify();
+                    }
+                }),
+            )
+            .debug_selector(|| "wf-step-force-push".into());
+            let wait_ci_checkbox = widgets::checkbox(
+                "wf-step-wait-ci",
+                loc.text("workflows.wait_for_ci").to_owned(),
+                node.config.wait_for_ci,
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.wait_for_ci = *next;
+                        cx.notify();
+                    }
+                }),
+            )
+            .debug_selector(|| "wf-step-wait-ci".into());
+            let ci_timing_row = h_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "wf-step-ci-poll".into())
+                        .child(widgets::field(
+                            loc.text("workflows.ci_poll_seconds").to_owned(),
+                            None,
+                            NumberInput::new(&si.ci_poll_seconds).small(),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "wf-step-ci-timeout".into())
+                        .child(widgets::field(
+                            loc.text("workflows.ci_timeout_minutes").to_owned(),
+                            None,
+                            NumberInput::new(&si.ci_timeout_minutes).small(),
+                            cx,
+                        )),
+                );
+            let update_base_checkbox = widgets::checkbox(
+                "wf-step-update-base",
+                loc.text("workflows.update_base_branch").to_owned(),
+                node.config.update_base_branch,
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.update_base_branch = *next;
+                        cx.notify();
+                    }
+                }),
+            )
+            .debug_selector(|| "wf-step-update-base".into());
+
+            let mut col = v_flex().w_full().gap(px(10.0)).child(widgets::field(
+                loc.text("workflows.sc_action").to_owned(),
+                None,
+                action_select,
+                cx,
+            ));
+
+            match cur_action {
+                SourceControlAction::PublishPr => {
+                    col = col.child(ask_checkbox).child(force_push_checkbox);
+                }
+                SourceControlAction::WaitCiAndMerge => {
+                    col = col
+                        .child(wait_ci_checkbox)
+                        .when(node.config.wait_for_ci, |c| c.child(ci_timing_row))
+                        .child(widgets::field(
                             loc.text("workflows.merge_method").to_owned(),
                             None,
                             method_select,
                             cx,
                         ))
-                    })
-                    .child(widgets::field(
-                        loc.text("workflows.expiry").to_owned(),
-                        None,
-                        NumberInput::new(&si.expiry).small(),
-                        cx,
-                    ))
-                    .into_any_element(),
+                        .child(update_base_checkbox)
+                        .child(ask_checkbox);
+                }
+                SourceControlAction::Full => {
+                    col = col
+                        .child(ask_checkbox)
+                        .child(force_push_checkbox)
+                        .child(widgets::checkbox(
+                            "wf-step-merge",
+                            loc.text("workflows.merge_pr").to_owned(),
+                            node.config.merge_pr,
+                            cx.listener(|app, next: &bool, _, cx| {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                    && let Some(cur) = ed.selected.clone()
+                                    && let Some(n) =
+                                        ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                                {
+                                    n.node.config.merge_pr = *next;
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .when(node.config.merge_pr, |c| {
+                            c.child(widgets::field(
+                                loc.text("workflows.merge_method").to_owned(),
+                                None,
+                                method_select,
+                                cx,
+                            ))
+                            .child(wait_ci_checkbox)
+                            .when(node.config.wait_for_ci, |c| c.child(ci_timing_row))
+                            .child(update_base_checkbox)
+                        });
+                }
+            }
+
+            Some(
+                col.child(widgets::field(
+                    loc.text("workflows.expiry").to_owned(),
+                    None,
+                    NumberInput::new(&si.expiry).small(),
+                    cx,
+                ))
+                .into_any_element(),
             )
         }
     };

@@ -68,13 +68,17 @@ Veja o guia do usuário para detalhes de configuração e política de fluxos de
 
 ## O que você pode fazer
 
-- **Conversar com um agente** em uma cópia separada do seu projeto, conferir cada arquivo
-  alterado e então fazer commit, merge ou abrir um pull request.
+- **Conversar com um agente** em uma cópia separada do seu projeto — use o modo `/plan` para
+  inspecionar e aprovar uma abordagem antes de editar, conferir cada arquivo alterado e então
+  fazer commit, merge ou abrir um pull request.
 - **Definir até onde os agentes vão:** a permissão de push é definida por agente, e cada etapa
-  do fluxo de trabalho define se faz push, abre e faz merge do pull request com ou sem a sua
-  aprovação.
-- **Entregar uma tarefa a uma equipe de agentes** e acompanhar a execução: etapas, logs, custo
-  e perguntas.
+  do fluxo de trabalho define se faz push, abre um pull request, aguarda as verificações de CI,
+  faz merge e sincroniza a branch base local com ou sem a sua aprovação.
+- **Entregar uma tarefa a uma equipe de agentes** com ramificação visual **Condição (IF)** e
+  laços de retrabalho, e acompanhar a execução: etapas, logs, custo e perguntas.
+- **Executar automação de tarefas local por projeto:** escolhe tarefas abertas por prioridade ou
+  com um Seletor de tarefas por IA somente leitura e executa o seu fluxo de PR/CI automaticamente
+  (fica pausada ao reabrir até você clicar em Retomar).
 - **Trabalhar em vários projetos** em uma só janela, cada um com as próprias tarefas.
 - **Reaproveitar agentes, funções, fluxos de trabalho, habilidades e instruções** entre projetos,
   com estimativas de tokens e limites e ferramentas por projeto.

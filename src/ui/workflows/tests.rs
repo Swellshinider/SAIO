@@ -629,3 +629,161 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
         "AI routing Condition renders cleanly"
     );
 }
+
+#[test]
+fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() {
+    let mut form = sample();
+    let sc_id = form.add_node(NodeKind::SourceControl, None, [200.0, 0.0]);
+    form.set_source_control_action(&sc_id, SourceControlAction::WaitCiAndMerge);
+    let node = &form.nodes.iter().find(|n| n.node.id == sc_id).unwrap().node;
+    assert_eq!(node.config.sc_action, SourceControlAction::WaitCiAndMerge);
+    assert!(node.config.wait_for_ci);
+    assert!(node.config.merge_pr);
+    assert!(node.config.update_base_branch);
+
+    {
+        let n = form.nodes.iter_mut().find(|n| n.node.id == sc_id).unwrap();
+        n.node.config.ci_poll_seconds = 45;
+        n.node.config.ci_timeout_minutes = 60;
+    }
+    let out = form.to_input();
+    let saved = out.nodes.iter().find(|n| n.id == sc_id).unwrap();
+    assert_eq!(saved.config.sc_action, SourceControlAction::WaitCiAndMerge);
+    assert!(saved.config.wait_for_ci);
+    assert_eq!(saved.config.ci_poll_seconds, 45);
+    assert_eq!(saved.config.ci_timeout_minutes, 60);
+    assert!(saved.config.update_base_branch);
+
+    form.set_source_control_action(&sc_id, SourceControlAction::PublishPr);
+    let node = &form.nodes.iter().find(|n| n.node.id == sc_id).unwrap().node;
+    assert_eq!(node.config.sc_action, SourceControlAction::PublishPr);
+    assert!(!node.config.merge_pr);
+    assert!(!node.config.wait_for_ci);
+    assert!(!node.config.update_base_branch);
+
+    // Switching kind away from SourceControl clears CI and base sync fields in to_input.
+    {
+        let n = form.nodes.iter_mut().find(|n| n.node.id == sc_id).unwrap();
+        n.node.config.wait_for_ci = true;
+        n.node.config.update_base_branch = true;
+        n.node.kind = NodeKind::Join;
+    }
+    let out_join = form.to_input();
+    let saved_join = out_join.nodes.iter().find(|n| n.id == sc_id).unwrap();
+    assert_eq!(saved_join.config.sc_action, SourceControlAction::Full);
+    assert!(!saved_join.config.wait_for_ci);
+    assert!(!saved_join.config.update_base_branch);
+    assert_eq!(
+        saved_join.config.ci_poll_seconds,
+        NodeConfig::default().ci_poll_seconds
+    );
+    assert_eq!(
+        saved_join.config.ci_timeout_minutes,
+        NodeConfig::default().ci_timeout_minutes
+    );
+}
+
+#[gpui_kit::test]
+fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_inspector(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(crate::project::ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("wf-editor-sc-split");
+    let ws = project::create(&dir.0, plain("Demo")).unwrap();
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let agents = {
+        let store = Store::open_app(&app_db).unwrap();
+        crate::defaults::seed(&store).unwrap();
+        store.agents().unwrap()
+    };
+
+    let fake = crate::run::fake::Scripted::shared();
+    let f: crate::app::BackendFactory = std::sync::Arc::new({
+        let fake = fake.clone();
+        move |_| fake.clone()
+    });
+    let root = dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                crate::project::Registry::default(),
+                f,
+                app_db,
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    let tpl = crate::defaults::template_autonomous_pr_ci(&agents);
+    let form = FlowForm::from_input(&tpl);
+    let by_id = |id: &str| {
+        form.nodes
+            .iter()
+            .find(|n| n.node.id == id)
+            .unwrap()
+            .node
+            .clone()
+    };
+    let open_pr_h = handoff::describe_step(&form, &by_id("open_pr"), &agents, Locale::English);
+    let ci_merge_h = handoff::describe_step(&form, &by_id("ci_merge"), &agents, Locale::English);
+    let ci_check_h = handoff::describe_step(&form, &by_id("ci_check"), &agents, Locale::English);
+    assert_ne!(open_pr_h.produces, ci_merge_h.produces);
+    assert!(
+        ci_check_h
+            .receives
+            .iter()
+            .any(|line| line.contains("ci_merge") && line.contains("CI")),
+        "ci_check handoff should mention CI status from ci_merge: {:?}",
+        ci_check_h.receives
+    );
+
+    // Load template via open_template and inspect `open_pr` (`PublishPr`).
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.global_view = crate::app::GlobalView::Workflows;
+            app.workflows_ui.open_template(tpl);
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.selected = Some("open_pr".into());
+                ed.step_inputs = None;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("wf-step-sc-action").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-force-push").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-wait-ci").is_none());
+    assert!(visual_cx.debug_bounds("wf-step-merge-method").is_none());
+    assert!(visual_cx.debug_bounds("wf-step-update-base").is_none());
+
+    // Switch selection to `ci_merge` (`WaitCiAndMerge` with `wait_for_ci = true`).
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.selected = Some("ci_merge".into());
+                ed.step_inputs = None;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("wf-step-sc-action").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-wait-ci").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-ci-poll").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-ci-timeout").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-merge-method").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-update-base").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-force-push").is_none());
+}

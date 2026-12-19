@@ -1,5 +1,6 @@
 use super::super::*;
 use super::project_menu_tabs;
+use crate::model::AutomationPhase;
 use crate::theme::px;
 
 pub(super) fn render_projects_list(
@@ -86,7 +87,33 @@ pub(super) fn render_projects_list(
         let root_select = root.clone();
         let root_new = root.clone();
         let root_new_btn = root.clone();
+        let root_auto = root.clone();
         let root_close = root.clone();
+        let auto_indicator = is_project
+            .then_some(entry.automation.as_ref())
+            .flatten()
+            .and_then(|handle| {
+                let status = handle.status();
+                match status.phase {
+                    AutomationPhase::Waiting { .. } => Some((
+                        Tone::Info,
+                        locale.text("runs.automation.sidebar.waiting").to_owned(),
+                    )),
+                    AutomationPhase::Picking => Some((
+                        Tone::Info,
+                        locale.text("runs.automation.sidebar.picking").to_owned(),
+                    )),
+                    AutomationPhase::Running { .. } => Some((
+                        Tone::Success,
+                        locale.text("runs.automation.sidebar.running").to_owned(),
+                    )),
+                    AutomationPhase::Paused { .. } => Some((
+                        Tone::Warning,
+                        locale.text("runs.automation.sidebar.paused").to_owned(),
+                    )),
+                    AutomationPhase::Stopped => None,
+                }
+            });
         let root_menu = root.clone();
         let menu_handle = app_handle.clone();
         let menu_labels = project_menu_tabs(locale);
@@ -209,6 +236,30 @@ pub(super) fn render_projects_list(
                         })
                         .when(!show_project_chats && attention == 0 && live, |row| {
                             row.child(theme::status_dot(Tone::Info, cx))
+                        })
+                        .when_some(auto_indicator, |row, (tone, tip)| {
+                            let tc = theme::tone_colors(tone, cx);
+                            row.child(
+                                h_flex()
+                                    .id(("project-auto-indicator", idx))
+                                    .debug_selector(|| format!("project-auto-indicator-{idx}"))
+                                    .px(px(5.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(tc.bg)
+                                    .border_1()
+                                    .border_color(tc.border)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.open_project_tab(root_auto.clone(), Tab::Runs, cx);
+                                    }))
+                                    .child(theme::status_dot(tone, cx)),
+                            )
                         })
                         .when(is_project && show_project_chats, |row| {
                             row.child(

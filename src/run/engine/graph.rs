@@ -250,6 +250,33 @@ pub(super) fn test_failure_text(reports: &[String]) -> String {
     text.trim_end().to_owned()
 }
 
+/// Failing CI check summary from a `SourceControl` node, bounded for rework prompts.
+pub(super) fn ci_failure_text(reports: &[String]) -> String {
+    let mut text = String::new();
+    for report in reports {
+        for line in report.lines() {
+            let line = one_line(line, 600);
+            if line.is_empty() {
+                continue;
+            }
+            if text.len() + line.len() + 1 > MAX_NOTE_BYTES {
+                if text.len() + 28 <= MAX_NOTE_BYTES {
+                    text.push_str("(more checks were left out)");
+                }
+                return text.trim_end().to_owned();
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+    }
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        "(CI checks failed with no details)".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn decision_reason_text(reports: &[String]) -> String {
     for text in reports {
         if let Ok(report::Report::Decision(made)) = report::validate(report::DECISION, text) {
@@ -273,10 +300,15 @@ pub(super) fn condition_rework_feedback(run: &Run, node: &FlowNode) -> String {
             findings_text(reports)
         }
         (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
-            let reports = dynamic::checks_source(&run.flow.nodes, &node.id)
+            let source = dynamic::checks_source(&run.flow.nodes, &node.id);
+            let reports = source
                 .and_then(|s| run.node(&s.id))
                 .map_or(&[][..], |s| s.reports.as_slice());
-            test_failure_text(reports)
+            if source.is_some_and(|s| s.kind == NodeKind::SourceControl) {
+                ci_failure_text(reports)
+            } else {
+                test_failure_text(reports)
+            }
         }
         (ConditionMode::AgentDecision, _) if node.profile_id.is_some() => {
             let reports = run.node(&node.id).map_or(&[][..], |s| s.reports.as_slice());

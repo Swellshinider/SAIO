@@ -247,6 +247,12 @@ pub(super) fn ensure_step_inputs(
         InputState::new(window, cx).default_value(nf.node.on_failure.max_retries.to_string())
     });
     let expiry = cx.new(|cx| InputState::new(window, cx).default_value(nf.expiry.to_string()));
+    let ci_poll_seconds = cx.new(|cx| {
+        InputState::new(window, cx).default_value(nf.node.config.ci_poll_seconds.to_string())
+    });
+    let ci_timeout_minutes = cx.new(|cx| {
+        InputState::new(window, cx).default_value(nf.node.config.ci_timeout_minutes.to_string())
+    });
     let commands = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.commands.clone()));
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
     let criteria = cx.new(|cx| {
@@ -472,6 +478,22 @@ pub(super) fn ensure_step_inputs(
         |n: &NodeForm| n.expiry,
         |n: &mut NodeForm, v| n.expiry = v
     );
+    bind_node_u32!(
+        ci_poll_seconds,
+        ci_poll_seconds,
+        5,
+        5..=3600,
+        |n: &NodeForm| n.node.config.ci_poll_seconds,
+        |n: &mut NodeForm, v: u32| n.node.config.ci_poll_seconds = v.clamp(1, 3600)
+    );
+    bind_node_u32!(
+        ci_timeout_minutes,
+        ci_timeout_minutes,
+        5,
+        1..=1440,
+        |n: &NodeForm| n.node.config.ci_timeout_minutes,
+        |n: &mut NodeForm, v: u32| n.node.config.ci_timeout_minutes = v.clamp(1, 1440)
+    );
 
     subs.push(
         cx.subscribe_in(&commands, window, |app, inp, ev: &InputEvent, _, cx| {
@@ -572,6 +594,8 @@ pub(super) fn ensure_step_inputs(
             timeout,
             max_retries,
             expiry,
+            ci_poll_seconds,
+            ci_timeout_minutes,
             commands,
             options,
             criteria,

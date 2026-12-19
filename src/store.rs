@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::model::*;
 use crate::providers;
 
+mod automation;
 mod entities;
 mod instructions;
 mod runs;
@@ -26,6 +27,7 @@ pub(crate) mod tests;
 mod threads;
 mod validate;
 
+pub use automation::{MAX_AUTOMATION_INTERVAL_MINUTES, MIN_AUTOMATION_INTERVAL_MINUTES};
 pub use search::{SearchOptions, ThreadSearchFilter};
 pub(crate) use validate::clean_thread_title;
 pub use validate::is_host;
@@ -46,6 +48,9 @@ pub const RUN_EVENT: &str = "run_event";
 pub const APPROVAL: &str = "approval";
 pub const THREAD: &str = "thread";
 pub const THREAD_ITEM: &str = "thread_item";
+pub const AUTOMATION: &str = "automation";
+pub const AUTOMATION_LOG: &str = "automation_log";
+const AUTOMATION_ID: &str = "default";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 const SKILL_BUDGET_ID: &str = "skill_budget";

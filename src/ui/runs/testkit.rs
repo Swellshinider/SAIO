@@ -26,7 +26,7 @@ pub const NODE_STATUSES: [NodeStatus; 10] = [
     NodeStatus::AwaitingResume,
 ];
 
-pub const EVENT_KINDS: [EventKind; 34] = [
+pub const EVENT_KINDS: [EventKind; 38] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -55,6 +55,10 @@ pub const EVENT_KINDS: [EventKind; 34] = [
     EventKind::BranchPushed,
     EventKind::PullRequestOpened,
     EventKind::PullRequestMerged,
+    EventKind::CiWaiting,
+    EventKind::CiPassed,
+    EventKind::CiFailed,
+    EventKind::BaseBranchSynced,
     EventKind::QuestionAsked,
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
@@ -74,7 +78,7 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 44] = [
+pub const CODES: [&str; 47] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
@@ -107,6 +111,9 @@ pub const CODES: [&str; 44] = [
     "push_failed",
     "pr_failed",
     "pr_merge_failed",
+    "ci_failed",
+    "ci_timeout",
+    "ci_check_failed",
     "budget_exceeded",
     "budget_stopped",
     "stalled",
@@ -122,13 +129,18 @@ pub const CODES: [&str; 44] = [
 ];
 
 /// What an event's detail can be, besides a code or a number.
-pub const NOTES: [&str; 6] = [
+pub const NOTES: [&str; 11] = [
     "integration",
     "push",
     "pull_request",
     "merge",
     "after_stop",
     "uncommitted_changes",
+    "updated",
+    "up_to_date",
+    "base_sync_skipped_dirty",
+    "base_sync_diverged",
+    "base_sync_detached",
 ];
 
 /// An agent that retries, one that waits for a decision, a gate and a join.

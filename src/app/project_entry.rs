@@ -4,6 +4,7 @@ impl ProjectEntry {
     pub(super) fn new(root: PathBuf) -> Self {
         Self {
             root,
+            automation: None,
             runner: None,
             threads: None,
             mode: Mode::Setup,
@@ -429,24 +430,39 @@ impl ProjectEntry {
         self.wire(wake);
         let next_poll: Option<Duration> = None;
         let mut changed = false;
-        let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);
-        let thread_busy = self.threads.as_ref().is_some_and(ThreadSupervisor::busy);
 
         if let Some(runner) = &self.runner {
             for notice in runner.notices() {
                 changed = true;
                 match notice {
                     Notice::ThreadRunStarted { run_id, thread_id } => {
+                        if let (Some(automation), Mode::Project(ws)) =
+                            (&self.automation, &self.mode)
+                            && let Ok(run) = ws.store.run(&run_id)
+                        {
+                            automation.notify_run_started(run.id.clone(), run.task.id.clone());
+                            automation.notify_run_status(run.id, run.status, run.task.id);
+                        }
                         self.screens.runs.changed(&run_id);
                         self.screens.tasks.refresh();
                         self.screens.threads.on_thread_run_started(thread_id);
                     }
                     Notice::Changed(id) => {
+                        if let (Some(automation), Mode::Project(ws)) =
+                            (&self.automation, &self.mode)
+                            && let Ok(run) = ws.store.run(&id)
+                        {
+                            automation.notify_run_started(run.id.clone(), run.task.id.clone());
+                            automation.notify_run_status(run.id, run.status, run.task.id);
+                        }
                         self.screens.runs.changed(&id);
                         self.screens.tasks.refresh();
                         self.screens.threads.on_run_changed(&id);
                     }
                     Notice::Failed(error) => {
+                        if let Some(automation) = &self.automation {
+                            automation.notify_start_refused(error.code().to_owned());
+                        }
                         let text = ui::error_text(locale, &error);
                         toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
                         self.screens.runs.problem(error.code());
@@ -456,6 +472,35 @@ impl ProjectEntry {
                             self.screens.threads.problem(error.code());
                         }
                     }
+                }
+            }
+        }
+        let automation_notices = self
+            .automation
+            .as_ref()
+            .map(AutomationHandle::drain_notices)
+            .unwrap_or_default();
+        for notice in automation_notices {
+            changed = true;
+            match notice {
+                AutomationNotice::TriggerRun {
+                    task_id,
+                    workflow_id,
+                } => {
+                    let started = self
+                        .runner
+                        .as_ref()
+                        .ok_or(Error::Validation("invalid_state"))
+                        .and_then(|runner| runner.start(&task_id, &workflow_id));
+                    if let Err(err) = started
+                        && let Some(automation) = &self.automation
+                    {
+                        automation.notify_start_refused(err.code().to_owned());
+                    }
+                }
+                AutomationNotice::Changed => {
+                    self.screens.runs.automation_changed();
+                    self.screens.tasks.refresh();
                 }
             }
         }
@@ -469,6 +514,8 @@ impl ProjectEntry {
             self.thread_notice(notice, locale, toasts);
         }
 
+        let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);
+        let thread_busy = self.threads.as_ref().is_some_and(ThreadSupervisor::busy);
         let admitting = run_admitting || thread_busy;
         let refreshed = self.admitting != admitting || changed;
         if refreshed {
@@ -560,8 +607,12 @@ impl ProjectEntry {
                 else {
                     unreachable!()
                 };
+                let automation = self.automation.take();
                 let runner = self.runner.take();
                 let threads = self.threads.take();
+                if let Some(automation) = &automation {
+                    automation.request_shutdown();
+                }
                 if let Some(runner) = &runner {
                     runner.request_shutdown();
                 }
@@ -581,6 +632,7 @@ impl ProjectEntry {
                 self.attention_items.clear();
                 let wake = wake.clone();
                 self.mode = Mode::Closing(thread::spawn(move || {
+                    drop(automation);
                     drop(runner);
                     drop(threads);
                     drop(workspace);

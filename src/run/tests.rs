@@ -13,6 +13,7 @@ use crate::project::{self, tests::Scratch};
 use crate::store::tests::{agent_input, memory, task_input};
 
 mod approvals;
+mod autonomous_pr;
 mod conditions;
 mod dynamic_nodes;
 mod instructions;
@@ -369,6 +370,14 @@ struct FakeVcs {
     /// `push` waits here until it is cleared, and says it started.
     push_hold: AtomicBool,
     push_entered: AtomicBool,
+    /// Scripted sequence of responses for `pr_checks` calls (defaults to `Passed` when empty).
+    pr_checks_results: Mutex<VecDeque<std::result::Result<PrChecksStatus, Failure>>>,
+    /// Branches passed to `pr_checks`, in call order.
+    pr_checks_calls: Mutex<Vec<String>>,
+    /// Scripted result for `sync_base_branch`.
+    sync_base_branch_result: Mutex<std::result::Result<SyncOutcome, Failure>>,
+    /// Base branches passed to `sync_base_branch`, in call order.
+    sync_calls: Mutex<Vec<String>>,
 }
 
 impl Default for FakeVcs {
@@ -412,6 +421,10 @@ impl Default for FakeVcs {
             remove_hold: AtomicBool::default(),
             push_hold: AtomicBool::default(),
             push_entered: AtomicBool::default(),
+            pr_checks_results: Mutex::default(),
+            pr_checks_calls: Mutex::default(),
+            sync_base_branch_result: Mutex::new(Ok(SyncOutcome::Updated)),
+            sync_calls: Mutex::default(),
         }
     }
 }
@@ -525,6 +538,10 @@ impl Vcs for FakeVcs {
         if !spec.merge.is_empty() && self.conflict.load(Ordering::SeqCst) {
             return Err("merge_conflict");
         }
+        // Incremental rework integration advances local `run.branch` ahead of the remote tip.
+        if spec.start.is_some() && spec.start == spec.branch && !spec.merge.is_empty() {
+            self.pushed.store(false, Ordering::SeqCst);
+        }
         Ok(std::path::PathBuf::from("fake")
             .join(&spec.run_id)
             .join(&spec.name))
@@ -597,6 +614,28 @@ impl Vcs for FakeVcs {
         self.merged.store(true, Ordering::SeqCst);
         self.pull_request.store(false, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn pr_checks(&self, branch: &str) -> std::result::Result<PrChecksStatus, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("pr_checks:{branch}"));
+        self.pr_checks_calls.lock().unwrap().push(branch.to_owned());
+        self.pr_checks_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(PrChecksStatus::Passed))
+    }
+
+    fn sync_base_branch(&self, base_branch: &str) -> std::result::Result<SyncOutcome, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("sync_base_branch:{base_branch}"));
+        self.sync_calls.lock().unwrap().push(base_branch.to_owned());
+        *self.sync_base_branch_result.lock().unwrap()
     }
 
     fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool {

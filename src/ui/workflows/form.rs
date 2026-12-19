@@ -116,6 +116,23 @@ impl FlowForm {
                     } else {
                         MergeMethod::default()
                     },
+                    sc_action: if publishes {
+                        node.config.sc_action
+                    } else {
+                        crate::model::SourceControlAction::default()
+                    },
+                    wait_for_ci: publishes && node.config.wait_for_ci,
+                    ci_poll_seconds: if publishes {
+                        node.config.ci_poll_seconds
+                    } else {
+                        NodeConfig::default().ci_poll_seconds
+                    },
+                    ci_timeout_minutes: if publishes {
+                        node.config.ci_timeout_minutes
+                    } else {
+                        NodeConfig::default().ci_timeout_minutes
+                    },
+                    update_base_branch: publishes && node.config.update_base_branch,
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
@@ -451,6 +468,31 @@ impl FlowForm {
         };
         self.nodes[pos].node.config.condition.rule = rule;
         self.seed_condition_rule_branches(cond_id, rule, loc);
+    }
+
+    pub(super) fn set_source_control_action(&mut self, node_id: &str, action: SourceControlAction) {
+        let Some(nf) = self
+            .nodes
+            .iter_mut()
+            .find(|n| n.node.id == node_id && n.node.kind == NodeKind::SourceControl)
+        else {
+            return;
+        };
+        let cfg = &mut nf.node.config;
+        cfg.sc_action = action;
+        match action {
+            SourceControlAction::WaitCiAndMerge => {
+                cfg.wait_for_ci = true;
+                cfg.merge_pr = true;
+                cfg.update_base_branch = true;
+            }
+            SourceControlAction::PublishPr => {
+                cfg.merge_pr = false;
+                cfg.wait_for_ci = false;
+                cfg.update_base_branch = false;
+            }
+            SourceControlAction::Full => {}
+        }
     }
 
     /// Auto-seeds standard branches when switching a Condition node to `ReviewApproved` or

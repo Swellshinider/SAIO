@@ -37,9 +37,17 @@ pub(in crate::run) enum Launch {
         title: String,
         body: String,
     },
+    CiWait {
+        branch: String,
+        poll_seconds: u32,
+        timeout_seconds: u64,
+    },
     Merge {
         branch: String,
         method: MergeMethod,
+    },
+    BaseSync {
+        base_branch: String,
     },
 }
 
@@ -59,7 +67,9 @@ impl Launch {
             Self::Remote { .. } => JobKind::Remote,
             Self::Push { .. } => JobKind::Push,
             Self::PullRequest { .. } => JobKind::PullRequest,
+            Self::CiWait { .. } => JobKind::CiWait,
             Self::Merge { .. } => JobKind::Merge,
+            Self::BaseSync { .. } => JobKind::BaseSync,
         }
     }
 }
@@ -234,7 +244,8 @@ pub(in crate::run) fn execute(
             if !vcs.remote_has(&branch)? {
                 vcs.push(&branch, force)?;
             }
-            Ok(())
+            let pr_exists = vcs.pull_request_exists(&branch).unwrap_or(false);
+            Ok(pr_exists)
         })()),
         Launch::PullRequest {
             branch,
@@ -250,6 +261,54 @@ pub(in crate::run) fn execute(
             }
             Ok(())
         })()),
+        Launch::CiWait {
+            branch,
+            poll_seconds,
+            timeout_seconds,
+        } => Outcome::CiWait((|| {
+            let started = Instant::now();
+            let start_clock = backend.seconds();
+            loop {
+                if stopped() {
+                    return Err("cancelled");
+                }
+                match vcs.pr_checks(&branch)? {
+                    PrChecksStatus::Passed => return Ok(PrChecksStatus::Passed),
+                    PrChecksStatus::Failed { summary } => {
+                        return Ok(PrChecksStatus::Failed { summary });
+                    }
+                    PrChecksStatus::Pending => {}
+                }
+                let elapsed = started
+                    .elapsed()
+                    .as_secs()
+                    .max(backend.seconds().saturating_sub(start_clock));
+                if elapsed >= timeout_seconds {
+                    return Err("ci_timeout");
+                }
+                if poll_seconds == 0 {
+                    thread::yield_now();
+                    continue;
+                }
+                let remaining = timeout_seconds.saturating_sub(elapsed);
+                let wait = Duration::from_secs(u64::from(poll_seconds).min(remaining));
+                let wake = Instant::now() + wait;
+                while Instant::now() < wake {
+                    if stopped() {
+                        return Err("cancelled");
+                    }
+                    if backend.seconds().saturating_sub(start_clock) >= timeout_seconds {
+                        return Err("ci_timeout");
+                    }
+                    let slice = wake
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(100));
+                    if !slice.is_zero() {
+                        thread::sleep(slice);
+                    }
+                }
+            }
+        })()),
         Launch::Merge { branch, method } => Outcome::Merge((|| {
             if stopped() {
                 return Err("cancelled");
@@ -258,6 +317,12 @@ pub(in crate::run) fn execute(
                 vcs.merge_pull_request(&branch, method)?;
             }
             Ok(())
+        })()),
+        Launch::BaseSync { base_branch } => Outcome::BaseSync((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            vcs.sync_base_branch(&base_branch)
         })()),
     }
 }

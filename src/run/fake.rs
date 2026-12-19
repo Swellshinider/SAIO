@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::session::{InteractiveSession, SessionEvent, SessionOpen};
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Changes, Failure, FileDiff, Merged,
-    Notice, Repo, Runner, TestJob, TestResult, TreeSpec, Vcs,
+    Notice, PrChecksStatus, Repo, Runner, SyncOutcome, TestJob, TestResult, TreeSpec, Vcs,
 };
 use crate::model::*;
 use crate::project::{self, Workspace, tests::Scratch};
@@ -61,6 +61,8 @@ pub struct ScriptedGit {
     pub push_result: Mutex<Result<(), Failure>>,
     pub pr_exists_result: Mutex<Result<bool, Failure>>,
     pub pr_result: Mutex<Result<(), Failure>>,
+    pub pr_checks_results: Mutex<VecDeque<Result<PrChecksStatus, Failure>>>,
+    pub sync_base_branch_result: Mutex<Result<SyncOutcome, Failure>>,
     pub discard_result: Mutex<Result<(), Failure>>,
     pub pull_requests: Mutex<Vec<(String, String, String)>>,
     pub hold_remote: AtomicBool,
@@ -144,6 +146,8 @@ impl Default for ScriptedGit {
             push_result: Mutex::new(Ok(())),
             pr_exists_result: Mutex::new(Ok(false)),
             pr_result: Mutex::new(Ok(())),
+            pr_checks_results: Mutex::default(),
+            sync_base_branch_result: Mutex::new(Ok(SyncOutcome::Updated)),
             discard_result: Mutex::new(Ok(())),
             pull_requests: Mutex::default(),
             hold_remote: AtomicBool::new(false),
@@ -340,6 +344,26 @@ impl Vcs for ScriptedGit {
 
     fn merge_pull_request(&self, _: &str, _: MergeMethod) -> Result<(), Failure> {
         Err("pr_merge_failed")
+    }
+
+    fn pr_checks(&self, branch: &str) -> Result<PrChecksStatus, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("pr_checks:{branch}"));
+        self.pr_checks_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(PrChecksStatus::Passed))
+    }
+
+    fn sync_base_branch(&self, base_branch: &str) -> Result<SyncOutcome, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("sync_base_branch:{base_branch}"));
+        *self.sync_base_branch_result.lock().unwrap()
     }
 
     fn remove_worktrees(&self, run_id: &str, _: &dyn Fn() -> bool) -> bool {

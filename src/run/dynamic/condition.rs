@@ -16,9 +16,17 @@ pub fn review_source<'a>(
     nearest(nodes, from, |n| emits(profiles, n, report::REVIEW))
 }
 
-/// The nearest upstream `TestPipeline` node.
+/// Whether a `SourceControl` node evaluates CI checks that a `ChecksPassed` condition can read.
+pub fn is_ci_checks_node(node: &FlowNode) -> bool {
+    node.kind == NodeKind::SourceControl
+        && (node.config.sc_action == SourceControlAction::WaitCiAndMerge || node.config.wait_for_ci)
+}
+
+/// The nearest upstream `TestPipeline` or CI-checking `SourceControl` node.
 pub fn checks_source<'a>(nodes: &'a [FlowNode], from: &str) -> Option<&'a FlowNode> {
-    nearest(nodes, from, |n| n.kind == NodeKind::TestPipeline)
+    nearest(nodes, from, |n| {
+        n.kind == NodeKind::TestPipeline || is_ci_checks_node(n)
+    })
 }
 
 /// The upstream source node a `Condition` node reads, if it reads one.
@@ -199,16 +207,25 @@ pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static
         }
         (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
             let source = checks_source(&run.flow.nodes, &node.id).ok_or("invalid_report")?;
-            let text = report_of(run, Some(source)).ok_or("invalid_report")?;
-            let parsed: report::TestReport =
-                serde_json::from_str(text).map_err(|_| "invalid_report")?;
-            if parsed.version != report::TEST {
-                return Err("invalid_report");
-            }
-            if parsed.passed {
-                WHEN_PASSED.to_owned()
+            if source.kind == NodeKind::SourceControl {
+                let state = run.node(&source.id).ok_or("invalid_report")?;
+                match state.ci_passed {
+                    Some(true) => WHEN_PASSED.to_owned(),
+                    Some(false) => WHEN_FAILED.to_owned(),
+                    None => return Err("invalid_report"),
+                }
             } else {
-                WHEN_FAILED.to_owned()
+                let text = report_of(run, Some(source)).ok_or("invalid_report")?;
+                let parsed: report::TestReport =
+                    serde_json::from_str(text).map_err(|_| "invalid_report")?;
+                if parsed.version != report::TEST {
+                    return Err("invalid_report");
+                }
+                if parsed.passed {
+                    WHEN_PASSED.to_owned()
+                } else {
+                    WHEN_FAILED.to_owned()
+                }
             }
         }
         (ConditionMode::Rule, ConditionRule::DecisionChoice)
@@ -424,6 +441,7 @@ mod tests {
             base_commit: String::new(),
             base_branch: String::new(),
             branch: String::new(),
+            run_branch_created: false,
             nodes: states,
             rework_loops: vec![],
             condition_loops: Default::default(),

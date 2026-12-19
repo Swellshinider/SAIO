@@ -10,6 +10,7 @@ use std::time::Instant;
 use super::*;
 use crate::project::tests::Scratch;
 
+mod ci_and_sync;
 mod hostile;
 mod remotes;
 mod repo;

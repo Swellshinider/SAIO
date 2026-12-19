@@ -43,8 +43,8 @@ shared server are out of scope.
 `saio <path>` opens just that folder. `saio` restores the last list and selection from the
 per-user registry, and an empty list offers **Add project**. One process can own several
 canonical project folders. Each open project has its own workspace, `Store`, workflow
-`Runner` and `ThreadSupervisor`, and keeps running while the operator looks at another
-project. A folder without `.saio/` starts at setup, which offers copy-from.
+`Runner`, `ThreadSupervisor` and `AutomationHandle`, and keeps running while the operator looks at
+another project. A folder without `.saio/` starts at setup, which offers copy-from.
 
 Each open project holds `.saio/lock`, exclusive across processes, until its writers have
 stopped. A second process lists that folder as locked, without opening its store or starting
@@ -83,8 +83,9 @@ src/error.rs      machine-readable error codes the UI translates as error.<code>
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
-src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
+src/run/          the runner: scheduler thread, thread supervisor, automation worker, backend boundary, run start checks
 src/run/mod.rs    the Runner handle, the Backend trait and run start checks
+src/run/automation.rs  per-project local Task Picker and Automation worker (`AutomationHandle`, `AutomationWorker`)
 src/run/engine.rs the scheduler: one engine per project, one active run at a time, the command denylist
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
@@ -100,7 +101,7 @@ src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, p
 src/run/backend.rs the real backend: Claude Code, Codex and Antigravity clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
 src/run/agent/antigravity.rs  Antigravity's configuration folder, hook and repository check
-src/run/report.rs  the versioned report formats and their schemas
+src/run/report.rs  the versioned report formats and their schemas (`PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1`, `DecisionReport.v1`, `TaskPickReport.v1`, `TestReport.v1`)
 src/run/dynamic.rs the dynamic nodes: Split plan, Condition (IF) routing (`src/run/dynamic/condition.rs`), orchestrator decisions and spawn policies
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
@@ -296,6 +297,26 @@ path, and what a reviewer asked for at a rework is kept on the run (`rework_note
 prompts of the nodes that run again. `src/run/process.rs` finds and starts the runner's
 programs, the Git layer's included. It is tested with a fake client, a small program compiled
 by the test run, never a provider.
+
+## Task automation
+
+Each open project owns an `AutomationHandle` (`src/run/automation.rs`) backed by an
+`AutomationWorker` OS thread with its own `Store` connection. The worker blocks on
+`Receiver::recv_timeout` with zero idle polling and wakes GPUI's foreground loop via the shared
+`WakeSignal`.
+
+- **Storage.** Per-project settings (`AutomationConfig`, `kind = "automation"`) and recent check
+  logs (`AutomationLogEntry`, `kind = "automation_log"`, capped at 20 redacted entries) live in
+  `.saio/saio.db` through `src/store/automation.rs`.
+- **Task pickers.** In `TaskPickerMode::Priority`, the worker deterministically picks the highest
+  priority `Open` task (ties broken by creation time and id) with zero model calls. In
+  `TaskPickerMode::Agent`, it runs a strictly read-only agent profile over `Backend::run_agent`
+  against the versioned `TaskPickReport.v1` schema and validates that any returned `task_id` matches
+  an existing `Open` task before emitting `AutomationNotice::TriggerRun`.
+- **Run coordination.** `ProjectEntry::tick` translates `AutomationNotice::TriggerRun` into
+  `Runner::start` and forwards run status updates (`notify_run_started`, `notify_run_status`,
+  `notify_start_refused`) back to `AutomationHandle`. `AutomationNotice::Changed` refreshes the
+  Runs automation panel and Tasks screen without per-frame SQLite queries.
 
 ## Providers
 

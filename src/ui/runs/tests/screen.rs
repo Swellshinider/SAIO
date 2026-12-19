@@ -229,3 +229,135 @@ fn the_start_form_picks_the_first_task_and_workflow() {
     assert_eq!(state.flow.as_deref(), Some(s.flow.as_str()));
     assert_eq!(pick(&Some("b".into()), &[("a".into(), "A".into())]), 0);
 }
+
+#[gpui_kit::test]
+fn runs_automation_panel_renders_collapsed_expanded_states_and_logs(cx: &mut TestAppContext) {
+    init_gpui(cx);
+    let s = seed("runs-auto-panel");
+    let fake = Scripted::shared();
+    let root = s.dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(s.ws),
+                Locale::English,
+                Registry::default(),
+                fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    // 1. Collapsed Stopped state.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].tab = AppTab::Runs;
+            let auto = &mut app.projects[0].screens.runs.automation;
+            auto.set_open_for_test(false);
+            auto.set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Stopped,
+                last_error: None,
+                last_check_at: None,
+            }));
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("runs-auto-card").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-start").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-body").is_none());
+    assert!(visual_cx.debug_bounds("runs-auto-paused-notice").is_none());
+
+    // 2. Paused(reopened) + last_error renders warning and error notices even while collapsed.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let auto = &mut app.projects[0].screens.runs.automation;
+            auto.set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Paused {
+                    reason: "reopened".into(),
+                },
+                last_error: Some("workflow_required".into()),
+                last_check_at: None,
+            }));
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("runs-auto-paused-notice").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-error-notice").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-body").is_none());
+
+    // 3. Expanded Waiting state in Priority mode.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let auto = &mut app.projects[0].screens.runs.automation;
+            auto.set_open_for_test(true);
+            auto.set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Waiting {
+                    next_check_in_secs: 300,
+                },
+                last_error: None,
+                last_check_at: None,
+            }));
+            auto.set_draft_for_test(AutomationConfig {
+                picker_mode: TaskPickerMode::Priority,
+                ..AutomationConfig::default()
+            });
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("runs-auto-body").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-pause").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-workflow").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-picker-mode").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-save").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-picker-agent").is_none());
+
+    // 4. Expanded Agent picker mode with recent activity logs.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let auto = &mut app.projects[0].screens.runs.automation;
+            auto.set_draft_for_test(AutomationConfig {
+                picker_mode: TaskPickerMode::Agent,
+                picker_prompt: "Prefer bug fixes first.".into(),
+                ..AutomationConfig::default()
+            });
+            auto.set_logs_for_test(vec![
+                AutomationLogEntry {
+                    at: "2026-05-01T12:30:00Z".into(),
+                    mode: TaskPickerMode::Agent,
+                    task_id: Some("t-1".into()),
+                    task_title: Some("Fix login bug".into()),
+                    reason: "Highest impact open bug".into(),
+                    outcome: "started".into(),
+                },
+                AutomationLogEntry {
+                    at: "2026-05-01T12:15:00Z".into(),
+                    mode: TaskPickerMode::Priority,
+                    task_id: None,
+                    task_title: None,
+                    reason: "no_open_tasks".into(),
+                    outcome: "none_ready".into(),
+                },
+            ]);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("runs-auto-picker-agent").is_some());
+    assert!(visual_cx.debug_bounds("runs-auto-picker-prompt").is_some());
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.toasts.is_empty());
+    });
+}
