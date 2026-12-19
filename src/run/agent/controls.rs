@@ -432,15 +432,6 @@ pub fn safe_session(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The native clients accept names as well as IDs. Recovery always uses a UUID.
-pub(crate) fn session_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, byte)| match i {
-            8 | 13 | 18 | 23 => byte == b'-',
-            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-        })
-}
-
 /// Whether this role must answer with a `ReviewReport`, because its verdict gates the run.
 pub fn needs_review_report(profile: &AgentProfile) -> bool {
     REVIEW_ROLES

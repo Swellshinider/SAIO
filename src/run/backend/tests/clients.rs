@@ -830,7 +830,6 @@ fn antigravity_gets_a_folder_of_rules_and_the_prompt_as_one_line() {
         (result.report.as_deref(), result.tokens),
         (Some("done"), Some(7))
     );
-    assert!(result.session.is_none());
 
     let dir = fx.root.0.join(".saio/runs/run-1/a-0.agy");
     let args = fx.saw("argv-0.txt");

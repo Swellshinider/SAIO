@@ -11,11 +11,10 @@ fn asker(store: &Store) -> String {
     store.create_agent(input).unwrap().id
 }
 
-/// A step that ends with a question, in the session `s-1`.
+/// A step that ends with a question.
 pub(super) fn asks(question: &str) -> Step {
     Step::Ok(AgentResult {
         question: Some(question.into()),
-        session: Some("s-1".into()),
         ..AgentResult::default()
     })
 }
@@ -41,132 +40,14 @@ pub(super) fn answer_instance(rig: &Rig, run: &str, node: &str, index: u32, text
     }
 }
 
-pub(super) fn started(rig: &Rig, node: &str) -> Vec<(bool, Option<String>)> {
+pub(super) fn started(rig: &Rig, node: &str) -> Vec<bool> {
     let sessions = rig.fake.sessions.lock().unwrap();
     let of = sessions.iter().filter(|s| s.0 == node);
-    of.map(|s| (s.1, s.2.clone())).collect()
+    of.map(|s| s.1).collect()
 }
 
 #[test]
-fn recovery_resumes_only_the_interrupted_agent_and_keeps_its_usage() {
-    let mut rig = Rig::new();
-    let p = worker(rig.store());
-    rig.fake.native_recovery.store(true, Ordering::SeqCst);
-    rig.fake
-        .script("a", vec![Step::SessionLost, ok(), Step::SessionLost, ok()]);
-    let id = rig.start(vec![retrying(instances(agent("a", &p, &[]), 2), 2)], vec![]);
-    let state = rig.node(&id, "a");
-    assert_eq!(state.status, NodeStatus::AwaitingResume);
-    assert_eq!(state.finished, 1);
-    assert_eq!(state.attempts, 0);
-    assert_eq!(rig.fake.launched().len(), 2);
-    let paused = |node: &NodeState| {
-        node.agent_instances
-            .iter()
-            .position(|agent| agent.status == InstanceStatus::AwaitingResume)
-            .unwrap()
-    };
-    let index = paused(&state);
-    let resume = |dispatch| Command::ResumeAgent {
-        run: id.clone(),
-        node: "a".into(),
-        instance: index as u32,
-        dispatch,
-    };
-    let initial = state.agent_instances[index].dispatch;
-    rig.send(resume(initial));
-    let state = rig.node(&id, "a");
-    assert_eq!(paused(&state), index);
-    assert_eq!(state.finished, 1);
-    assert_eq!(state.agent_instances[index].usage.turns, 2);
-    let latest = state.agent_instances[index].dispatch;
-    rig.send(resume(initial));
-    assert_eq!(rig.failure(), Some("invalid_state"));
-    rig.send(resume(latest));
-    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(
-        started(&rig, "a"),
-        vec![
-            (false, None),
-            (false, None),
-            (false, Some("thread-original".into())),
-            (false, Some("thread-original".into()))
-        ]
-    );
-    let limits = rig.fake.limits.lock().unwrap();
-    assert_eq!(limits[3].0, limits[0].0.map(|seconds| seconds - 6));
-    assert_eq!(limits[3].1, limits[0].1.map(|turns| turns - 2));
-    assert_eq!(limits[3].2, limits[0].2.map(|calls| calls - 4));
-}
-
-#[test]
-fn recovery_after_reopening_requires_the_saved_session_or_an_explicit_restart() {
-    let mut rig = Rig::new();
-    let p = worker(rig.store());
-    rig.fake.native_recovery.store(true, Ordering::SeqCst);
-    rig.fake.script("a", vec![Step::SessionLost, ok()]);
-    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
-    rig.store().interrupt_runs().unwrap();
-    rig.fake.no_session.store(true, Ordering::SeqCst);
-    rig.send(Command::Resume(id.clone()));
-    assert_eq!(started(&rig, "a"), vec![(false, None)]);
-    assert!(rig.node(&id, "a").can_restart_interrupted());
-    rig.send(Command::Retry {
-        run: id.clone(),
-        node: "a".into(),
-    });
-    assert_eq!(started(&rig, "a"), vec![(false, None), (false, None)]);
-    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-}
-
-#[test]
-fn exhausted_recovery_allowance_does_not_spawn_a_replacement() {
-    let mut rig = Rig::new();
-    let p = worker(rig.store());
-    rig.fake.native_recovery.store(true, Ordering::SeqCst);
-    rig.fake.script("a", vec![Step::SessionLost]);
-    let mut node = retrying(agent("a", &p, &[]), 2);
-    node.timeout_seconds = Some(3);
-    let id = rig.start(vec![node], vec![]);
-    let dispatch = rig.node(&id, "a").agent_instances[0].dispatch;
-    rig.send(Command::ResumeAgent {
-        run: id.clone(),
-        node: "a".into(),
-        instance: 0,
-        dispatch,
-    });
-    let node = rig.node(&id, "a");
-    assert_eq!(
-        node.agent_instances[0].resume_failure.as_deref(),
-        Some("timeout")
-    );
-    assert_eq!(node.attempts, 0);
-    assert!(node.can_restart_interrupted());
-    assert_eq!(rig.fake.launched(), vec!["a"]);
-}
-
-#[test]
-fn recovery_saves_a_running_session_on_orderly_shutdown() {
-    let mut rig = Rig::new();
-    let p = worker(rig.store());
-    rig.fake.native_recovery.store(true, Ordering::SeqCst);
-    rig.fake.script("a", vec![Step::HangSession, ok()]);
-    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
-    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
-    rig.until(|rig| rig.fake.started() == 1);
-    rig.engine.shutdown_waiting(Some(&rig.inbox));
-    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
-    assert_eq!(rig.node(&id, "a").agent_instances[0].usage.seconds, 3);
-    rig.send(Command::Resume(id.clone()));
-    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(
-        started(&rig, "a"),
-        vec![(false, None), (false, Some("thread-original".into()))]
-    );
-}
-
-#[test]
-fn an_agent_that_asks_waits_and_is_continued_in_its_session_when_answered() {
+fn an_agent_that_asks_waits_and_is_started_afresh_with_the_answer() {
     let mut rig = Rig::new();
     let p = asker(rig.store());
     rig.fake.script("a", vec![asks("Which database?"), ok()]);
@@ -176,14 +57,11 @@ fn an_agent_that_asks_waits_and_is_continued_in_its_session_when_answered() {
     assert_eq!(a.status, NodeStatus::AwaitingAnswer);
     let instance = &a.agent_instances[0];
     assert_eq!(instance.question.as_deref(), Some("Which database?"));
-    assert_eq!(
-        (instance.session.as_deref(), instance.asked),
-        (Some("s-1"), 1)
-    );
+    assert_eq!(instance.asked, 1);
     // The run waits for the operator, like for an approval, and `b` does not start.
     assert_eq!(rig.run(&id).status, RunStatus::AwaitingApproval);
     assert_eq!(rig.fake.launched(), vec!["a"]);
-    assert_eq!(started(&rig, "a"), vec![(true, None)]);
+    assert_eq!(started(&rig, "a"), vec![true]);
     assert!(rig.kinds(&id).contains(&EventKind::QuestionAsked));
 
     // An empty answer, a long one and one for a node that asked nothing are refused.
@@ -197,25 +75,13 @@ fn an_agent_that_asks_waits_and_is_continued_in_its_session_when_answered() {
 
     rig.send(answer(&rig, &id, "a", "  Postgres "));
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    // The agent is continued in the session that asked, and told only the answer.
-    assert_eq!(
-        started(&rig, "a"),
-        vec![(true, None), (true, Some("s-1".into()))]
-    );
+    // The agent starts again with the whole task and what was answered.
+    assert_eq!(started(&rig, "a"), vec![true, true]);
     let prompts = prompts_of(&rig, "a");
     assert!(prompts[0].contains("# Task") && prompts[0].contains("`question`"));
-    assert!(
-        prompts[1].contains(
-            "
-
-Postgres
-
-"
-        ) && !prompts[1].contains("# Task")
-    );
+    assert!(prompts[1].contains("# Task") && prompts[1].contains("Postgres"));
     let a = rig.node(&id, "a");
     assert_eq!(a.status, NodeStatus::Succeeded);
-    assert!(a.agent_instances[0].session.is_none());
     assert_eq!(a.agent_instances[0].history[0].answer, "Postgres");
     assert!(rig.kinds(&id).contains(&EventKind::QuestionAnswered));
     // It cost two agent runs, one for each turn.
@@ -256,9 +122,8 @@ fn the_questions_of_a_step_are_limited_by_its_profile_and_the_last_answer_is_tol
         rig.send(answer(&rig, &id, "a", "Go on"));
     }
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    let flags: Vec<bool> = started(&rig, "a").iter().map(|s| s.0).collect();
-    assert_eq!(flags, [true, true, false], "no third question");
-    assert!(prompts_of(&rig, "a")[2].contains("may not ask again"));
+    assert_eq!(started(&rig, "a"), [true, true, false], "no third question");
+    assert!(!prompts_of(&rig, "a")[2].contains("`question`"));
 }
 
 #[test]
@@ -267,7 +132,7 @@ fn an_agent_whose_profile_does_not_say_so_is_never_offered_a_question() {
     let p = worker(rig.store());
     let id = rig.start(vec![agent("a", &p, &[])], vec![]);
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(started(&rig, "a"), vec![(false, None)]);
+    assert_eq!(started(&rig, "a"), vec![false]);
     assert!(!prompts_of(&rig, "a")[0].contains("`question`"));
 }
 
@@ -317,12 +182,8 @@ fn a_question_survives_interruption_and_ends_with_a_cancelled_run() {
     assert_eq!(a.status, NodeStatus::AwaitingAnswer);
     let instance = &a.agent_instances[0];
     assert_eq!(
-        (
-            instance.question.as_deref(),
-            instance.session.as_deref(),
-            instance.asked
-        ),
-        (Some("Which?"), Some("s-1"), 1)
+        (instance.question.as_deref(), instance.asked),
+        (Some("Which?"), 1)
     );
     rig.send(Command::Resume(id.clone()));
     assert_eq!(rig.run(&id).status, RunStatus::AwaitingApproval);
@@ -344,7 +205,7 @@ fn an_answer_is_not_held_back_by_the_run_limit_it_continues_a_start_already_coun
 }
 
 #[test]
-fn a_question_without_a_session_can_be_answered_in_a_fresh_prompt() {
+fn a_question_can_be_answered_in_a_fresh_prompt() {
     let mut rig = Rig::new();
     let p = asker(rig.store());
     let lost = Step::Ok(AgentResult {
@@ -356,15 +217,14 @@ fn a_question_without_a_session_can_be_answered_in_a_fresh_prompt() {
     assert_eq!(rig.node(&id, "a").status, NodeStatus::AwaitingAnswer);
     rig.send(answer(&rig, &id, "a", "Use SQLite"));
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(started(&rig, "a"), vec![(true, None), (true, None)]);
+    assert_eq!(started(&rig, "a"), vec![true, true]);
     assert!(prompts_of(&rig, "a")[1].contains("# Earlier questions and answers"));
     assert!(prompts_of(&rig, "a")[1].contains("Use SQLite"));
 }
 
 #[test]
-fn an_unavailable_session_and_a_failed_continuation_keep_the_redacted_answer() {
+fn a_failed_continuation_keeps_the_redacted_answer() {
     let mut rig = Rig::new();
-    rig.fake.no_session.store(true, Ordering::SeqCst);
     let p = asker(rig.store());
     let mut node = agent("a", &p, &[]);
     node.on_failure.action = FailureAction::Retry;
@@ -379,7 +239,6 @@ fn an_unavailable_session_and_a_failed_continuation_keep_the_redacted_answer() {
         assert!(prompt.contains("SQLite") && prompt.contains("[redacted]"));
         assert!(!prompt.contains("privatevalue"));
     }
-    assert!(started(&rig, "a").iter().all(|entry| entry.1.is_none()));
 }
 
 #[test]
@@ -427,7 +286,6 @@ fn an_interrupted_answer_keeps_its_checkpoint_and_gets_a_new_question_id() {
     let fresh = &prompts_of(&rig, "a")[2];
     assert!(fresh.contains("# Earlier questions and answers"));
     assert!(fresh.contains(&serde_json::to_string(answer_text).unwrap()));
-    assert_eq!(started(&rig, "a")[2].1, None);
 
     rig.send(previous);
     assert_eq!(rig.failure(), Some("invalid_state"));
@@ -482,9 +340,8 @@ fn rework_clears_the_answers_from_the_previous_work() {
 }
 
 #[test]
-fn a_continuation_spends_only_the_remaining_limits_and_cumulative_cost_delta() {
+fn a_continuation_spends_only_the_remaining_limits_and_budget() {
     let mut rig = Rig::new();
-    rig.fake.cumulative_cost.store(true, Ordering::SeqCst);
     let mut p = agent_input("Asker", "worker");
     p.permissions.can_ask = true;
     p.limits.max_turns = Some(5);
@@ -493,7 +350,6 @@ fn a_continuation_spends_only_the_remaining_limits_and_cumulative_cost_delta() {
     let p = rig.store().create_agent(p).unwrap().id;
     let first = Step::Ok(AgentResult {
         question: Some("Which?".into()),
-        session: Some("s-1".into()),
         usage: AgentUsage {
             turns: 2,
             tool_calls: 4,
@@ -506,7 +362,7 @@ fn a_continuation_spends_only_the_remaining_limits_and_cumulative_cost_delta() {
     let id = rig.start(vec![agent("a", &p, &[])], vec![]);
     rig.send(answer(&rig, &id, "a", "Do it"));
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(rig.run(&id).totals.cost_usd, 0.375);
+    assert_eq!(rig.run(&id).totals.cost_usd, 0.625);
     assert_eq!(
         *rig.fake.limits.lock().unwrap(),
         [(Some(20), Some(5), Some(4)), (Some(13), Some(3), Some(0))]

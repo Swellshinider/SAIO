@@ -112,9 +112,7 @@ pub(crate) fn node_tone(status: NodeStatus) -> Tone {
     match status {
         NodeStatus::Pending | NodeStatus::Skipped => Tone::Neutral,
         NodeStatus::Ready | NodeStatus::Running => Tone::Info,
-        NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume => {
-            Tone::Warning
-        }
+        NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer => Tone::Warning,
         NodeStatus::Succeeded => Tone::Success,
         NodeStatus::Failed | NodeStatus::Blocked => Tone::Danger,
     }
@@ -157,7 +155,6 @@ pub(super) fn default_node(run: &Run) -> Option<String> {
         .or_else(|| first(NodeStatus::Blocked))
         .or_else(|| first(NodeStatus::AwaitingApproval))
         .or_else(|| first(NodeStatus::AwaitingAnswer))
-        .or_else(|| first(NodeStatus::AwaitingResume))
         .or_else(|| {
             run.nodes
                 .iter()

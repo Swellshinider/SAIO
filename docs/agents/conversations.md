@@ -30,12 +30,12 @@ A sent message is saved and shown before the client starts, which can take sever
 the client does not start, the conversation shows the error and the next message tries again.
 Stop pressed while the client starts ends the turn without sending it.
 
-- **Chat** mode: choose a model, agent profile, workspace (`Worktree` / `Local`) and optional
+- **Chat** mode: choose a model, agent profile, workspace (`Local`, preselected, or `Worktree`) and optional
   **Plan** mode toggle, in that toolbar order. Hover over each option in the workspace menu for a
   tooltip explaining its effects. The draft is optionally pre-filled and linked from an existing
   task with editable title, description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
-  existing task and workflow, opening a linked thread with an embedded live run card.
+  existing task and workflow, opening a linked `Worktree` thread with an embedded live run card.
 
 The profile determines default permissions. One without file-write, file-delete, Git commit or Git
 push permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and

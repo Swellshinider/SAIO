@@ -29,8 +29,8 @@ Conversations, including run results in chat, are specified in
 ## Shell and navigation
 
 - The custom integrated title bar shows the SAIO logo, context breadcrumb, global Command
-  Palette trigger (`Ctrl+K` / `Cmd+K`), live Fleet Status badge when runs are active or
-  waiting for attention, and — when a newer GitHub Release is available, downloading, or ready —
+  Palette trigger (`Ctrl+K` / `Cmd+K`), a Fleet Status badge when work
+  waits for attention, and — when a newer GitHub Release is available, downloading, or ready —
   a compact VS Code-style **Update** pill button whose hover card displays the SAIO emblem,
   current and latest version/SHA, release date, **Release Notes** button, and download/restart
   action ([auto-updates](../security.md#auto-updates-and-packaged-releases)). Theme and
@@ -149,7 +149,7 @@ permissions bound all guidance, and the order of precedence is in
 ### Inbox
 
 A cross-project feed aggregating pending run and thread approvals, unanswered agent questions,
-recoverable interrupted sessions, and recent or archived threads and runs across all open
+blocked run steps, and recent or archived threads and runs across all open
 workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`), a
 search input (matching titles, runs and message snippets), a project scope picker, inline
 **Restore** for archived conversations, and direct jump to each thread or run.
@@ -429,9 +429,8 @@ use.
     selected view, including while the Inspector is open. A rejected gate offers Request changes
     to revise the plan and Retry to request approval of the same plan.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on an
-    interrupted run (disabled while another run is active). Resume agent continues an individual
-    interrupted session. Restart step starts a fresh attempt when a session cannot be recovered
-    and the step is idle. On a blocked step of a run that is running or waiting: Retry, Extend
+    interrupted run (disabled while another run is active). On a blocked step of a run that is
+    running or waiting: Retry, Extend
     limit (with its number) only where agents were stopped at their limit, and Skip only where
     the step's failure action is `await_decision`, as the engine accepts. Retry on a blocked
     fan-out, decision or per-item node also starts over the planner or orchestrator behind it
@@ -577,16 +576,15 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   palette entry while Providers is the section on screen. A client that is already being
   asked is not asked twice. When the
   conversations stop working, SAIO asks again for the enabled providers that answered before, at
-  most once a minute each. Provider records in a project database are ignored. The recovery
-  profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. Under **Local**,
+  most once a minute each. When a query fails, a card with an earlier answer keeps its bars and
+  says so in a note; a card without one shows a warning. Provider records in a project database
+  are ignored. Under **Local**,
   each server's card has a **Server address** field (`http://127.0.0.1:8080` for llama.cpp and
   `http://127.0.0.1:1234` for LM Studio by default) saved with **Save**; a new address clears the
   model list and the check, and checks again when the provider is on. Its Test also reads the
   server's models ([local servers](../security/agent-processes.md#local-servers)), which the card
-  lists and the agent form and the conversation model selector offer. It has no usage or
-  recovery section. A project that
-  holds the recovery home, or sits inside it, is only detected when a run starts, and it then
-  gets no recovery profile. SAIO never reads or stores provider credentials.
+  lists and the agent form and the conversation model selector offer. It has no usage
+  section. SAIO never reads or stores provider credentials.
 - **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
   per-user switches for **Check for updates on startup** (enabled by default) and **Show release
   notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,

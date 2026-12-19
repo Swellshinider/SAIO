@@ -111,8 +111,8 @@ conversation:
 
 | Mode | What happens |
 | --- | --- |
-| **Worktree** (default) | The agent gets its own folder and branch, starting from your last commit. Your uncommitted changes are not included, and your files stay untouched. |
-| **Local** | The agent works directly in your project folder. Changes affect your files immediately. One Local conversation works at a time per project. |
+| **Local** (default) | The agent works directly in your project folder. Changes affect your files immediately. One Local conversation works at a time per project. |
+| **Worktree** | The agent gets its own folder and branch, starting from your last commit. Your uncommitted changes are not included, and your files stay untouched. |
 
 ### Review the result
 

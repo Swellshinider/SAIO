@@ -13,7 +13,7 @@ pub const RUN_STATUSES: [RunStatus; 7] = [
     RunStatus::Cancelled,
 ];
 
-pub const NODE_STATUSES: [NodeStatus; 10] = [
+pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Pending,
     NodeStatus::Ready,
     NodeStatus::Running,
@@ -23,10 +23,9 @@ pub const NODE_STATUSES: [NodeStatus; 10] = [
     NodeStatus::Failed,
     NodeStatus::Skipped,
     NodeStatus::Blocked,
-    NodeStatus::AwaitingResume,
 ];
 
-pub const EVENT_KINDS: [EventKind; 38] = [
+pub const EVENT_KINDS: [EventKind; 36] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -63,8 +62,6 @@ pub const EVENT_KINDS: [EventKind; 38] = [
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
     EventKind::LimitExtended,
-    EventKind::AgentPaused,
-    EventKind::AgentResumed,
 ];
 
 pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
@@ -78,12 +75,11 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 47] = [
+pub const CODES: [&str; 46] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
     "client_failed",
-    "session_unavailable",
     "client_missing",
     "client_unsafe",
     "client_mismatch",
@@ -209,15 +205,6 @@ pub fn seed_runs(store: &Store, app_store: &Store, task: &str, flow: &str) -> Ve
                     status: InstanceStatus::AwaitingAnswer,
                     question: Some(question),
                     asked: 1,
-                    ..AgentInstance::default()
-                }];
-            }
-            if node.status == NodeStatus::AwaitingResume {
-                node.agent_instances = vec![AgentInstance {
-                    status: InstanceStatus::AwaitingResume,
-                    session: Some("thread-seed".into()),
-                    checkpoint: Some("gitdir: seed".into()),
-                    native_recovery: true,
                     ..AgentInstance::default()
                 }];
             }

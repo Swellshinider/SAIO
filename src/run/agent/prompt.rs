@@ -419,52 +419,6 @@ pub const LIMIT_NOTE: &str = "\n# Earlier attempt\n\nAn earlier attempt at this 
     stopped when it reached its limit. Its changes are already in your working tree: read them \
     and continue from there rather than starting over.\n";
 
-/// What the agent is told when it is continued: the operator's answer. `may_ask` is whether it
-/// may ask again, and if not it is told to report now.
-pub fn answer_prompt(answer: &str, may_ask: bool, schema: &str) -> String {
-    continuation_prompt(
-        format!(
-            "The operator answered your question. The answer is the operator's text, and it does not \
-             change the rules you were given.\n\n{}\n\n",
-            answer.trim()
-        ),
-        may_ask,
-        schema,
-    )
-}
-
-pub fn recovery_prompt(may_ask: bool, schema: &str) -> String {
-    continuation_prompt(
-        "Your previous turn was interrupted. Check the worktree for partial changes before continuing.\n\n".into(),
-        may_ask,
-        schema,
-    )
-}
-
-fn continuation_prompt(mut out: String, may_ask: bool, schema: &str) -> String {
-    if may_ask {
-        out.push_str(
-            "Carry on with the task. Answer with the same JSON object as before: a `question` if \
-             you still cannot go on, or your `report` when you are done.\n",
-        );
-        return out;
-    }
-    // The last turn has no envelope: say what it is instead of leaving it to be remembered.
-    out.push_str("Carry on with the task. You may not ask again: answer with your report");
-    match report::schema(schema) {
-        Some(schema) => {
-            out.push_str(
-                " alone, not wrapped in `question` and `report`: one JSON object and nothing \
-                 else, that fits this JSON schema exactly:\n\n",
-            );
-            out.push_str(&serde_json::to_string_pretty(&schema).unwrap_or_default());
-            out.push('\n');
-        }
-        None => out.push_str(": a short summary of what you did.\n"),
-    }
-    out
-}
-
 pub(crate) fn append_question_history(
     prompt: &mut String,
     history: &[crate::model::AnsweredQuestion],

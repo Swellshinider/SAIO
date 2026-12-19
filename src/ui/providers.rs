@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{error_text, widgets};
@@ -22,7 +20,7 @@ use crate::app::SaioApp;
 use crate::error::{Error, Result};
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
-use crate::run::{recovery_profile, usage};
+use crate::run::usage;
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -137,17 +135,19 @@ impl State {
     }
 
     /// Starts a provider's check, unless one is running.
-    fn check(&mut self, provider: &Provider) {
+    /// `projects` are the open ones, whose folders cannot supply the client.
+    fn check(&mut self, provider: &Provider, projects: &[PathBuf]) {
         if !self.is_checking(&provider.id) {
-            let receiver = providers::spawn_check(&provider.id, provider.endpoint.as_deref());
+            let receiver =
+                providers::spawn_check(&provider.id, provider.endpoint.as_deref(), projects);
             self.pending.push((provider.id.clone(), receiver));
         }
     }
 
     /// Starts a provider's check now, dropping one that was running for an older address.
-    fn recheck(&mut self, provider: &Provider) {
+    fn recheck(&mut self, provider: &Provider, projects: &[PathBuf]) {
         self.pending.retain(|(id, _)| id != &provider.id);
-        self.check(provider);
+        self.check(provider, projects);
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -408,7 +408,8 @@ fn render_card(
                     None => Err(Error::Validation("invalid_state")),
                 };
                 if saved.is_ok() && *next && kind != ProviderKind::Api {
-                    app.providers_ui.check(&toggled);
+                    let roots = app.project_roots();
+                    app.providers_ui.check(&toggled, &roots);
                 }
                 if let Err(err) = saved {
                     app.toasts.push(error_text(app.locale, &err), Tone::Danger);
@@ -495,21 +496,15 @@ fn render_card(
                 .icon(theme::icon::REFRESH)
                 .label(locale.text("providers.test").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.providers_ui.check(&tested);
+                    let roots = app.project_roots();
+                    app.providers_ui.check(&tested, &roots);
                     app.notify_wake();
                     cx.notify();
                 }))
                 .into_any_element()
         };
 
-        // A local server keeps no client session to recover.
-        let recovery_block = (kind == ProviderKind::NativeClient)
-            .then(|| render_recovery(idx, provider, locale, cx));
-        v_flex()
-            .w_full()
-            .gap(px(10.0))
-            .child(test_row)
-            .children(recovery_block)
+        v_flex().w_full().gap(px(10.0)).child(test_row)
     };
 
     let models: Vec<String> = if kind == ProviderKind::LocalServer {
@@ -616,7 +611,8 @@ fn render_endpoint(
                                         state.set_value(stored, window, cx)
                                     });
                                     if provider.enabled {
-                                        app.providers_ui.recheck(&provider);
+                                        let roots = app.project_roots();
+                                        app.providers_ui.recheck(&provider, &roots);
                                     }
                                 }
                                 Err(err) => {
@@ -635,138 +631,6 @@ fn render_endpoint(
                 .text_color(s.muted)
                 .child(locale.text("providers.local.endpoint_hint").to_owned()),
         )
-}
-
-fn render_recovery(
-    idx: usize,
-    provider: &Provider,
-    locale: crate::i18n::Locale,
-    cx: &mut Context<SaioApp>,
-) -> Div {
-    let s = theme::surfaces(cx);
-    let id = provider.id.clone();
-    let version = provider.version.clone().unwrap_or_default();
-    let supported = recovery_profile::supported(&id, &version);
-
-    let mut box_col = v_flex()
-        .w_full()
-        .p(px(12.0))
-        .rounded(px(8.0))
-        .bg(s.elevated)
-        .border_1()
-        .border_color(s.border)
-        .gap(px(8.0));
-
-    if let Some(home) = recovery_profile::owned(&id) {
-        box_col = box_col.child(
-            div()
-                .text_xs()
-                .text_color(s.secondary)
-                .child(locale.text("providers.recovery.instructions").to_owned()),
-        );
-        if let Some(command) = recovery_profile::login_command(&id, &home) {
-            let cmd_copy = command.clone();
-            let enabled = recovery_profile::enabled(&id);
-            // Whether a project's folder overlaps the home is checked when a run uses it.
-            let recovery_ready = supported && enabled;
-            let id_sw = id.clone();
-            let ver_sw = version.clone();
-
-            box_col = box_col
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(s.surface)
-                        .border_1()
-                        .border_color(s.border)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_xs()
-                                .text_color(s.text)
-                                .truncate()
-                                .child(command),
-                        )
-                        .child(
-                            Button::new(("provider-copy-login", idx))
-                                .ghost()
-                                .xsmall()
-                                .icon(theme::icon::COPY)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        cmd_copy.clone(),
-                                    ));
-                                }),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(widgets::toggle_switch(
-                            ("provider-recovery-enable", idx),
-                            locale.text("providers.recovery.enable").to_owned(),
-                            enabled,
-                            !(supported || enabled),
-                            cx.listener(move |app, next: &bool, _, cx| {
-                                if !recovery_profile::set_enabled(&id_sw, &ver_sw, *next) {
-                                    app.toasts.push(
-                                        app.locale.text("providers.recovery.failed"),
-                                        Tone::Danger,
-                                    );
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .when(recovery_ready, |row| {
-                            row.child(theme::badge(
-                                Tone::Success,
-                                locale.text("providers.recovery.ready").to_owned(),
-                                cx,
-                            ))
-                        }),
-                );
-        } else {
-            box_col = box_col.child(theme::notice(
-                Tone::Danger,
-                locale.text("providers.recovery.failed").to_owned(),
-                cx,
-            ));
-        }
-    } else {
-        let id_prep = id.clone();
-        box_col = box_col.child(
-            Button::new(("provider-recovery-prepare", idx))
-                .secondary()
-                .small()
-                .label(locale.text("providers.recovery.prepare").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if !recovery_profile::prepare(&id_prep) {
-                        app.toasts
-                            .push(app.locale.text("providers.recovery.failed"), Tone::Danger);
-                    }
-                    cx.notify();
-                })),
-        );
-    }
-
-    if !supported {
-        box_col = box_col.child(
-            div()
-                .text_xs()
-                .text_color(s.muted)
-                .child(locale.text("providers.recovery.unverified").to_owned()),
-        );
-    }
-    box_col
 }
 
 #[cfg(test)]

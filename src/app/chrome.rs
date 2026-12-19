@@ -11,12 +11,11 @@ impl SaioApp {
     ) -> AnyElement {
         let s = theme::surfaces(cx);
         let locale = self.locale;
-        let (running, attention) = self.fleet_summary();
+        let (_, attention) = self.fleet_summary();
         let attention_root = self
             .projects
             .iter()
             .find(|e| e.attention_count > 0)
-            .or_else(|| self.projects.iter().find(|e| e.live))
             .map(|e| e.root.clone());
 
         let mut crumb = Breadcrumb::new().child(BreadcrumbItem::new("SAIO"));
@@ -135,23 +134,11 @@ impl SaioApp {
                             .items_center()
                             .gap(px(6.0))
                             .flex_shrink_0()
-                            .when(running > 0 || attention > 0, |row| {
-                                let tone = if attention > 0 {
-                                    Tone::Warning
-                                } else {
-                                    Tone::Info
-                                };
-                                let label = if attention > 0 {
-                                    locale.format(
-                                        "nav.fleet_attention",
-                                        &[("count", &attention.to_string())],
-                                    )
-                                } else {
-                                    locale.format(
-                                        "nav.fleet_running",
-                                        &[("count", &running.to_string())],
-                                    )
-                                };
+                            .when(attention > 0, |row| {
+                                let label = locale.format(
+                                    "nav.fleet_attention",
+                                    &[("count", &attention.to_string())],
+                                );
                                 row.child(
                                     div()
                                         .id("titlebar-fleet-pill")
@@ -167,7 +154,7 @@ impl SaioApp {
                                                 app.open_active_run(root, cx);
                                             }
                                         }))
-                                        .child(theme::badge(tone, label, cx)),
+                                        .child(theme::badge(Tone::Warning, label, cx)),
                                 )
                             })
                             .when_some(self.render_titlebar_update_button(cx), |row, btn| {

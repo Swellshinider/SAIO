@@ -75,9 +75,9 @@ leaves the status for the operator.
 
 - `awaiting_approval` means no node can progress until the operator decides. Nodes already
   running keep running.
-- A run that is stuck on a blocked node, waits on an approval or an agent question, or has
-  a session to resume is `awaiting_approval` once its running jobs finish. The operator can
-  act on what is waiting or cancel the run.
+- A run that is stuck on a blocked node, or waits on an approval or an agent question, is
+  `awaiting_approval` once its running jobs finish. The operator can act on what is waiting
+  or cancel the run.
 - `failed` is final. The operator starts a new run. A run fails when the budget stops it,
   when the approval it waits on cannot be read (`approval_unreadable`, so the gate never
   opens), or when nothing can run and nothing waits, which is a bug and is reported as
@@ -88,7 +88,7 @@ leaves the status for the operator.
   resumes or cancels it. See [Recovery](#recovery).
 
 Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`,
-`awaiting_answer`, `awaiting_resume`, `succeeded`, `failed`, `skipped`, `blocked`.
+`awaiting_answer`, `succeeded`, `failed`, `skipped`, `blocked`.
 
 ## Nodes
 
@@ -144,8 +144,6 @@ nodes](dynamic-nodes.md#dynamic-nodes).
     always blocks the node. One whose commands could not run (a timeout, a crash) is a runtime
     failure and follows the node's failure action.
 
-  - A native client turn with a recovery profile can wait for the operator after a client
-    failure. See [Recovery](#recovery).
 - **Rework.**
   - Rework loops are triggered either by a flow-level `rework_edges` entry on a `ReviewReport`
     `changes_requested` verdict, or by an ancestor-targeting branch on a `Condition` node.
@@ -238,8 +236,8 @@ instances.
   identify the instance by number and carry no question or answer text.
 - **Continuing.** Only the addressed instance continues, without repeating its start
   approval. The runner revalidates and reuses its worktree, including ignored files.
-  A missing worktree is rebuilt from the worker branch. The real adapters continue
-  in a fresh prompt that includes the instance's earlier questions and answers.
+  A missing worktree is rebuilt from the worker branch. The agent continues in a fresh
+  prompt that includes the instance's earlier questions and answers.
   Continuations count toward run totals and share the originating start's remaining
   time, turns, tool calls and applicable USD allowance.
 - **Reopening and retrying.** Reopen and resume an interrupted run to see its pending
@@ -250,8 +248,6 @@ instances.
   answered questions in its history. A question limit of `0` prevents the instance from asking.
   With the question limit unset, the instance can keep asking and retains the 33 most recent
   answers.
-- **Provider sessions.** Answering a question uses a fresh prompt built from the saved
-  history. [Recovery](#recovery) covers resuming an interrupted client turn.
 
 ## Budget
 
@@ -396,8 +392,8 @@ after. A node that starts again starts without them.
   - If the run is cancelled while a push or a pull request is under way and it still reaches the
     remote, the event is recorded (`branch_pushed`, `pull_request_opened` or
     `pull_request_merged`, with the detail `after_stop`) and the run stays cancelled.
-- When a run ends or is interrupted, cleanup keeps worktrees required by pending questions
-  and recoverable sessions. The engine retries for a few seconds when a stopped process
+- When a run ends or is interrupted, cleanup keeps worktrees required by pending
+  questions. The engine retries for a few seconds when a stopped process
   still holds a file and stops retrying as soon as the run is live again. A link is
   removed as a link and never followed, and a run folder or worktrees folder that is a
   link is left alone. All branches stay.
@@ -427,42 +423,20 @@ whose details are codes.
 
 ## Recovery
 
-- **Setup.** In App Settings → Providers, prepare and opt in to a dedicated recovery profile.
-  Sign in through the selected native client using the profile path shown. The profile is local
-  to the user and shared by their SAIO projects. A project that holds the profile folder, or
-  sits inside it, gets no recovery profile; that is checked when a run starts, not in App
-  Settings. The runner uses native persistence only for client, version, OS and architecture
-  combinations verified against [the recovery
-  probe](../security/verified-clients.md#verify-session-recovery-by-hand). No combination is enabled
-  ([Verified clients](../security/verified-clients.md#session-recovery-builds)). A recovery
-  profile is dedicated to one native provider for the local user.
-- **Client failure.** A recoverable native turn pauses its agent instance. In Runs,
-  **Resume agent** starts the client with the recorded session ID, the same worktree,
-  the run's snapshotted controls and the remaining instance limits. Finished siblings
-  keep their results, and running siblings can finish. Another interruption waits for
-  another manual resume. A missing or unverifiable session or worktree produces an
-  unavailable state. **Restart step** is the explicit fresh attempt once the step is idle.
-  A session reference without recorded ownership evidence is never resumed.
 - **Closing and reopening.** Closing the window with an active run asks for confirmation
   before stopping the clients. The runner waits up to 3 seconds for their results and up
   to 5 seconds for worktree cleanup. On opening the project, any run left active becomes
-  `interrupted`. **Resume**, which also works on a run stopped cleanly and reopened, can
-  continue saved sessions with trusted checkpoints and recorded usage. A native turn cut short before saving sufficient recovery state is
-  unavailable. The original worktree can keep uncommitted and ignored files and must
-  pass the Git checks before reuse. Completed work and branches are retained.
-- **Transcript ownership.** A client's transcript is owned only when SAIO established it
-  before launch, through a verified exclusive location or a verified preassigned session ID
-  with independent local evidence (`src/run/sessions.rs`). Only transcripts listed in the
-  run's manifest with verified ownership are deleted, at node success, at terminal run
-  cleanup and when the project opens, and transcripts needed by pending continuations of
-  interrupted runs are kept.
-- **Other recovery.** Open approvals are withdrawn and raised again when needed. An instance
-  without a recorded session and checkpoint, and every client build not enabled for recovery
-  (which runs in ephemeral mode), restarts fresh on resume. Pending
+  `interrupted`, and **Resume** continues it.
+- **Unfinished steps.** An agent step with saved answers, a finished instance or an instance
+  stopped at its limit keeps them: finished instances keep their results, and the others
+  start again with their answer history and worktree checkpoint. Other unfinished steps
+  start over, with the retries they used. Every start is a fresh prompt. Completed work and
+  branches are retained.
+- **Other state.** Open approvals are withdrawn and raised again when needed. Pending
   questions keep their saved answer history and worktree checkpoints. External effects
   are reconciled before repeating a push, pull request or merge. Only one run can be active
-  per project. Project open sweeps abandoned resources while protecting saved recovery
-  state and worktrees associated with a run that resumes meanwhile.
+  per project. Project open sweeps abandoned worktrees, keeping checkpointed ones and those
+  of a run that resumes meanwhile.
 
 ## Consistency
 

@@ -45,7 +45,6 @@ pub enum NodeStatus {
     AwaitingApproval,
     /// The agent asked the operator a question and waits for the answer.
     AwaitingAnswer,
-    AwaitingResume,
     Succeeded,
     /// Stopped because the whole run failed.
     Failed,
@@ -62,7 +61,6 @@ impl NodeStatus {
             Self::Running => "running",
             Self::AwaitingApproval => "awaiting_approval",
             Self::AwaitingAnswer => "awaiting_answer",
-            Self::AwaitingResume => "awaiting_resume",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
@@ -112,7 +110,6 @@ pub enum InstanceStatus {
     Queued,
     Running,
     AwaitingAnswer,
-    AwaitingResume,
     Answered,
     Finished,
 }
@@ -140,11 +137,8 @@ pub struct AgentInstance {
     pub started: bool,
     pub question: Option<String>,
     pub question_id: u32,
-    pub session: Option<String>,
-    /// The dispatch that owns the current worktree and native session.
+    /// The dispatch that owns the current worktree.
     pub dispatch: u32,
-    pub native_recovery: bool,
-    pub resume_failure: Option<String>,
     pub checkpoint: Option<String>,
     pub resume_worktree: bool,
     pub asked: u32,
@@ -152,7 +146,6 @@ pub struct AgentInstance {
     pub usage: AgentUsage,
     pub budget_usd: Option<f64>,
     pub spent_usd: f64,
-    pub session_cost_usd: f64,
     /// Turns and tool calls the operator added on top of the profile's limits.
     pub extra_limit: u32,
     /// The agent was stopped at its limit and its work is kept, so it can be continued.
@@ -193,9 +186,6 @@ pub struct NodeState {
     /// Why the node was left out without anyone asking, as a code (`not_chosen`).
     #[serde(default)]
     pub skip_reason: Option<String>,
-    /// The client session of the last start, kept only while the agent may be resumed.
-    #[serde(default)]
-    pub session: Option<String>,
     /// What the agent asked, untrusted text, bounded and redacted, while the node waits.
     #[serde(default)]
     pub question: Option<String>,
@@ -235,7 +225,6 @@ impl NodeState {
             items: Vec::new(),
             decision: None,
             skip_reason: None,
-            session: None,
             question: None,
             answer: None,
             asked: 0,
@@ -287,7 +276,6 @@ impl NodeState {
             question: self.question.take(),
             question_id: self.round,
             started: true,
-            session: self.session.take(),
             asked: std::mem::take(&mut self.asked),
             history: history.into_iter().collect(),
             ..AgentInstance::default()
@@ -306,24 +294,9 @@ impl NodeState {
             .any(|instance| instance.status == InstanceStatus::AwaitingAnswer)
         {
             NodeStatus::AwaitingAnswer
-        } else if self
-            .agent_instances
-            .iter()
-            .any(|instance| instance.status == InstanceStatus::AwaitingResume)
-        {
-            NodeStatus::AwaitingResume
         } else {
             NodeStatus::Running
         }
-    }
-
-    pub fn can_restart_interrupted(&self) -> bool {
-        self.status == NodeStatus::AwaitingResume
-            && self.agent_instances.iter().all(|agent| match agent.status {
-                InstanceStatus::AwaitingResume => agent.session.is_none(),
-                InstanceStatus::Finished | InstanceStatus::Queued => true,
-                _ => false,
-            })
     }
 }
 
@@ -451,9 +424,7 @@ impl Run {
             && !self.nodes.iter().any(|n| {
                 matches!(
                     n.status,
-                    NodeStatus::AwaitingApproval
-                        | NodeStatus::AwaitingAnswer
-                        | NodeStatus::AwaitingResume
+                    NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer
                 )
             })
     }
@@ -486,8 +457,6 @@ pub enum EventKind {
     RunStarted,
     RunResumed,
     RunInterrupted,
-    AgentPaused,
-    AgentResumed,
     RunSucceeded,
     RunFailed,
     RunCancelled,
@@ -535,8 +504,6 @@ impl EventKind {
             Self::RunStarted => "run_started",
             Self::RunResumed => "run_resumed",
             Self::RunInterrupted => "run_interrupted",
-            Self::AgentPaused => "agent_paused",
-            Self::AgentResumed => "agent_resumed",
             Self::RunSucceeded => "run_succeeded",
             Self::RunFailed => "run_failed",
             Self::RunCancelled => "run_cancelled",

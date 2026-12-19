@@ -42,8 +42,6 @@ enum Step {
     FailSpent(Failure, f64, u64),
     /// Runs until the engine cancels it, then reports what it spent meanwhile.
     HangSpent(f64, u64),
-    SessionLost,
-    HangSession,
     /// Runs until the engine cancels it.
     Hang,
     /// Ignores a stop request until `release` is set, like a client that will not die.
@@ -87,11 +85,8 @@ struct Fake {
     launched: Mutex<Vec<String>>,
     /// What each agent was told and could still spend: (node id, prompt, budget left).
     briefed: Mutex<Vec<(String, String, Option<f64>)>>,
-    /// How each agent was started: (node id, may ask, session it continues).
-    sessions: Mutex<Vec<(String, bool, Option<String>)>>,
-    no_session: AtomicBool,
-    native_recovery: AtomicBool,
-    cumulative_cost: AtomicBool,
+    /// How each agent was started: (node id, may ask).
+    sessions: Mutex<Vec<(String, bool)>>,
     limits: Mutex<Vec<JobLimits>>,
     /// Test jobs that ran, as (node id, commands).
     tested: Mutex<Vec<(String, Vec<String>)>>,
@@ -142,18 +137,6 @@ impl Fake {
 }
 
 impl Backend for Fake {
-    fn recovery_configured(&self, _: &AgentProfile) -> bool {
-        self.native_recovery.load(Ordering::SeqCst)
-    }
-
-    fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
-        !self.no_session.load(Ordering::SeqCst)
-    }
-
-    fn cumulative_session_cost(&self, _job: &AgentJob) -> bool {
-        self.cumulative_cost.load(Ordering::SeqCst)
-    }
-
     fn vcs(&self) -> &dyn Vcs {
         match &self.real {
             Some(real) => real,
@@ -192,7 +175,7 @@ impl Backend for Fake {
         self.sessions
             .lock()
             .unwrap()
-            .push((job.node_id.clone(), job.asking, job.session.clone()));
+            .push((job.node_id.clone(), job.asking));
         self.briefed.lock().unwrap().push((
             job.node_id.clone(),
             job.prompt.clone(),
@@ -218,27 +201,6 @@ impl Backend for Fake {
                 Ok(result)
             }
             Some(Step::Fail(code)) => Err(code.into()),
-            Some(kind @ (Step::SessionLost | Step::HangSession)) => {
-                assert!(job.recovery_checkpoint.is_some());
-                let code = if matches!(kind, Step::HangSession) {
-                    while !job.cancel.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    "cancelled"
-                } else {
-                    "session_interrupted"
-                };
-                Err(AgentFailure {
-                    session: Some("thread-original".into()),
-                    usage: AgentUsage {
-                        seconds: 3,
-                        turns: 1,
-                        tool_calls: 2,
-                    },
-                    cost_usd: Some(0.01),
-                    ..code.into()
-                })
-            }
             Some(Step::Over(usage)) => Err(AgentFailure {
                 usage,
                 .."limit_exceeded".into()
@@ -446,14 +408,6 @@ impl FakeVcs {
 }
 
 impl Vcs for FakeVcs {
-    fn resume_existing_worktree(
-        &self,
-        spec: &TreeSpec,
-        _: &str,
-    ) -> std::result::Result<std::path::PathBuf, Failure> {
-        self.worktree(spec)
-    }
-
     fn inspect(&self) -> std::result::Result<Repo, Failure> {
         self.repo.lock().unwrap().clone()
     }

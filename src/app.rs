@@ -35,8 +35,8 @@ use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     AgentProfile, AgentRole, ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus,
-    InstanceStatus, NodeStatus, Provider, RunStatus, Skill, SkillBudgetConfig, TaskStatus,
-    ThreadApprovalStatus, ThreadItemKind, ThreadStatus, WorkflowDefinition,
+    NodeStatus, Provider, RunStatus, Skill, SkillBudgetConfig, TaskStatus, ThreadApprovalStatus,
+    ThreadItemKind, ThreadStatus, WorkflowDefinition,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::automation::{AutomationHandle, AutomationNotice};
@@ -273,7 +273,7 @@ pub(crate) enum AttentionKind {
         node_id: String,
         preview: String,
     },
-    InterruptedAgent {
+    BlockedStep {
         node_id: String,
     },
     ThreadApproval {
@@ -414,7 +414,7 @@ pub(crate) struct ProjectEntry {
     pub sidebar_open_tasks: usize,
     pub inbox_tasks: Vec<crate::model::Task>,
     pub sidebar_runs_limit: usize,
-    /// Cached pending approvals, agent questions and recoverable sessions for Inbox.
+    /// Cached pending approvals and agent questions for Inbox.
     pub attention_items: Vec<AttentionItem>,
     /// The previous pass saw preparation, a queued resume, or a thread turn admitting.
     admitting: bool,

@@ -189,7 +189,7 @@ pub(super) fn render_chat_launcher_composer(
             menu
         });
 
-    // Location selector (Worktree default, Local explicit)
+    // Location selector (Local default, Worktree explicit)
     let loc_label = locale
         .text(&format!("threads.location.{}", location.key()))
         .to_owned();

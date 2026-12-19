@@ -54,8 +54,6 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         timeout_seconds: Some(10),
         cancel: Arc::new(AtomicBool::new(true)),
         asking: false,
-        session: None,
-        recovery_checkpoint: None,
         memory: false,
         endpoint: None,
     };

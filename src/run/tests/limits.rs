@@ -267,7 +267,7 @@ fn every_instance_of_a_node_is_offered_a_question() {
     };
     let id = rig.start(vec![wide], vec![]);
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert_eq!(started(&rig, "wide"), vec![(true, None), (true, None)]);
+    assert_eq!(started(&rig, "wide"), vec![true, true]);
     assert!(prompts_of(&rig, "wide")[0].contains("`question`"));
 }
 
@@ -341,15 +341,12 @@ fn documents_stored_before_questions_still_load() {
     let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
     let mut value = serde_json::to_value(rig.run(&id)).unwrap();
     let node = value["nodes"][0].as_object_mut().unwrap();
-    for field in ["session", "question", "answer", "asked"] {
+    for field in ["question", "answer", "asked"] {
         assert!(node.remove(field).is_some(), "{field}");
     }
     let run: Run = serde_json::from_value(value).unwrap();
     let node = &run.nodes[0];
-    assert_eq!(
-        (&node.question, &node.session, node.asked),
-        (&None, &None, 0)
-    );
+    assert_eq!((&node.question, node.asked), (&None, 0));
 }
 
 #[test]

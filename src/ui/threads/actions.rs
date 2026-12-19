@@ -572,7 +572,6 @@ pub(crate) fn launch_from_composer(
 
     let selected_task = app.projects[index].screens.threads.selected_task.clone();
     let prompt_text = app.projects[index].screens.threads.prompt.clone();
-    let location = app.projects[index].screens.threads.location;
 
     let (task_source, saved_draft) = match selected_task {
         Some(id) => (RunTaskSource::Existing(id), None),
@@ -628,7 +627,8 @@ pub(crate) fn launch_from_composer(
                 RunThreadTarget::New {
                     profile_id,
                     title: None,
-                    location,
+                    // Workflow mode shows no workspace selector, so Chat's choice does not apply.
+                    location: ExecutionLocation::Worktree,
                 }
             });
             let opens_thread = target.is_some();
