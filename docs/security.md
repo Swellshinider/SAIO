@@ -146,6 +146,30 @@ redact secrets. Record base commits and detect drift before integrating agent
 changes. Preserve deterministic test results and reject malformed
 machine-readable artifacts at the workflow boundary.
 
+## Task automation and CI sync
+
+Per-project task automation (`src/run/automation.rs`) and pull request CI/base-branch sync enforce
+fail-closed local boundaries:
+
+- **Boot-paused automation.** Opening a project whose saved `AutomationConfig` has `enabled = true`
+  starts `AutomationHandle` in `Paused { reason: "reopened" }`. Automated runs never start on app
+  launch until the operator clicks **Resume**.
+- **Read-only AI Task Picker.** `task_picker_profile` forces `AgentPermissions::read_only()` (no
+  file writes, file deletion, shell, network or Git mutations) and `TaskPickReport.v1` output
+  validation, while `task_picker_policy` strips all custom tools. Task data and optional picker
+  criteria are bounded and nonce-delimited as untrusted text, and any `task_id` that does not match
+  an existing `Open` task fails closed with `invalid_task_pick`. Activity log reasons and stored
+  picker prompts pass through secret redaction.
+- **Safe fast-forward base branch sync.** When a `SourceControl` step has `update_base_branch`
+  enabled, SAIO fetches `refs/heads/<base_branch>` into `FETCH_HEAD` after the pull request
+  merges and fast-forwards only when local `<base_branch>` is an ancestor of `FETCH_HEAD`. When
+  the repository checkout is on `base_branch`, it runs `git merge --ff-only --no-overwrite-ignore`
+  only if the working tree is clean, not mid-merge/rebase, and has no colliding local gitignored
+  files. When checked out on another branch, it fast-forwards `refs/heads/<base_branch>` via
+  `git update-ref` without touching the working tree. Dirty working trees, colliding ignored
+  files, diverged branches and detached HEAD states skip the sync cleanly and log a `Warning`
+  event without discarding or rewriting local changes.
+
 ## Auto-updates and packaged releases
 
 SAIO's auto-updater (`src/update.rs`) uses an isolated `UpdateBackend` boundary (faked in all automated tests) and enforces strict

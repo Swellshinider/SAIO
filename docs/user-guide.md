@@ -159,11 +159,12 @@ conversation and press **Run**. Each agent works in its own Git worktree, and th
 local branch.
 
 To publish a run, add an integration step and a source control step after it in **Workflows**.
-The source control step pushes and opens a pull request against the branch the run started
-from, asking before each. In the step you can turn the approvals off, set when they expire,
-have it merge the pull request with a **Merge method** (merge commit, squash or rebase), and
-turn on **Force push (with lease)**. To let an agent push by itself, set **Git push** to
-**Autonomous** in its profile.
+A source control step can run as a single **Full** step or be split into **Push & open/update PR**
+(so review runs on an open pull request) and **Wait for CI, merge PR & sync base** (which polls
+GitHub pull request checks, merges once checks pass, and fast-forwards the local base branch). In
+the step you can turn approvals off, set when they expire, choose a **Merge method** (merge commit,
+squash or rebase), configure CI poll interval and timeout, and turn on **Force push (with lease)**.
+To let an agent push by itself, set **Git push** to **Autonomous** in its profile.
 
 **Memory** lists what agents saved about the project in `.saio/memory/` and removes entries.
 Ask an agent to remember something and it saves a note there; agents read the notes when they
@@ -207,8 +208,9 @@ over Skills. Permissions and approvals apply to all of them.
 
 **Workflows**, in the sidebar, holds global workflow definitions shared across all projects.
 Use **New workflow** to start from a **Blank workflow** or from a starter template (**Plan, build
-& review** or **Conditional routing (Agent A / Agent B)**), duplicate an existing workflow, or
-click any workflow card to edit it on the visual canvas:
+& review**, **Conditional routing (Agent A / Agent B)**, or **Autonomous PR + CI pipeline (OpenBot
+style)**), duplicate an existing workflow, or click any workflow card to edit it on the visual
+canvas:
 
 - **How steps communicate**: selecting any step opens a summary at the top of the side panel
   showing what the step receives (upstream outputs, incoming rework feedback and isolated Git
@@ -223,6 +225,26 @@ click any workflow card to edit it on the visual canvas:
 - **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through cards.
 
 Any valid workflow can run in any open project.
+
+## Autonomous task loops
+
+Each project can run open tasks automatically through the collapsible **Task automation** card at
+the top of its **Runs** screen:
+
+1. Expand **Task automation** and choose a **Workflow** (for example, one created from the
+   **Autonomous PR + CI pipeline (OpenBot style)** template).
+2. Set the **Interval (minutes)** between idle checks and choose a **Task picker**:
+   - **Highest priority (automatic)** picks the highest-priority Open task (oldest first) using zero
+     tokens.
+   - **AI Task Picker (agent)** runs a read-only agent profile with optional **Picker instructions**
+     to select the best Open task to run next.
+3. Choose whether to check immediately after a run succeeds, mark the task **Done** on success, and
+   pause if a run fails or waits for approval, then click **Save settings**.
+4. Click **Start** to begin the loop, **Check now** to run a check immediately, or **Pause** to
+   stop scheduling further tasks.
+
+When you reopen SAIO, automation stays paused until you click **Resume**. The sidebar displays a
+subtle status dot on projects with active or paused automation.
 
 ## Inbox and search
 

@@ -701,6 +701,50 @@ fn a_worktree_outside_the_layout_is_refused() {
 }
 
 #[test]
+fn read_only_root_opt_in_allows_strictly_read_only_root_only() {
+    let pick = serde_json::json!({
+        "version": crate::run::report::TASK_PICK,
+        "task_id": "t-1234",
+        "reason": "Highest priority",
+    })
+    .to_string();
+    let fx = Fx::claude(&format!("cwd\nargv\n{}\nexit 0", claude_result(&pick)));
+
+    // Opt-in + strictly read-only profile + root workdir succeeds, runs in root, and writes run
+    // files under `.saio/runs/` via relative path `.saio/runs/...`.
+    let mut profile = reader();
+    profile.output_schema = crate::run::report::TASK_PICK.into();
+    let mut job = fx.job(profile);
+    job.workdir = fx.root.0.clone();
+    job.read_only_root = true;
+    let res = fx.backend.run_agent(&job).unwrap();
+    assert!(res.report.as_deref().unwrap_or_default().contains("t-1234"));
+    assert_eq!(
+        normal(Path::new(fx.saw("cwd-0.txt").trim())),
+        normal(&fx.root.0)
+    );
+    assert!(
+        fx.saw("argv-0.txt")
+            .contains(".saio/runs/run-1/a-0-1.claude.json")
+    );
+
+    // Opt-in with a mutating profile is still refused fail-closed.
+    let mut mutating = reader();
+    mutating.permissions.filesystem.write = true;
+    let mut job = fx.job(mutating);
+    job.workdir = fx.root.0.clone();
+    job.read_only_root = true;
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "worktree_failed");
+
+    // Opt-in with a workdir outside the project root is still refused fail-closed.
+    let outside = Scratch::new("outside-root");
+    let mut job = fx.job(reader());
+    job.workdir = outside.0.clone();
+    job.read_only_root = true;
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "worktree_failed");
+}
+
+#[test]
 fn a_model_name_with_shell_syntax_never_reaches_a_client() {
     let fx = Fx::claude("stdin\nexit 0");
     for model in [

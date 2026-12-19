@@ -44,7 +44,9 @@ Conversations, including run results in chat, are specified in
     **Inbox**, **Agents** (hosting Agents, Roles, Skills and Instructions) and **Workflows**
     navigation, an expandable **Projects** list (only the selected project starts expanded while
     other projects stay collapsed with `>` chevrons and live status dots; expanding a project
-    reveals its conversations right below it, and each project's `⋯` menu — tooltip **Project
+    reveals its conversations right below it, each open project row shows a subtle status indicator
+    with a tooltip whenever per-project task automation is active or paused (clicking it opens
+    **Runs**), and each project's `⋯` menu — tooltip **Project
     options** — opens **Tasks**, **Runs**, **Project settings**, **New conversation** and **Close
     project**), and a collapsible **Recents** section below (`Registry.recents_collapsed`
     persisted per user) with a live status dot on the right.
@@ -241,8 +243,9 @@ steps grouped by depth and the global agents it uses. Clicking a card opens it i
 While the pointer is over a card it shows **Duplicate**, which opens an unsaved copy in the
 editor, and a red trash button, which asks in a confirmation modal before deleting the workflow
 from `saio.db`. **New workflow** opens a menu to start from a **Blank workflow** or a template
-(**Plan, build & review** or **Conditional routing (Agent A / Agent B)**, built in
-`src/defaults.rs`). Past runs keep their own copy of the definition, so deleting a workflow leaves
+(**Plan, build & review**, **Conditional routing (Agent A / Agent B)**, or **Autonomous PR + CI
+pipeline (OpenBot style)**, built in `src/defaults.rs`). Past runs keep their own copy of the
+definition, so deleting a workflow leaves
 them unchanged, and the starter workflow is seeded only once, so deleting every workflow does not
 bring it back.
 
@@ -291,11 +294,23 @@ Leave **Timeout (seconds)** empty to give the step no timeout of its own. The fi
 click on an empty field sets it to 1800 seconds. The
 [runner](runner.md#scheduling) also applies the agent profile's runtime limit when set.
 
-A source control step's form holds **Ask for approval before push, pull request and merge**,
-**Merge the pull request into its base branch** with its **Merge method** (Merge commit, Squash
-or Rebase), **Force push (with lease)** and **Expires after (hours, 0 = never)** for its
-approvals. The expiry is also offered on a human approval step and on any step set to **Ask
-for approval before this step**.
+A source control step's form selects a **Source control action**:
+
+- **Full (push, PR, optional CI & merge)**: **Ask for approval before push, pull request and
+  merge**, **Force push (with lease)**, **Merge the pull request into its base branch**, and (when
+  merging) **Merge method** (Merge commit, Squash or Rebase), **Wait for CI checks before merging**
+  (with **CI poll interval (seconds)** and **CI timeout (minutes)**), and **Update local base
+  branch after merge**.
+- **Push & open/update PR** (`publish_pr`): pushes the run branch and opens or updates its pull
+  request, exposing **Ask for approval before push and pull request** and **Force push (with
+  lease)**.
+- **Wait for CI, merge PR & sync base** (`wait_ci_and_merge`): waits for pull request CI checks
+  (with poll interval and timeout), merges with the chosen **Merge method**, optionally updates the
+  local base branch, and exposes **Ask for approval before merging**.
+
+Every source control action also offers **Expires after (hours, 0 = never)** for its approvals.
+The expiry is also offered on a human approval step and on any step set to **Ask for approval
+before this step**.
 
 Issues update as the operator edits. Errors block saving, warnings do not. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
@@ -359,6 +374,18 @@ bottom for agent questions), and a collapsible, resizable right-hand **Inspector
 runs too. A run needs `git` on the PATH and the `claude`, `codex` or `agy` client the workflow's agents
 use.
 
+- **Task automation.** A collapsible **Task automation** card sits near the top of the Runs screen
+  (both with runs present and in the empty state). Its header shows the live status badge
+  (`Stopped`, `Waiting · Xm`, `Picking task…`, `Running`, `Paused`), quick controls (**Start** /
+  **Resume**, **Pause**, **Check now**) and an expand/collapse toggle. When paused (including on
+  project reopen, run failure, cancellation or pending approval), a warning banner explains why
+  alongside any recorded error. Expanding the card configures the target **Workflow**, **Interval
+  (minutes)** (1 to 1440), **Task picker** mode (**Highest priority (automatic)** or **AI Task
+  Picker (agent)** with an enabled **Picker agent** and optional **Picker instructions**),
+  checkboxes for **Check immediately after a run succeeds**, **Mark task Done when run succeeds**
+  and **Pause if a run fails or waits for approval**, **Save settings**, and a **Recent activity**
+  list showing up to 8 recent checks. Configuration and logs are cached in UI state and refreshed
+  only when entering Runs, saving settings, or receiving `AutomationNotice::Changed`.
 - **Start a run.** The command palette's start run action opens a dialog. The **Start run**
   button of the empty screen, the `+` button in a run's header and **Start another run** under a
   finished run open the New conversation composer in **Workflow** mode. In the dialog, pick a

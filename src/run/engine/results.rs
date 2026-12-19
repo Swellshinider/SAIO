@@ -138,6 +138,7 @@ impl Engine {
             | Outcome::Remote(Err(code))
             | Outcome::Push(Err(code))
             | Outcome::PullRequest(Err(code))
+            | Outcome::CiWait(Err(code))
             | Outcome::Merge(Err(code)) => {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
@@ -147,26 +148,146 @@ impl Engine {
                 if drift {
                     self.drift(run, &done.node_id, "integration")?;
                 }
+                run.run_branch_created = true;
                 run.nodes[i].finished += 1;
             }
             Outcome::Remote(Ok(remote)) => return self.after_remote(run, i, remote),
-            Outcome::Push(Ok(())) => {
-                let node = Some(done.node_id.as_str());
-                self.event(run, Actor::System, EventKind::BranchPushed, node, None)?;
-                // The pull request is its own action with its own approval.
-                return self.ask(run, i, ApprovalAction::OpenPullRequest);
+            Outcome::Push(Ok(pr_exists)) => {
+                let node_id = done.node_id.clone();
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::BranchPushed,
+                    Some(&node_id),
+                    None,
+                )?;
+                let config = flow_node(run, i)?.config;
+                if pr_exists {
+                    self.event(
+                        run,
+                        Actor::System,
+                        EventKind::Reconciled,
+                        Some(&node_id),
+                        Some("pull_request"),
+                    )?;
+                    match config.sc_action {
+                        SourceControlAction::PublishPr => {
+                            run.nodes[i].finished += 1;
+                        }
+                        SourceControlAction::Full if !config.merge_pr => {
+                            run.nodes[i].finished += 1;
+                        }
+                        SourceControlAction::Full | SourceControlAction::WaitCiAndMerge => {
+                            return self.proceed_to_ci_or_merge(run, i);
+                        }
+                    }
+                } else {
+                    // The pull request is its own action with its own approval.
+                    return self.ask(run, i, ApprovalAction::OpenPullRequest);
+                }
             }
             Outcome::PullRequest(Ok(())) => {
                 let node = Some(done.node_id.as_str());
                 self.event(run, Actor::System, EventKind::PullRequestOpened, node, None)?;
-                if flow_node(run, i)?.config.merge_pr {
-                    return self.ask(run, i, ApprovalAction::MergePullRequest);
+                let config = flow_node(run, i)?.config;
+                if config.sc_action == SourceControlAction::Full && config.merge_pr {
+                    return self.proceed_to_ci_or_merge(run, i);
                 }
                 run.nodes[i].finished += 1;
             }
+            Outcome::CiWait(Ok(PrChecksStatus::Passed)) => {
+                run.nodes[i].ci_passed = Some(true);
+                let node = Some(done.node_id.as_str());
+                self.event(run, Actor::System, EventKind::CiPassed, node, None)?;
+                return self.ask(run, i, ApprovalAction::MergePullRequest);
+            }
+            Outcome::CiWait(Ok(PrChecksStatus::Failed { summary })) => {
+                run.nodes[i].ci_passed = Some(false);
+                run.nodes[i].reports.push(summary);
+                let node_id = done.node_id.clone();
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::CiFailed,
+                    Some(&node_id),
+                    None,
+                )?;
+                if has_downstream_checks_condition(run, &node_id) {
+                    run.nodes[i].finished += 1;
+                } else if run.flow.rework_edges.iter().any(|e| e.from == node_id) {
+                    return self.rework(run, i);
+                } else {
+                    return self.block(run, i, "ci_failed");
+                }
+            }
+            Outcome::CiWait(Ok(PrChecksStatus::Pending)) => {
+                let state = &mut run.nodes[i];
+                state.failure = Some("ci_timeout".to_owned());
+                state.finished += 1;
+            }
             Outcome::Merge(Ok(())) => {
+                if run.nodes[i].ci_passed.is_none() {
+                    run.nodes[i].ci_passed = Some(true);
+                }
                 let node = Some(done.node_id.as_str());
                 self.event(run, Actor::System, EventKind::PullRequestMerged, node, None)?;
+                return self.after_merge_or_sync(run, i);
+            }
+            Outcome::BaseSync(Ok(outcome)) => {
+                let node = Some(done.node_id.as_str());
+                match outcome {
+                    SyncOutcome::Updated => {
+                        self.event(
+                            run,
+                            Actor::System,
+                            EventKind::BaseBranchSynced,
+                            node,
+                            Some("updated"),
+                        )?;
+                    }
+                    SyncOutcome::AlreadyUpToDate => {
+                        self.event(
+                            run,
+                            Actor::System,
+                            EventKind::BaseBranchSynced,
+                            node,
+                            Some("up_to_date"),
+                        )?;
+                    }
+                    SyncOutcome::SkippedDirty => {
+                        self.event(
+                            run,
+                            Actor::System,
+                            EventKind::Warning,
+                            node,
+                            Some("base_sync_skipped_dirty"),
+                        )?;
+                    }
+                    SyncOutcome::SkippedDiverged => {
+                        self.event(
+                            run,
+                            Actor::System,
+                            EventKind::Warning,
+                            node,
+                            Some("base_sync_diverged"),
+                        )?;
+                    }
+                    SyncOutcome::SkippedDetached => {
+                        self.event(
+                            run,
+                            Actor::System,
+                            EventKind::Warning,
+                            node,
+                            Some("base_sync_detached"),
+                        )?;
+                    }
+                }
+                run.nodes[i].finished += 1;
+            }
+            Outcome::BaseSync(Err(code)) => {
+                // The PR is already merged on the remote; never fail the node over local sync.
+                let node = Some(done.node_id.as_str());
+                self.event(run, Actor::System, EventKind::Warning, node, Some(code))?;
                 run.nodes[i].finished += 1;
             }
         }
@@ -321,25 +442,123 @@ impl Engine {
     /// What the source control step found on the remote decides what it asks.
     fn after_remote(&mut self, run: &mut Run, i: usize, remote: Remote) -> Result<()> {
         let id = run.nodes[i].node_id.clone();
+        let config = flow_node(run, i)?.config;
         if remote.drift {
             self.drift(run, &id, "push")?;
         }
-        for (done, what) in [
-            (remote.pushed, "push"),
-            (remote.pull_request, "pull_request"),
-            (remote.merged, "merge"),
-        ] {
-            if done {
-                let kind = EventKind::Reconciled;
-                self.event(run, Actor::System, kind, Some(&id), Some(what))?;
+        match config.sc_action {
+            SourceControlAction::PublishPr => {
+                for (done, what) in [
+                    (remote.pushed, "push"),
+                    (remote.pull_request, "pull_request"),
+                ] {
+                    if done {
+                        let kind = EventKind::Reconciled;
+                        self.event(run, Actor::System, kind, Some(&id), Some(what))?;
+                    }
+                }
+                if !remote.pushed {
+                    self.ask(run, i, ApprovalAction::Push)
+                } else if !remote.pull_request {
+                    self.ask(run, i, ApprovalAction::OpenPullRequest)
+                } else {
+                    run.nodes[i].finished += 1;
+                    self.node_succeeded(run, i)
+                }
+            }
+            SourceControlAction::WaitCiAndMerge => {
+                if remote.merged {
+                    self.event(
+                        run,
+                        Actor::System,
+                        EventKind::Reconciled,
+                        Some(&id),
+                        Some("merge"),
+                    )?;
+                    if run.nodes[i].ci_passed.is_none() {
+                        run.nodes[i].ci_passed = Some(true);
+                    }
+                    self.after_merge_or_sync(run, i)
+                } else {
+                    self.proceed_to_ci_or_merge(run, i)
+                }
+            }
+            SourceControlAction::Full => {
+                for (done, what) in [
+                    (remote.pushed, "push"),
+                    (remote.pull_request, "pull_request"),
+                    (remote.merged, "merge"),
+                ] {
+                    if done {
+                        let kind = EventKind::Reconciled;
+                        self.event(run, Actor::System, kind, Some(&id), Some(what))?;
+                    }
+                }
+                if !remote.pushed {
+                    self.ask(run, i, ApprovalAction::Push)
+                } else if !remote.pull_request {
+                    self.ask(run, i, ApprovalAction::OpenPullRequest)
+                } else if !remote.merged && config.merge_pr {
+                    self.proceed_to_ci_or_merge(run, i)
+                } else if remote.merged {
+                    if config.wait_for_ci && run.nodes[i].ci_passed.is_none() {
+                        run.nodes[i].ci_passed = Some(true);
+                    }
+                    self.after_merge_or_sync(run, i)
+                } else {
+                    run.nodes[i].finished += 1;
+                    self.node_succeeded(run, i)
+                }
             }
         }
-        if !remote.pushed {
-            self.ask(run, i, ApprovalAction::Push)
-        } else if !remote.pull_request {
-            self.ask(run, i, ApprovalAction::OpenPullRequest)
-        } else if !remote.merged && flow_node(run, i)?.config.merge_pr {
+    }
+
+    fn proceed_to_ci_or_merge(&mut self, run: &mut Run, i: usize) -> Result<()> {
+        let config = flow_node(run, i)?.config;
+        if config.wait_for_ci {
+            let id = run.nodes[i].node_id.clone();
+            self.event(run, Actor::System, EventKind::CiWaiting, Some(&id), None)?;
+            self.start_ci_wait(run, i)
+        } else {
             self.ask(run, i, ApprovalAction::MergePullRequest)
+        }
+    }
+
+    fn start_ci_wait(&mut self, run: &mut Run, i: usize) -> Result<()> {
+        let node = flow_node(run, i)?;
+        let poll_seconds = node.config.ci_poll_seconds.min(3600);
+        let timeout_minutes = node.config.ci_timeout_minutes.clamp(1, 24 * 60);
+        let timeout_seconds = u64::from(timeout_minutes) * 60;
+        run.nodes[i].status = NodeStatus::Running;
+        let round = run.nodes[i].round;
+        let launch = Launch::CiWait {
+            branch: run.branch.clone(),
+            poll_seconds,
+            timeout_seconds,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flight = self.new_flight(
+            run,
+            &node.id,
+            (round, 0),
+            &launch,
+            Some(timeout_minutes.saturating_mul(60)),
+            cancel,
+        );
+        self.stage(flight, launch);
+        Ok(())
+    }
+
+    fn after_merge_or_sync(&mut self, run: &mut Run, i: usize) -> Result<()> {
+        let node = flow_node(run, i)?;
+        if node.config.update_base_branch && !run.base_branch.is_empty() {
+            run.nodes[i].status = NodeStatus::Running;
+            let round = run.nodes[i].round;
+            let launch = Launch::BaseSync {
+                base_branch: run.base_branch.clone(),
+            };
+            self.stage_single(run, &node, round, launch);
+            Ok(())
         } else {
             run.nodes[i].finished += 1;
             self.node_succeeded(run, i)
@@ -441,9 +660,14 @@ impl Engine {
         };
         let edge = run.flow.rework_edges[e].clone();
         run.rework_loops[e] += 1;
-        // What the reviewer asked for outlives the reset that follows, for the prompts of
-        // the nodes that run again.
-        let findings = findings_text(&run.nodes[i].reports);
+        // What the reviewer (or CI) asked for outlives the reset that follows, for the prompts
+        // of the nodes that run again.
+        let is_sc = flow_node(run, i)?.kind == NodeKind::SourceControl;
+        let findings = if is_sc {
+            ci_failure_text(&run.nodes[i].reports)
+        } else {
+            findings_text(&run.nodes[i].reports)
+        };
         run.rework_notes.push(ReworkNote {
             from: id.clone(),
             to: edge.to.clone(),

@@ -52,7 +52,8 @@ how many of them run at once, so a node with more instances than its cap runs th
   - **`ConditionMode::Rule`** runs without starting an agent process:
     - `ReviewApproved` reads the nearest upstream `ReviewReport.v1` agent (`approved` or
       `changes_requested`).
-    - `ChecksPassed` reads the nearest upstream `TestPipeline` (`passed` or `failed`).
+    - `ChecksPassed` reads the nearest upstream `TestPipeline` or CI-checking `SourceControl` step
+      (`wait_for_ci` / `WaitCiAndMerge`), matching `passed` or `failed`.
     - `DecisionChoice` reads the nearest upstream `DecisionReport.v1` agent and matches its
       `choice` against the branches' `when` keys.
   - **`ConditionMode::AgentDecision`** either reads the nearest upstream `DecisionReport.v1` agent
@@ -138,7 +139,8 @@ what to change.
     `none`, which could leave every one of them out by accident (`decision_option_unread`);
   - or that reads the same agent as another decision with other options (`decision_shared`).
 - A `Condition` step with no matching upstream source (a reviewer for `ReviewApproved`, a test
-  pipeline for `ChecksPassed`, or a decision agent for `DecisionChoice` / profileless
+  pipeline or CI-checking source control step for `ChecksPassed`, or a decision agent for
+  `DecisionChoice` / profileless
   `AgentDecision`) is refused with `condition_source`. Invalid branch counts, duplicate or malformed
   `when` keys, missing targets or out-of-range rework loop bounds are refused by `flow::validate`
   (`invalid_condition`, `rework_unbounded`) and `dynamic::check` (`decision_options`).

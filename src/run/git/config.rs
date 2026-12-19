@@ -138,6 +138,128 @@ pub(super) fn pr_merge_args(
     ]
 }
 
+pub(super) fn pr_checks_args(branch: &str) -> Vec<String> {
+    [
+        "pr",
+        "checks",
+        "--json",
+        "name,state,bucket,workflow",
+        branch,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Parses `gh pr checks --json name,state,bucket,workflow` output.
+/// Any `"fail"` or `"cancel"` bucket returns `Failed { summary }` (redacted, sanitized,
+/// bounded to 4 KiB). Otherwise any `"pending"` bucket returns `Pending`; else `Passed`.
+pub(super) fn parse_pr_checks(output: &str) -> Result<PrChecksStatus, Failure> {
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(output.trim()).map_err(|_| "ci_check_failed")?;
+    let redactor = default_redactor();
+    let mut failed: Vec<String> = Vec::new();
+    let mut pending = false;
+    for item in &list {
+        let Some(obj) = item.as_object() else {
+            return Err("ci_check_failed");
+        };
+        let bucket = obj
+            .get("bucket")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let state = obj
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let effective = if !bucket.is_empty() {
+            match bucket.as_str() {
+                "pass" | "skipping" | "pending" | "fail" | "cancel" => bucket.as_str(),
+                _ => return Err("ci_check_failed"),
+            }
+        } else {
+            match state.to_ascii_uppercase().as_str() {
+                "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
+                "FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED" => "fail",
+                "CANCELLED" | "CANCELED" => "cancel",
+                "PENDING" | "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "EXPECTED" => {
+                    "pending"
+                }
+                _ => return Err("ci_check_failed"),
+            }
+        };
+        match effective {
+            "fail" | "cancel" => {
+                let name = obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("check")
+                    .trim();
+                let workflow = obj
+                    .get("workflow")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let label = if workflow.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{workflow} / {name}")
+                };
+                let raw = if state.is_empty() {
+                    format!("{label}: {effective}")
+                } else {
+                    format!("{label}: {state} ({effective})")
+                };
+                let clean = sanitize_line(&redactor, &raw, 600);
+                if !clean.is_empty() {
+                    failed.push(clean);
+                }
+            }
+            "pending" => pending = true,
+            "pass" | "skipping" => {}
+            _ => return Err("ci_check_failed"),
+        }
+    }
+    if !failed.is_empty() {
+        const MORE: &str = "(more checks were left out)";
+        let limit = crate::model::MAX_NOTE_BYTES;
+        let mut summary = String::new();
+        for line in failed {
+            let needed = if summary.is_empty() {
+                line.len()
+            } else {
+                line.len() + 1
+            };
+            if summary.len() + needed > limit {
+                let suffix_needed = if summary.is_empty() {
+                    MORE.len()
+                } else {
+                    MORE.len() + 1
+                };
+                if summary.len() + suffix_needed <= limit {
+                    if !summary.is_empty() {
+                        summary.push('\n');
+                    }
+                    summary.push_str(MORE);
+                }
+                break;
+            }
+            if !summary.is_empty() {
+                summary.push('\n');
+            }
+            summary.push_str(&line);
+        }
+        return Ok(PrChecksStatus::Failed { summary });
+    }
+    if pending {
+        Ok(PrChecksStatus::Pending)
+    } else {
+        Ok(PrChecksStatus::Passed)
+    }
+}
+
 /// The title is one `--title=` argument, so it can never be read as an option.
 /// The body goes on standard input. An empty `base` leaves the repository's default
 /// branch as the target.

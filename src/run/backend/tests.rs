@@ -343,6 +343,7 @@ impl Fx {
             prompt: "PROMPT-CANARY-123 do the thing".into(),
             budget_left_usd: Some(2.5),
             workdir: self.work.clone(),
+            read_only_root: false,
             timeout_seconds: Some(60),
             cancel: Arc::new(AtomicBool::new(false)),
             asking: false,

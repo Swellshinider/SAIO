@@ -494,6 +494,7 @@ fn two_agents_of_a_run_can_start_together() {
                     prompt: String::new(),
                     budget_left_usd: None,
                     workdir: work,
+                    read_only_root: false,
                     timeout_seconds: Some(1),
                     cancel: Arc::new(AtomicBool::new(false)),
                     asking: false,

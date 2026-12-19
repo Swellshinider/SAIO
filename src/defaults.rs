@@ -241,6 +241,115 @@ pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
     }
 }
 
+/// Autonomous PR + CI template: plan -> split_plan -> build (per plan item) -> integrate
+/// -> open_pr (`PublishPr`) -> review -> review_check (`ReviewApproved`, rework loop to `build`)
+/// -> ci_merge (`WaitCiAndMerge`, waits for CI, merges, syncs base branch)
+/// -> ci_check (`ChecksPassed`, rework loop to `build`).
+pub fn template_autonomous_pr_ci(agents: &[AgentProfile]) -> FlowInput {
+    let planner = find_agent(agents, |a| a.output_schema.trim() == report::PLAN)
+        .or_else(|| find_agent(agents, |a| a.role.eq_ignore_ascii_case("planner")));
+    let builder = find_agent(agents, |a| a.role.eq_ignore_ascii_case("worker"))
+        .or_else(|| find_agent(agents, |a| a.output_schema.trim() == report::WORKER));
+    let reviewer = find_agent(agents, |a| a.output_schema.trim() == report::REVIEW)
+        .or_else(|| find_agent(agents, |a| a.role.eq_ignore_ascii_case("reviewer")));
+
+    let max_builders = builder.map_or(4, |b| b.limits.max_instances.clamp(1, 4));
+    let mut build = node(
+        "build",
+        NodeKind::Agent,
+        builder.map(|a| a.id.as_str()),
+        &["split_plan"],
+    );
+    build.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: max_builders,
+        concurrency_cap: max_builders,
+    };
+
+    let mut open_pr = node("open_pr", NodeKind::SourceControl, None, &["integrate"]);
+    open_pr.config.sc_action = SourceControlAction::PublishPr;
+    open_pr.config.skip_approval = true;
+
+    let mut review_check = node("review_check", NodeKind::Condition, None, &["review"]);
+    review_check.config.condition = ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::ReviewApproved,
+        criteria: String::new(),
+        branches: vec![
+            ConditionBranch {
+                label: "Approved".into(),
+                when: "approved".into(),
+                target: "ci_merge".into(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: "Needs fixes".into(),
+                when: "changes_requested".into(),
+                target: "build".into(),
+                max_loops: Some(3),
+            },
+        ],
+    };
+
+    let mut ci_merge = node("ci_merge", NodeKind::SourceControl, None, &["review_check"]);
+    ci_merge.config.sc_action = SourceControlAction::WaitCiAndMerge;
+    ci_merge.config.wait_for_ci = true;
+    ci_merge.config.merge_pr = true;
+    ci_merge.config.update_base_branch = true;
+    ci_merge.config.skip_approval = true;
+
+    let mut ci_check = node("ci_check", NodeKind::Condition, None, &["ci_merge"]);
+    ci_check.config.condition = ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::ChecksPassed,
+        criteria: String::new(),
+        branches: vec![
+            ConditionBranch {
+                label: "Passed".into(),
+                when: "passed".into(),
+                target: String::new(),
+                max_loops: None,
+            },
+            ConditionBranch {
+                label: "Failed".into(),
+                when: "failed".into(),
+                target: "build".into(),
+                max_loops: Some(3),
+            },
+        ],
+    };
+
+    FlowInput {
+        name: "Autonomous PR & CI".into(),
+        description: "Plans, builds in parallel, opens and updates a pull request, loops on \
+                      review and CI failures, merges once checks pass, and syncs the local base \
+                      branch."
+            .into(),
+        nodes: vec![
+            node("plan", NodeKind::Agent, planner.map(|a| a.id.as_str()), &[]),
+            node("split_plan", NodeKind::DynamicFanout, None, &["plan"]),
+            build,
+            node("integrate", NodeKind::Integration, None, &["build"]),
+            open_pr,
+            node(
+                "review",
+                NodeKind::Agent,
+                reviewer.map(|a| a.id.as_str()),
+                &["open_pr"],
+            ),
+            review_check,
+            ci_merge,
+            ci_check,
+        ],
+        rework_edges: Vec::new(),
+        settings: FlowSettings {
+            mode: FlowMode::Automatic,
+            ..FlowSettings::default()
+        },
+    }
+}
+
 /// Seeds the starter roles into `store` if none exist yet.
 pub fn seed_roles(store: &Store) -> Result<()> {
     if !store.roles()?.is_empty() {
@@ -398,6 +507,23 @@ mod tests {
                 "{client:?}: {routing_issues:?}"
             );
             dynamic::check(&routing.nodes, &agents).unwrap();
+
+            let autonomous = template_autonomous_pr_ci(&agents);
+            let auto_issues = flow::validate(&autonomous, &agents);
+            assert!(
+                !flow::has_errors(&auto_issues),
+                "{client:?}: {auto_issues:?}"
+            );
+            dynamic::check(&autonomous.nodes, &agents).unwrap();
+            if client == Client::ClaudeCode {
+                let saved = store.create_flow(autonomous).unwrap();
+                let task = store
+                    .create_task(crate::store::tests::task_input("Autonomous"))
+                    .unwrap();
+                let vcs = crate::run::fake::ScriptedGit::default();
+                let prepared = crate::run::prepare(&store, &vcs, &task.id, &saved.id);
+                assert!(prepared.is_ok(), "{client:?}: {prepared:?}");
+            }
 
             let strict = ToolPolicy::default();
             let without_denied_paths = ToolPolicy {

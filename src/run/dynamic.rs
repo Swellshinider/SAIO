@@ -904,6 +904,7 @@ mod tests {
             base_commit: String::new(),
             base_branch: String::new(),
             branch: String::new(),
+            run_branch_created: false,
             nodes: states,
             rework_loops: vec![],
             condition_loops: Default::default(),

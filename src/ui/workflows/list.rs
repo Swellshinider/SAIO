@@ -31,6 +31,7 @@ pub(super) fn render_list(
                     let h_blank = h_new.clone();
                     let h_pbr = h_new.clone();
                     let h_route = h_new.clone();
+                    let h_auto = h_new.clone();
                     menu.item(
                         PopupMenuItem::new(loc.text("workflows.template.blank").to_owned())
                             .on_click(move |_, _, cx| {
@@ -64,6 +65,19 @@ pub(super) fn render_list(
                             h_route.update(cx, |app, cx| {
                                 let agents = app.agents().unwrap_or_default();
                                 let tpl = crate::defaults::template_conditional_routing(&agents);
+                                app.workflows_ui.open_template(tpl);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(
+                            loc.text("workflows.template.autonomous_pr_ci").to_owned(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            h_auto.update(cx, |app, cx| {
+                                let agents = app.agents().unwrap_or_default();
+                                let tpl = crate::defaults::template_autonomous_pr_ci(&agents);
                                 app.workflows_ui.open_template(tpl);
                                 cx.notify();
                             });

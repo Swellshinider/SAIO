@@ -39,6 +39,7 @@ use crate::model::{
     ThreadApprovalStatus, ThreadItemKind, ThreadStatus, WorkflowDefinition,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
+use crate::run::automation::{AutomationHandle, AutomationNotice};
 use crate::run::logs;
 use crate::run::thread::{ThreadLimits, ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
@@ -319,8 +320,9 @@ pub(crate) enum Quit {
 
 pub(crate) struct OpenedWorkspace {
     pub root: PathBuf,
-    /// `runner` and `threads` are declared before `workspace` so an implicit drop always stops
-    /// both workers before `.saio/lock` on `workspace` is released.
+    /// `automation`, `runner` and `threads` are declared before `workspace` so an implicit drop
+    /// always stops every worker before `.saio/lock` on `workspace` is released.
+    pub automation: crate::error::Result<AutomationHandle>,
     pub runner: crate::error::Result<Runner>,
     pub threads: crate::error::Result<ThreadSupervisor>,
     pub workspace: Box<Workspace>,
@@ -374,8 +376,9 @@ pub(crate) struct Screens {
 
 pub(crate) struct ProjectEntry {
     pub root: PathBuf,
-    /// The workers of the open project. Declared before `mode` so both stop first while
+    /// The workers of the open project. Declared before `mode` so all stop first while
     /// `.saio/lock` is still held: dropping them interrupts active runs and thread turns.
+    pub automation: Option<AutomationHandle>,
     pub runner: Option<Runner>,
     pub threads: Option<ThreadSupervisor>,
     pub mode: Mode,

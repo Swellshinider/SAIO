@@ -212,6 +212,9 @@ pub struct NodeState {
     pub dispatch: u32,
     #[serde(default)]
     pub agent_log_round: u32,
+    /// Outcome of CI checks for a `SourceControl` node (`Some(true)` passed, `Some(false)` failed).
+    #[serde(default)]
+    pub ci_passed: Option<bool>,
 }
 
 impl NodeState {
@@ -239,6 +242,7 @@ impl NodeState {
             agent_instances: Vec::new(),
             dispatch: 0,
             agent_log_round: 0,
+            ci_passed: None,
         }
     }
 
@@ -390,6 +394,10 @@ pub struct Run {
     /// The run branch, `saio/<task>-<run>`, which integration creates.
     #[serde(default)]
     pub branch: String,
+    /// Whether an `Integration` step has already created `branch` in this run,
+    /// so rework rounds build incrementally on top of it.
+    #[serde(default)]
+    pub run_branch_created: bool,
     pub nodes: Vec<NodeState>,
     /// Loops used by each entry of `flow.rework_edges`, in the same order.
     pub rework_loops: Vec<u32>,
@@ -507,12 +515,62 @@ pub enum EventKind {
     BranchPushed,
     PullRequestOpened,
     PullRequestMerged,
+    CiWaiting,
+    CiPassed,
+    CiFailed,
+    BaseBranchSynced,
     /// An agent asked the operator a question. The question itself is on the node.
     QuestionAsked,
     QuestionAnswered,
     QuestionDeclined,
     /// The operator let the agents stopped at their limit continue. The detail is by how much.
     LimitExtended,
+}
+
+impl EventKind {
+    /// The code of the event kind, as in the `runs.event.*` catalog keys.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::RunCreated => "run_created",
+            Self::RunStarted => "run_started",
+            Self::RunResumed => "run_resumed",
+            Self::RunInterrupted => "run_interrupted",
+            Self::AgentPaused => "agent_paused",
+            Self::AgentResumed => "agent_resumed",
+            Self::RunSucceeded => "run_succeeded",
+            Self::RunFailed => "run_failed",
+            Self::RunCancelled => "run_cancelled",
+            Self::NodeStarted => "node_started",
+            Self::NodeSucceeded => "node_succeeded",
+            Self::NodeFailed => "node_failed",
+            Self::NodeRetried => "node_retried",
+            Self::NodeBlocked => "node_blocked",
+            Self::NodeSkipped => "node_skipped",
+            Self::Rework => "rework",
+            Self::ApprovalRequested => "approval_requested",
+            Self::ApprovalApproved => "approval_approved",
+            Self::ApprovalRejected => "approval_rejected",
+            Self::PlanChangesRequested => "plan_changes_requested",
+            Self::ApprovalExpired => "approval_expired",
+            Self::ApprovalWithdrawn => "approval_withdrawn",
+            Self::BudgetWarning => "budget_warning",
+            Self::BudgetExceeded => "budget_exceeded",
+            Self::Warning => "warning",
+            Self::Drift => "drift",
+            Self::Reconciled => "reconciled",
+            Self::BranchPushed => "branch_pushed",
+            Self::PullRequestOpened => "pull_request_opened",
+            Self::PullRequestMerged => "pull_request_merged",
+            Self::CiWaiting => "ci_waiting",
+            Self::CiPassed => "ci_passed",
+            Self::CiFailed => "ci_failed",
+            Self::BaseBranchSynced => "base_branch_synced",
+            Self::QuestionAsked => "question_asked",
+            Self::QuestionAnswered => "question_answered",
+            Self::QuestionDeclined => "question_declined",
+            Self::LimitExtended => "limit_extended",
+        }
+    }
 }
 
 /// One entry of a run's audit trail. Append-only.

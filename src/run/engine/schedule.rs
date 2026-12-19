@@ -389,11 +389,16 @@ impl Engine {
                 run_id: run.id.clone(),
                 name: tree_name(&node.id, instance),
                 branch: Some(worker_branch(&run.id, &node.id, instance)),
-                // Later stages build on the run branch, the first on the base commit.
+                // Later stages, and rework rounds of writers once integration has created the
+                // run branch, build incrementally on `run.branch` instead of starting from scratch.
                 start: if recover_work {
                     Some(worker_branch(&run.id, &node.id, instance))
+                } else if after_integration(run, &node.id)
+                    || (run.run_branch_created && writes(&profile))
+                {
+                    Some(run.branch.clone())
                 } else {
-                    after_integration(run, &node.id).then(|| run.branch.clone())
+                    None
                 },
                 base: run.base_commit.clone(),
                 merge: Vec::new(),
@@ -455,6 +460,7 @@ impl Engine {
                 instance,
                 round: dispatch,
                 workdir: PathBuf::new(),
+                read_only_root: false,
                 timeout_seconds,
                 policy: job_policy,
                 prompt,
@@ -519,15 +525,15 @@ impl Engine {
         self.stage(flight, launch);
     }
 
-    /// The run branch, built in its own worktree from the base commit with every
-    /// upstream writer's branch merged in, in node order.
+    /// The run branch, built in its own worktree from the base commit (or resumed from
+    /// the existing run branch on rework rounds) with every upstream writer's branch merged in.
     fn launch_integration(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
         let round = self.begin_single(run, i, node)?;
         let tree = TreeSpec {
             run_id: run.id.clone(),
             name: tree_name(&node.id, 0),
             branch: Some(run.branch.clone()),
-            start: None,
+            start: run.run_branch_created.then(|| run.branch.clone()),
             base: run.base_commit.clone(),
             merge: writer_branches(run, &node.id),
         };
@@ -540,10 +546,15 @@ impl Engine {
     /// happened is not asked for again.
     fn launch_remote(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
         let round = self.begin_single(run, i, node)?;
+        let merge = match node.config.sc_action {
+            SourceControlAction::PublishPr => false,
+            SourceControlAction::WaitCiAndMerge => true,
+            SourceControlAction::Full => node.config.merge_pr,
+        };
         let launch = Launch::Remote {
             branch: run.branch.clone(),
             base: run.base_commit.clone(),
-            merge: node.config.merge_pr,
+            merge,
         };
         self.stage_single(run, node, round, launch);
         Ok(true)

@@ -52,8 +52,16 @@ impl SaioApp {
         let db = project::db_path(&root);
         let backend = (self.backend)(&root);
         let runner = Runner::spawn(&db, &self.app_db, backend.clone());
-        let threads = ThreadSupervisor::spawn(&db, &self.app_db, &root, backend);
-        self.attach_opened(index, workspace, runner, threads);
+        let threads = ThreadSupervisor::spawn(&db, &self.app_db, &root, backend.clone());
+        let wake = self.wake.clone();
+        let automation = AutomationHandle::start(
+            db,
+            self.app_db.clone(),
+            root,
+            backend,
+            Arc::new(move || wake.notify()),
+        );
+        self.attach_opened(index, workspace, runner, threads, automation);
         self.bump_search_revision();
     }
 
@@ -63,6 +71,7 @@ impl SaioApp {
         workspace: Workspace,
         runner: crate::error::Result<Runner>,
         threads: crate::error::Result<ThreadSupervisor>,
+        automation: crate::error::Result<AutomationHandle>,
     ) {
         let entry = &mut self.projects[index];
         if let Ok(now) = workspace.store.now() {
@@ -84,6 +93,12 @@ impl SaioApp {
                 threads.set_limits(ThreadLimits::from_registry(&self.registry));
                 entry.threads = Some(threads);
             }
+            Err(error) => self
+                .toasts
+                .push(ui::error_text(self.locale, &error), Tone::Danger),
+        }
+        match automation {
+            Ok(automation) => entry.automation = Some(automation),
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
@@ -210,9 +225,19 @@ impl SaioApp {
                         let db = project::db_path(&create_root);
                         let b = (backend)(&create_root);
                         let runner = Runner::spawn(&db, &app_db, b.clone());
-                        let threads = ThreadSupervisor::spawn(&db, &app_db, &create_root, b);
+                        let threads =
+                            ThreadSupervisor::spawn(&db, &app_db, &create_root, b.clone());
+                        let wake_auto = wake.clone();
+                        let automation = AutomationHandle::start(
+                            db,
+                            app_db.clone(),
+                            create_root.clone(),
+                            b,
+                            Arc::new(move || wake_auto.notify()),
+                        );
                         OpenOutcome::Opened(Box::new(OpenedWorkspace {
                             root: create_root,
+                            automation,
                             runner,
                             threads,
                             workspace: Box::new(workspace),
@@ -274,9 +299,19 @@ impl SaioApp {
                                     let db = project::db_path(&canon);
                                     let b = (backend)(&canon);
                                     let runner = Runner::spawn(&db, &app_db, b.clone());
-                                    let threads = ThreadSupervisor::spawn(&db, &app_db, &canon, b);
+                                    let threads =
+                                        ThreadSupervisor::spawn(&db, &app_db, &canon, b.clone());
+                                    let wake_auto = wake.clone();
+                                    let automation = AutomationHandle::start(
+                                        db,
+                                        app_db.clone(),
+                                        canon.clone(),
+                                        b,
+                                        Arc::new(move || wake_auto.notify()),
+                                    );
                                     OpenOutcome::Opened(Box::new(OpenedWorkspace {
                                         root: canon,
+                                        automation,
                                         runner,
                                         threads,
                                         workspace: Box::new(workspace),
@@ -468,6 +503,7 @@ impl SaioApp {
                 Ok(OpenOutcome::Opened(opened)) => {
                     let OpenedWorkspace {
                         root,
+                        automation,
                         runner,
                         threads,
                         workspace,
@@ -488,7 +524,7 @@ impl SaioApp {
                             if was_selected || other_selected {
                                 self.selected = Some(root);
                             }
-                            self.attach_opened(i, *workspace, runner, threads);
+                            self.attach_opened(i, *workspace, runner, threads, automation);
                             self.bump_search_revision();
                             self.save_session();
                             i += 1;
@@ -496,6 +532,7 @@ impl SaioApp {
                         }
                         let wake = self.wake.clone();
                         thread::spawn(move || {
+                            drop(automation);
                             drop(runner);
                             drop(threads);
                             drop(workspace);
@@ -512,7 +549,7 @@ impl SaioApp {
                     if was_selected {
                         self.selected = Some(root);
                     }
-                    self.attach_opened(i, *workspace, runner, threads);
+                    self.attach_opened(i, *workspace, runner, threads, automation);
                     self.bump_search_revision();
                     self.save_session();
                     i += 1;

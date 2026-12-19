@@ -1,6 +1,7 @@
 //! Domain types. They serialize to the JSON stored in `.saio/saio.db`.
 
 mod agents;
+mod automation;
 mod flows;
 mod instructions;
 mod providers;
@@ -9,6 +10,7 @@ mod skills;
 mod threads;
 
 pub use agents::*;
+pub use automation::*;
 pub use flows::*;
 pub use instructions::*;
 pub use providers::*;

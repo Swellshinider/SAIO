@@ -828,3 +828,80 @@ fn condition_decision_shows_its_branch_label_in_dynamic_steps() {
     let view = steps.iter().find(|v| v.node_id == "review_check").unwrap();
     assert_eq!(view.decision.as_deref(), Some("Decision: Needs fixes"));
 }
+
+#[test]
+fn ci_and_base_sync_events_and_automation_labels_translate_cleanly() {
+    let loc = Locale::English;
+    for kind in [
+        EventKind::CiWaiting,
+        EventKind::CiPassed,
+        EventKind::CiFailed,
+        EventKind::BaseBranchSynced,
+    ] {
+        let key = format!("runs.event.{}", kind.key());
+        assert_ne!(loc.text(&key), key);
+    }
+    for code in ["ci_failed", "ci_timeout", "ci_check_failed"] {
+        let key = format!("runs.code.{code}");
+        assert_ne!(loc.text(&key), key);
+    }
+    assert_ne!(
+        event_detail(loc, EventKind::BaseBranchSynced, "updated"),
+        "updated"
+    );
+    assert_ne!(
+        event_detail(loc, EventKind::BaseBranchSynced, "up_to_date"),
+        "up_to_date"
+    );
+    for note in [
+        "base_sync_skipped_dirty",
+        "base_sync_diverged",
+        "base_sync_detached",
+    ] {
+        assert_ne!(event_detail(loc, EventKind::Warning, note), note);
+    }
+    assert_eq!(
+        event_detail(loc, EventKind::Warning, "git_failed"),
+        loc.text("runs.code.git_failed")
+    );
+
+    assert_eq!(
+        automation::status_badge(loc, &AutomationPhase::Stopped),
+        (Tone::Neutral, "Stopped".to_owned())
+    );
+    assert_eq!(
+        automation::status_badge(
+            loc,
+            &AutomationPhase::Waiting {
+                next_check_in_secs: 125
+            }
+        ),
+        (Tone::Info, "Waiting · 3m".to_owned())
+    );
+    assert_eq!(
+        automation::status_badge(loc, &AutomationPhase::Picking),
+        (Tone::Info, "Picking task…".to_owned())
+    );
+    assert!(
+        automation::paused_notice(loc, "reopened").contains("Click Resume to continue"),
+        "reopened pause notice should instruct operator to click Resume"
+    );
+    assert_ne!(automation::paused_notice(loc, "run_failed"), "run_failed");
+    assert_ne!(
+        automation::paused_notice(loc, "run_awaiting_approval"),
+        "run_awaiting_approval"
+    );
+    assert_ne!(
+        automation::paused_notice(loc, "run_cancelled"),
+        "run_cancelled"
+    );
+    assert_ne!(automation::paused_notice(loc, "operator"), "operator");
+    assert!(
+        automation::reason_text(loc, "priority:high").contains("High"),
+        "priority reason should translate priority label"
+    );
+    assert_eq!(
+        automation::outcome_badge(loc, "done"),
+        (Tone::Success, "Done".to_owned())
+    );
+}

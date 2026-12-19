@@ -18,7 +18,10 @@ use std::time::Duration;
 
 use super::process::{self, End, Spec, normal};
 use super::session::{default_redactor, sanitize_line, sanitize_multiline};
-use super::{Author, ChangedFile, Changes, Failure, FileDiff, Merged, Repo, TreeSpec, Vcs};
+use super::{
+    Author, ChangedFile, Changes, Failure, FileDiff, Merged, PrChecksStatus, Repo, SyncOutcome,
+    TreeSpec, Vcs,
+};
 use crate::model::{FileChangeKind, MergeMethod, ToolPolicy};
 
 mod config;
@@ -27,9 +30,9 @@ mod names;
 mod vcs;
 
 use config::{
-    config_args, is_helper_key, parse_merge_target, parse_merged_at, parse_pull_requests,
-    pr_create_args, pr_list_args, pr_merge_args, pr_merge_lookup_args, pr_merged_args, repo_pairs,
-    safe_driver,
+    config_args, is_helper_key, parse_merge_target, parse_merged_at, parse_pr_checks,
+    parse_pull_requests, pr_checks_args, pr_create_args, pr_list_args, pr_merge_args,
+    pr_merge_lookup_args, pr_merged_args, repo_pairs, safe_driver,
 };
 use names::is_commit_id;
 pub use names::{
@@ -46,7 +49,7 @@ const PROTOCOLS: &str = "file:https:http:ssh";
 
 /// Commands that can reach what the repository's own configuration defines:
 /// a filter, a merge driver, a credential helper.
-const CHECKED: [&str; 13] = [
+const CHECKED: [&str; 14] = [
     "credential",
     "worktree",
     "add",
@@ -55,6 +58,7 @@ const CHECKED: [&str; 13] = [
     "merge-tree",
     "reset",
     "commit",
+    "fetch",
     "ls-remote",
     "push",
     "diff",

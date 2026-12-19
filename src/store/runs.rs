@@ -19,6 +19,17 @@ impl Store {
         self.list(RUN)
     }
 
+    /// Every stored run id in this project, without decoding JSON.
+    pub fn run_ids(&self) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare("SELECT id FROM docs WHERE kind = ?1")?;
+        let rows = statement.query_map(params![RUN], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
     pub fn run(&self, id: &str) -> Result<Run> {
         let mut run: Run = self.get(RUN, id)?;
         for node in &mut run.nodes {

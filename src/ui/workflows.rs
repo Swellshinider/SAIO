@@ -32,8 +32,8 @@ use crate::flow::{self, FlowIssue, Severity};
 use crate::i18n::Locale;
 use crate::model::{
     AgentProfile, ConditionMode, ConditionRule, FailureAction, FlowInput, FlowMode, FlowNode,
-    FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, Spawn, SpawnPolicy,
-    WorkflowDefinition, clamp_position,
+    FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, SourceControlAction, Spawn,
+    SpawnPolicy, WorkflowDefinition, clamp_position,
 };
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -76,6 +76,8 @@ pub(super) struct StepInputs {
     pub(super) timeout: Entity<InputState>,
     pub(super) max_retries: Entity<InputState>,
     pub(super) expiry: Entity<InputState>,
+    pub(super) ci_poll_seconds: Entity<InputState>,
+    pub(super) ci_timeout_minutes: Entity<InputState>,
     pub(super) commands: Entity<TextareaState>,
     pub(super) options: Entity<TextareaState>,
     pub(super) criteria: Entity<TextareaState>,

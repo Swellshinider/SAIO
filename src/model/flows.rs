@@ -206,8 +206,41 @@ pub struct OnFailure {
     pub max_retries: u32,
 }
 
+fn default_ci_poll_seconds() -> u32 {
+    30
+}
+
+fn default_ci_timeout_minutes() -> u32 {
+    30
+}
+
+/// Which stage of remote publishing a `SourceControl` step performs.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceControlAction {
+    /// Push, open PR, and (when `merge_pr`) optionally wait for CI, merge, and sync base.
+    #[default]
+    Full,
+    /// Push the run branch and open a PR if none exists yet (updates the PR on rework rounds).
+    PublishPr,
+    /// Wait for CI checks, merge the PR, and optionally fast-forward the local base branch.
+    WaitCiAndMerge,
+}
+
+impl SourceControlAction {
+    pub const ALL: [Self; 3] = [Self::Full, Self::PublishPr, Self::WaitCiAndMerge];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::PublishPr => "publish_pr",
+            Self::WaitCiAndMerge => "wait_ci_and_merge",
+        }
+    }
+}
+
 /// Kind-specific fields: approval expiry, test commands, decision options.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeConfig {
     pub expiry_hours: Option<u32>,
     pub commands: Vec<String>,
@@ -224,9 +257,44 @@ pub struct NodeConfig {
     /// How a source control step merges its pull request.
     #[serde(default)]
     pub merge_method: MergeMethod,
+    /// Which source control stage this step performs (`full`, `publish_pr`, `wait_ci_and_merge`).
+    #[serde(default)]
+    pub sc_action: SourceControlAction,
+    /// Wait for GitHub pull request CI checks to pass before merging.
+    #[serde(default)]
+    pub wait_for_ci: bool,
+    /// Seconds between `gh pr checks` polls while waiting for CI.
+    #[serde(default = "default_ci_poll_seconds")]
+    pub ci_poll_seconds: u32,
+    /// Maximum minutes to wait for CI checks before timing out.
+    #[serde(default = "default_ci_timeout_minutes")]
+    pub ci_timeout_minutes: u32,
+    /// Fast-forward the local base branch from the remote after merging the pull request.
+    #[serde(default)]
+    pub update_base_branch: bool,
     /// Condition routing configuration for `NodeKind::Condition`.
     #[serde(default)]
     pub condition: ConditionConfig,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            expiry_hours: None,
+            commands: Vec::new(),
+            options: Vec::new(),
+            skip_approval: false,
+            merge_pr: false,
+            force_push: false,
+            merge_method: MergeMethod::default(),
+            sc_action: SourceControlAction::default(),
+            wait_for_ci: false,
+            ci_poll_seconds: default_ci_poll_seconds(),
+            ci_timeout_minutes: default_ci_timeout_minutes(),
+            update_base_branch: false,
+            condition: ConditionConfig::default(),
+        }
+    }
 }
 
 /// How `gh` merges a pull request.

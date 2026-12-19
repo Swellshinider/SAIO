@@ -68,13 +68,17 @@ trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
 
 ## Lo que puedes hacer
 
-- **Conversar con un agente** sobre una copia aparte de tu proyecto, revisar cada archivo
-  modificado y luego hacer commit, merge o abrir un pull request.
+- **Conversar con un agente** sobre una copia aparte de tu proyecto — usa el modo `/plan` para
+  inspeccionar y aprobar un enfoque antes de editar, revisar cada archivo modificado y luego
+  hacer commit, merge o abrir un pull request.
 - **Decidir hasta dónde llegan los agentes:** el permiso de push se define por agente, y cada
-  paso del flujo de trabajo define si hace push, abre y hace merge del pull request con o sin
-  tu aprobación.
-- **Encargar una tarea a un equipo de agentes** y seguir la ejecución: pasos, registros, costo
-  y preguntas.
+  paso del flujo de trabajo define si hace push, abre un pull request, espera las comprobaciones
+  de CI, hace merge y sincroniza la rama base local con o sin tu aprobación.
+- **Encargar una tarea a un equipo de agentes** con ramificación visual **Condición (IF)** y
+  bucles de retrabajo, y seguir la ejecución: pasos, registros, costo y preguntas.
+- **Ejecutar automatización de tareas local por proyecto:** elige tareas abiertas por prioridad
+  o con un Selector de tareas por IA de solo lectura y ejecuta tu flujo de PR/CI automáticamente
+  (se mantiene en pausa al reabrir hasta que haces clic en Reanudar).
 - **Trabajar en varios proyectos** en una sola ventana, cada uno con sus propias tareas.
 - **Reutilizar agentes, roles, flujos de trabajo, habilidades e instrucciones** entre proyectos,
   con estimaciones de tokens y límites y herramientas por proyecto.

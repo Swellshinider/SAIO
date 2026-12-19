@@ -19,12 +19,16 @@ pub const PLAN: &str = "PlanReport.v1";
 pub const WORKER: &str = "WorkerReport.v1";
 pub const REVIEW: &str = "ReviewReport.v1";
 pub const DECISION: &str = "DecisionReport.v1";
+pub const TASK_PICK: &str = "TaskPickReport.v1";
 pub const TEST: &str = "TestReport.v1";
 
 /// The most instances a decision may ask for. A bigger number is an invalid report.
 pub const MAX_DECISION_COUNT: u32 = 32;
 /// The most characters the `reason` of a decision may have.
 pub const MAX_DECISION_REASON: usize = 512;
+/// The most characters the `reason` of a task pick may have.
+pub const MAX_TASK_PICK_REASON: usize = 512;
+const MAX_TASK_PICK_ID: usize = 128;
 
 /// The most characters of a question an agent may ask, which are cut there, and of an answer
 /// the operator may give, which is refused past it.
@@ -87,6 +91,17 @@ pub struct DecisionReport {
     pub reason: String,
 }
 
+/// What the read-only AI Task Picker returns when selecting the next Open task.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPickReport {
+    pub version: String,
+    /// Id of an existing Open task, or empty string `""` if no task should run now.
+    pub task_id: String,
+    /// Short explanation (<= 512 chars).
+    pub reason: String,
+}
+
 /// What a `TestPipeline` node records. SAIO writes it, no client does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,6 +143,7 @@ pub enum Report {
     Worker(WorkerReport),
     Review(ReviewReport),
     Decision(DecisionReport),
+    TaskPick(TaskPickReport),
 }
 
 impl Report {
@@ -181,6 +197,11 @@ impl Report {
                 count: r.count,
                 reason: f(&r.reason),
             }),
+            Self::TaskPick(r) => Self::TaskPick(TaskPickReport {
+                version: r.version.clone(),
+                task_id: f(&r.task_id),
+                reason: f(&r.reason),
+            }),
         }
     }
 
@@ -191,6 +212,7 @@ impl Report {
             Self::Worker(r) => serde_json::to_string(r),
             Self::Review(r) => serde_json::to_string(r),
             Self::Decision(r) => serde_json::to_string(r),
+            Self::TaskPick(r) => serde_json::to_string(r),
         };
         text.unwrap_or_default()
     }
@@ -200,7 +222,7 @@ impl Report {
 /// `output_schema` is free-form: the client is given no schema and its final
 /// message is kept as text.
 pub fn known(name: &str) -> bool {
-    [PLAN, WORKER, REVIEW, DECISION].contains(&name)
+    [PLAN, WORKER, REVIEW, DECISION, TASK_PICK].contains(&name)
 }
 
 /// The text of a report, without the code fence a model sometimes wraps it in.
@@ -230,6 +252,7 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
         WORKER => Report::Worker(read(text)?),
         REVIEW => Report::Review(read(text)?),
         DECISION => Report::Decision(read(text)?),
+        TASK_PICK => Report::TaskPick(read(text)?),
         _ => return Err(INVALID),
     };
     let (version, in_bounds) = match &report {
@@ -239,6 +262,11 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
         Report::Decision(r) => (
             &r.version,
             r.count <= MAX_DECISION_COUNT && r.reason.chars().count() <= MAX_DECISION_REASON,
+        ),
+        Report::TaskPick(r) => (
+            &r.version,
+            r.task_id.chars().count() <= MAX_TASK_PICK_ID
+                && r.reason.chars().count() <= MAX_TASK_PICK_REASON,
         ),
     };
     if version == name && in_bounds {
@@ -292,6 +320,7 @@ pub fn read_asking(name: &str, text: &str) -> Result<Asked, &'static str> {
                 WORKER => read::<WorkerReport>(text),
                 REVIEW => read::<ReviewReport>(text),
                 DECISION => read::<DecisionReport>(text),
+                TASK_PICK => read::<TaskPickReport>(text),
                 _ => Err(INVALID),
             }
         }
@@ -448,6 +477,23 @@ pub fn schema(name: &str) -> Option<Value> {
                 json!({"type": "string", "description": "Why, in at most 512 characters."}),
             ),
         ]),
+        TASK_PICK => object(vec![
+            ("version", version(TASK_PICK)),
+            (
+                "task_id",
+                json!({
+                    "type": "string",
+                    "description": "Id of one existing Open task to run next, or empty string \"\" if no task should run now."
+                }),
+            ),
+            (
+                "reason",
+                json!({
+                    "type": "string",
+                    "description": "Short explanation of why this task was picked (or none), in at most 512 characters."
+                }),
+            ),
+        ]),
         _ => return None,
     })
 }
@@ -483,6 +529,14 @@ mod tests {
             choice: "split".into(),
             count: 3,
             reason: "Three parts".into(),
+        }
+    }
+
+    fn task_pick() -> TaskPickReport {
+        TaskPickReport {
+            version: TASK_PICK.into(),
+            task_id: "t-0123456789abcdef".into(),
+            reason: "Highest impact bug".into(),
         }
     }
 
@@ -542,6 +596,7 @@ mod tests {
                 serde_json::to_value(review(Verdict::ChangesRequested)).unwrap(),
             ),
             (DECISION, serde_json::to_value(decision()).unwrap()),
+            (TASK_PICK, serde_json::to_value(task_pick()).unwrap()),
         ];
         for (name, sample) in samples {
             let schema = schema(name).unwrap();
@@ -746,14 +801,14 @@ mod tests {
         let envelope = format!(r#"{{"question": null, "report": {text}}}"#);
         assert_eq!(read_asking(TEST, &envelope), Err("invalid_report"));
         // Nor can it pass the report off as one of the agent reports.
-        for name in [PLAN, WORKER, REVIEW, DECISION] {
+        for name in [PLAN, WORKER, REVIEW, DECISION, TASK_PICK] {
             assert_eq!(validate(name, &text), Err("invalid_report"), "{name}");
         }
     }
 
     #[test]
     fn the_asking_schema_wraps_the_report_and_requires_both_fields() {
-        for name in [PLAN, WORKER, REVIEW, DECISION, "free"] {
+        for name in [PLAN, WORKER, REVIEW, DECISION, TASK_PICK, "free"] {
             let schema = asking_schema(name);
             assert_eq!(schema["required"], json!(["question", "report"]), "{name}");
             assert_eq!(schema["additionalProperties"], json!(false), "{name}");
@@ -865,5 +920,59 @@ mod tests {
             panic!("a question");
         };
         assert_eq!(q.chars().count(), MAX_QUESTION);
+    }
+
+    #[test]
+    fn a_task_pick_report_is_validated_bounded_and_redacted() {
+        let pick = task_pick();
+        let text = serde_json::to_string(&pick).unwrap();
+        let report = validate(TASK_PICK, &text).unwrap();
+        assert_eq!(report, Report::TaskPick(pick.clone()));
+        assert_eq!(report.verdict(), None);
+        assert_eq!(validate(TASK_PICK, &report.to_json()), Ok(report.clone()));
+
+        // Empty task_id is valid (means no task ready).
+        let empty = TaskPickReport {
+            version: TASK_PICK.into(),
+            task_id: String::new(),
+            reason: "All blocked".into(),
+        };
+        assert_eq!(
+            validate(TASK_PICK, &serde_json::to_string(&empty).unwrap()),
+            Ok(Report::TaskPick(empty))
+        );
+
+        // Reason is bounded to MAX_TASK_PICK_REASON characters.
+        let mut long = pick.clone();
+        long.reason = "é".repeat(MAX_TASK_PICK_REASON);
+        assert!(validate(TASK_PICK, &serde_json::to_string(&long).unwrap()).is_ok());
+        long.reason.push('x');
+        assert_eq!(
+            validate(TASK_PICK, &serde_json::to_string(&long).unwrap()),
+            Err("invalid_report")
+        );
+
+        // Unknown fields and wrong version are rejected.
+        let mut extra = serde_json::to_value(&pick).unwrap();
+        extra["extra"] = json!(true);
+        assert_eq!(
+            validate(TASK_PICK, &extra.to_string()),
+            Err("invalid_report")
+        );
+
+        let mut wrong_ver = pick.clone();
+        wrong_ver.version = DECISION.into();
+        assert_eq!(
+            validate(TASK_PICK, &serde_json::to_string(&wrong_ver).unwrap()),
+            Err("invalid_report")
+        );
+
+        // Redaction applies to task_id and reason, preserving version.
+        let Report::TaskPick(redacted) = report.redacted(&|s| s.to_uppercase()) else {
+            panic!("task pick");
+        };
+        assert_eq!(redacted.version, TASK_PICK);
+        assert_eq!(redacted.task_id, "T-0123456789ABCDEF");
+        assert_eq!(redacted.reason, "HIGHEST IMPACT BUG");
     }
 }

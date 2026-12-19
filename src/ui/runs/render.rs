@@ -316,6 +316,7 @@ pub fn render(
     };
 
     sync_entities(app, index, window, cx);
+    automation::sync_entities(app, index, window, cx);
 
     let starting = app.projects[index]
         .runner
@@ -361,6 +362,7 @@ pub fn render(
         let inspector_open = app.inspector_open;
 
         let top_bar = render_run_top_bar(&run, others, starting, inspector_open, &root, locale, cx);
+        let auto_card = automation::render_card(app, index, &root, locale, cx);
 
         let stream_pane = render_stream_column(
             app,
@@ -418,8 +420,11 @@ pub fn render(
 
         page = page
             .child(top_bar)
+            .child(auto_card)
             .child(div().flex_1().min_h_0().w_full().child(workspace));
     } else {
+        let auto_card = automation::render_card(app, index, &root, locale, cx);
+        page = page.child(auto_card);
         let root_home = root.to_path_buf();
         let cta = has_runner.then(|| {
             Button::new("runs-empty-start")

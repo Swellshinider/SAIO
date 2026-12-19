@@ -277,10 +277,18 @@ fn async_open_create_duplicate_folder_pick_and_close_while_opening(cx: &mut Test
         let b = (app.backend)(&closing_root);
         let db = project::db_path(&closing_root);
         let runner = Runner::spawn(&db, &app.app_db, b.clone());
-        let threads = ThreadSupervisor::spawn(&db, &app.app_db, &closing_root, b);
+        let threads = ThreadSupervisor::spawn(&db, &app.app_db, &closing_root, b.clone());
+        let automation = AutomationHandle::start(
+            db,
+            app.app_db.clone(),
+            closing_root.clone(),
+            b,
+            Arc::new(|| {}),
+        );
         tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
             root: closing_root.clone(),
             workspace: Box::new(ws),
+            automation,
             runner,
             threads,
         })))
@@ -398,9 +406,12 @@ fn lifecycle_guards_cover_quit_closing_duplicate_active_run_and_stale_flow(
         let b = (app.backend)(&root_b);
         let db_b = project::db_path(&root_b);
         let runner_b = Runner::spawn(&db_b, &app.app_db, b.clone());
-        let threads_b = ThreadSupervisor::spawn(&db_b, &app.app_db, &root_b, b);
+        let threads_b = ThreadSupervisor::spawn(&db_b, &app.app_db, &root_b, b.clone());
+        let automation_b =
+            AutomationHandle::start(db_b, app.app_db.clone(), root_b.clone(), b, Arc::new(|| {}));
         tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
             root: root_b.clone(),
+            automation: automation_b,
             runner: runner_b,
             threads: threads_b,
             workspace: Box::new(ws_b),
