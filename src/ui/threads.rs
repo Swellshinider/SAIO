@@ -234,7 +234,7 @@ impl Default for State {
             prompt_attachments: Vec::new(),
             selected_profile: None,
             model_override: None,
-            location: ExecutionLocation::Worktree,
+            location: ExecutionLocation::Local,
             selected_task: None,
             selected_flow: None,
             draft_skill_overrides: ThreadSkillOverrides::default(),

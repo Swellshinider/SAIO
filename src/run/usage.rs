@@ -164,6 +164,10 @@ fn claude(reply: &Value) -> Query {
     if usage["rate_limits_available"] != true {
         return Err(UNAVAILABLE);
     }
+    // The client has a subscription but could not fetch its limits this time.
+    if !usage["rate_limits"].is_object() {
+        return Err(FAILED);
+    }
     let windows = [
         ("five_hour", None, FIVE_HOURS),
         ("seven_day", None, WEEK),
@@ -318,6 +322,9 @@ mod tests {
     fn an_answer_without_limits_is_unavailable() {
         let api_key = json!({"response": {"response": {"rate_limits_available": false}}});
         assert_eq!(claude(&api_key), Err(UNAVAILABLE));
+        let not_fetched = json!({"response": {"response":
+            {"rate_limits_available": true, "rate_limits": null}}});
+        assert_eq!(claude(&not_fetched), Err(FAILED));
         let unsupported = json!({"response": {"subtype": "error", "error": "unknown"}});
         assert_eq!(claude(&unsupported), Err(UNAVAILABLE));
         let error = json!({"id": 2, "error": {"code": -32600}});

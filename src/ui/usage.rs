@@ -169,11 +169,17 @@ pub(super) fn section(
         column = column.child(note(locale.text("providers.usage.never").to_owned()));
     }
     if let Some(code) = app.providers_ui.usage_error(&provider.id) {
-        column = column.child(theme::notice(
-            Tone::Warning,
-            locale.text(&format!("error.{code}")).to_owned(),
-            cx,
-        ));
+        column = column.child(if provider.usage.is_some() {
+            // The bars above still say something: a note, not an alarm.
+            note(locale.text("providers.usage.stale").to_owned()).into_any_element()
+        } else {
+            theme::notice(
+                Tone::Warning,
+                locale.text(&format!("error.{code}")).to_owned(),
+                cx,
+            )
+            .into_any_element()
+        });
     }
     column
 }

@@ -13,6 +13,7 @@
   "providers.usage.title": "Subscription usage",
   "providers.usage.refresh": "Refresh",
   "providers.usage.never": "Not checked yet.",
+  "providers.usage.stale": "Could not refresh. Showing the last check; make sure the client is still signed in.",
   "providers.usage.weekly": "Weekly limit",
   "providers.usage.days": "{n} d limit",
   "providers.usage.hours": "{n} h limit",

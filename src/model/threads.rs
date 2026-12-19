@@ -49,8 +49,8 @@ impl PermissionMode {
     }
 }
 
-/// Where an interactive thread runs: an isolated Git worktree (default) or directly in the
-/// project checkout (`Local`, requires explicit choice and allows one active Local turn per project).
+/// Where an interactive thread runs: an isolated Git worktree or directly in the project
+/// checkout (`Local`, preselected by the composer, one active Local turn per project).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionLocation {

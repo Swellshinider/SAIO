@@ -13,6 +13,7 @@
   "providers.usage.title": "Uso da assinatura",
   "providers.usage.refresh": "Atualizar",
   "providers.usage.never": "Ainda não verificado.",
+  "providers.usage.stale": "Não foi possível atualizar. Mostrando a última verificação; confira se o cliente continua com login.",
   "providers.usage.weekly": "Limite semanal",
   "providers.usage.days": "Limite de {n} d",
   "providers.usage.hours": "Limite de {n} h",

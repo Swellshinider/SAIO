@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::model::{Model, Provider, ProviderKind, ProviderStatus};
+use crate::run::process;
 
 struct Entry {
     id: &'static str,
@@ -269,26 +270,25 @@ pub fn spawn_check(provider_id: &str, endpoint: Option<&str>) -> mpsc::Receiver<
 }
 
 fn check_client(command: &str) -> (ProviderStatus, Option<String>) {
-    run_version(&mut client_command(command), TIMEOUT)
+    match client_command(command) {
+        Some(mut process) => run_version(&mut process, TIMEOUT),
+        None => (ProviderStatus::Unavailable, None),
+    }
 }
 
 /// `<client> --version`, run from a neutral folder. The project folder is untrusted
-/// (it may hold a `claude.cmd` of its own), so the client is found only on the PATH.
-fn client_command(name: &str) -> Command {
-    let mut process = if cfg!(windows) {
-        // npm-installed clients are `.cmd` shims, which only the shell resolves.
-        let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-        let mut p = Command::new(shell);
-        p.args(["/D", "/C", name, "--version"]);
-        p.env("NoDefaultCurrentDirectoryInExePath", "1");
-        p
-    } else {
-        let mut p = Command::new(name);
-        p.arg("--version");
-        p
-    };
-    process.current_dir(std::env::temp_dir());
-    process
+/// (it may hold a `claude.cmd` of its own), so the client is found only on the PATH, as the
+/// runner finds it: the version shown is the one that runs.
+fn client_command(name: &str) -> Option<Command> {
+    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, &[]);
+    let program = process::find_program(&dirs, name)?;
+    // `Command` starts a `.cmd` shim through `cmd.exe` itself.
+    let mut command = Command::new(program.path);
+    command
+        .arg("--version")
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .current_dir(std::env::temp_dir());
+    Some(command)
 }
 
 /// Runs `process`, waiting at most `timeout`. Success with output means `Available`.
@@ -489,21 +489,15 @@ mod tests {
     }
 
     #[test]
-    fn the_client_runs_from_a_neutral_folder() {
-        let process = client_command("claude");
+    fn the_client_is_found_on_the_path_and_runs_from_a_neutral_folder() {
+        // `cargo test` puts cargo on the PATH.
+        let process = client_command("cargo").expect("cargo on the PATH");
+        assert!(std::path::Path::new(process.get_program()).is_absolute());
         assert_eq!(
             process.get_current_dir(),
             Some(std::env::temp_dir().as_path())
         );
-        if cfg!(windows) {
-            // No lookup in the folder the user launched SAIO from, and no AutoRun.
-            let args: Vec<_> = process.get_args().collect();
-            assert_eq!(args[..2], ["/D", "/C"]);
-            let env = process
-                .get_envs()
-                .find(|(name, _)| *name == "NoDefaultCurrentDirectoryInExePath");
-            assert_eq!(env.and_then(|(_, value)| value), Some("1".as_ref()));
-        }
+        assert!(client_command("saio-definitely-not-installed").is_none());
     }
 
     #[test]
