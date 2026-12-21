@@ -14,6 +14,7 @@ use crate::store::tests::{agent_input, memory, task_input};
 
 mod approvals;
 mod autonomous_pr;
+mod bloco_a;
 mod conditions;
 mod dynamic_nodes;
 mod instructions;
@@ -705,7 +706,7 @@ impl Rig {
                 Error::Validation(code) => code,
                 _ => "other",
             }),
-            Notice::Changed(_) | Notice::ThreadRunStarted { .. } => None,
+            Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
         })
     }
 

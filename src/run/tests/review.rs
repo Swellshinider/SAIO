@@ -69,6 +69,8 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
     let launch = engine::Launch::Agent {
         job: Box::new(job),
         tree: tree.clone(),
+        workspace_mode: WorkspaceMode::GitWorktree,
+        file_output: FileOutputPolicy::default(),
         commit: None,
         continuation: None,
     };
@@ -85,6 +87,7 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
             cancel: Arc::new(AtomicBool::new(true)),
         },
         tree,
+        workspace_mode: WorkspaceMode::GitWorktree,
     };
     let outcome = engine::execute(&*rig.fake, &*vcs, tests, &stopped);
     assert!(matches!(outcome, Outcome::Tests(Err("cancelled"))));

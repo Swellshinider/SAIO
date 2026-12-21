@@ -337,12 +337,154 @@ pub struct PlanRevision {
     pub previous_reports: Vec<String>,
 }
 
-/// One execution of a workflow on a task. It carries a snapshot of everything
+/// How a run isolates agent and test working directories.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    GitWorktree,
+    DirectorySnapshot,
+}
+
+/// What started a workflow run.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTriggerKind {
+    #[default]
+    Manual,
+    Schedule,
+    FileWatch,
+    TaskEvent,
+    GitEvent,
+    FlowCompleted,
+}
+
+/// Provenance recorded on a run when it starts (manual, schedule, file watch, etc.).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RunTriggerMeta {
+    pub kind: RunTriggerKind,
+    pub label: String,
+    pub source_run_id: Option<String>,
+    /// Workflow ids already visited in a chain of `FlowCompleted` triggers.
+    pub chain: Vec<String>,
+}
+
+/// State of a file produced or modified by a node outside Git integration.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileWriteStatus {
+    #[default]
+    RunOnly,
+    Applied,
+    AwaitingReview,
+    Conflict,
+    KeptOriginal,
+    KeptBoth,
+    Rejected,
+}
+
+/// One file produced by a step (stored in `.saio/runs/<run_id>/` artifacts/conflicts).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingFileWrite {
+    pub node_id: String,
+    pub rel_path: String,
+    /// SHA-256 of the project file at snapshot time (`None` when the file did not exist).
+    #[serde(default)]
+    pub baseline_sha256: Option<String>,
+    pub proposed_sha256: String,
+    /// Relative path under `.saio/runs/<run_id>/` holding the proposed output.
+    pub artifact_rel_path: String,
+    /// Relative path under `.saio/runs/<run_id>/` preserved when a conflict occurred.
+    #[serde(default)]
+    pub conflict_rel_path: Option<String>,
+    /// Bounded, sanitized, redacted unified diff.
+    #[serde(default)]
+    pub diff: String,
+    pub status: FileWriteStatus,
+}
+
+/// Operator decision when resolving a file write conflict.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileConflictResolution {
+    Replace,
+    KeepCurrent,
+    KeepBoth,
+}
+
+/// Serializable task target stored inside a persistent queue entry.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QueuedTaskSource {
+    #[default]
+    None,
+    Existing {
+        task_id: String,
+    },
+}
+
+/// Serializable thread target stored inside a persistent queue entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QueuedThreadTarget {
+    Existing {
+        thread_id: String,
+    },
+    New {
+        profile_id: String,
+        title: Option<String>,
+        location: ExecutionLocation,
+    },
+}
+
+/// One persisted run request waiting for a project or workflow concurrency slot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RunQueueEntry {
+    pub id: String,
+    pub seq: u64,
+    pub flow_id: String,
+    /// Pinned workflow version resolved when the request was enqueued.
+    pub flow_version: u32,
+    #[serde(default)]
+    pub task: QueuedTaskSource,
+    #[serde(default)]
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub trigger: RunTriggerMeta,
+    #[serde(default)]
+    pub thread_target: Option<QueuedThreadTarget>,
+    /// When set, this queue entry resumes an interrupted run instead of creating a new one.
+    #[serde(default)]
+    pub resume_run_id: Option<String>,
+    pub enqueued_at: Iso8601,
+}
+
+/// Persisted pause state of the project's run queue (starts paused when reopening with items).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct QueueState {
+    pub paused: bool,
+    pub paused_reason: Option<String>,
+}
+
+/// One execution of a workflow, optionally linked to a task. It carries a snapshot of everything
 /// it reads, so editing the project later never changes a run or its history.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub id: String,
-    pub task: Task,
+    #[serde(default)]
+    pub task: Option<Task>,
+    /// Optional structured inputs supplied for an ad-hoc or triggered run.
+    #[serde(default)]
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub trigger: RunTriggerMeta,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    /// Files produced or modified by steps under `DirectorySnapshot` / file output policies.
+    #[serde(default)]
+    pub file_changes: Vec<PendingFileWrite>,
     pub flow: WorkflowDefinition,
     pub profiles: Vec<AgentProfile>,
     /// Immutable snapshot of active global skills resolved when this run started.
@@ -396,6 +538,29 @@ pub struct Run {
 }
 
 impl Run {
+    /// Human-readable identification: linked task title, or `<flow> · <YYYY-MM-DD HH:MM>` for
+    /// ad-hoc runs without a task.
+    pub fn display_title(&self) -> String {
+        if let Some(task) = &self.task {
+            return task.title.clone();
+        }
+        let stamp: String = self
+            .created_at
+            .chars()
+            .take(16)
+            .collect::<String>()
+            .replace('T', " ");
+        if stamp.is_empty() {
+            self.flow.name.clone()
+        } else {
+            format!("{} \u{b7} {stamp}", self.flow.name)
+        }
+    }
+
+    pub fn task_id(&self) -> Option<&str> {
+        self.task.as_ref().map(|t| t.id.as_str())
+    }
+
     /// Only Claude Code reports cost. A run that uses another client has unreported cost.
     pub fn cost_unreported(&self) -> bool {
         self.flow
@@ -494,6 +659,10 @@ pub enum EventKind {
     QuestionDeclined,
     /// The operator let the agents stopped at their limit continue. The detail is by how much.
     LimitExtended,
+    FileApplied,
+    FileConflict,
+    FileKeptBoth,
+    FileRejected,
 }
 
 impl EventKind {
@@ -536,6 +705,10 @@ impl EventKind {
             Self::QuestionAnswered => "question_answered",
             Self::QuestionDeclined => "question_declined",
             Self::LimitExtended => "limit_extended",
+            Self::FileApplied => "file_applied",
+            Self::FileConflict => "file_conflict",
+            Self::FileKeptBoth => "file_kept_both",
+            Self::FileRejected => "file_rejected",
         }
     }
 }
@@ -568,6 +741,10 @@ pub enum ApprovalAction {
     OpenPullRequest,
     /// Merge the pull request. Asked unless the step skips approvals, apart from the others.
     MergePullRequest,
+    /// Write files held under `FileOutputPolicy::AwaitDiffReview` to the project folder.
+    ApplyFiles,
+    /// Resolve a conflict where an original file changed on disk during the run.
+    ResolveFileConflict,
 }
 
 impl ApprovalAction {
@@ -580,6 +757,8 @@ impl ApprovalAction {
             Self::Push => "push",
             Self::OpenPullRequest => "open_pull_request",
             Self::MergePullRequest => "merge_pull_request",
+            Self::ApplyFiles => "apply_files",
+            Self::ResolveFileConflict => "resolve_file_conflict",
         }
     }
 }

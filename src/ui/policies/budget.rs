@@ -42,6 +42,8 @@ pub(super) fn ensure_budget_inputs(
     });
     let max_concurrency =
         cx.new(|cx| InputState::new(window, cx).default_value(b.max_concurrency.to_string()));
+    let max_concurrent_runs =
+        cx.new(|cx| InputState::new(window, cx).default_value(b.max_concurrent_runs.to_string()));
     let max_plan_items =
         cx.new(|cx| InputState::new(window, cx).default_value(b.max_plan_items.to_string()));
 
@@ -157,6 +159,7 @@ pub(super) fn ensure_budget_inputs(
     bind_u32!(max_minutes, max_runtime_minutes, 5, 1..=u32::MAX);
     bind_u32!(threshold, warning_threshold_percent, 5, 1..=100);
     bind_u32!(max_concurrency, max_concurrency, 1, 1..=64);
+    bind_u32!(max_concurrent_runs, max_concurrent_runs, 1, 1..=16);
     bind_u32!(max_plan_items, max_plan_items, 1, 1..=256);
 
     {
@@ -222,6 +225,7 @@ pub(super) fn ensure_budget_inputs(
         max_minutes,
         threshold,
         max_concurrency,
+        max_concurrent_runs,
         max_plan_items,
         _subs: subs,
     });
@@ -334,11 +338,17 @@ pub(super) fn render_budget_section(
                 cx,
             ),
             widgets::field(
-                locale.text("policies.max_plan_items").to_owned(),
+                locale.text("policies.max_concurrent_runs").to_owned(),
                 None,
-                NumberInput::new(&inputs.max_plan_items).small(),
+                NumberInput::new(&inputs.max_concurrent_runs).small(),
                 cx,
             ),
+        ))
+        .child(widgets::field(
+            locale.text("policies.max_plan_items").to_owned(),
+            None,
+            NumberInput::new(&inputs.max_plan_items).small(),
+            cx,
         ))
         .child(div().pt(px(6.0)).child(theme::save_bar(
             "policies-budget-save",

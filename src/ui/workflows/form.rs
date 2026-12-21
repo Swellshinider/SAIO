@@ -133,6 +133,7 @@ impl FlowForm {
                         NodeConfig::default().ci_timeout_minutes
                     },
                     update_base_branch: publishes && node.config.update_base_branch,
+                    file_output: node.config.file_output,
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)

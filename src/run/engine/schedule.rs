@@ -79,7 +79,16 @@ impl Engine {
         }
         let any = |status| run.nodes.iter().any(|n| n.status == status);
         let busy = self.jobs().any(|job| job.run_id == run.id && !job.stopping);
-        let next = if busy {
+        let waiting_for_global_slot = (any(NodeStatus::Ready)
+            || run.nodes.iter().any(|n| {
+                n.status == NodeStatus::Running
+                    && n.agent_instances
+                        .iter()
+                        .any(|a| a.status == InstanceStatus::Queued)
+            }))
+            && self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
+            && self.agent_jobs() > self.run_agent_jobs(&run.id);
+        let next = if busy || waiting_for_global_slot {
             RunStatus::Running
         } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
             RunStatus::Succeeded
@@ -109,9 +118,11 @@ impl Engine {
                 RunStatus::AwaitingApproval if blocked => Some(TaskStatus::Blocked),
                 _ => None,
             };
-            if let Some(status) = task_status {
+            if let Some(status) = task_status
+                && let Some(task_id) = run.task_id()
+            {
                 // The task may have been deleted meanwhile. The run goes on without it.
-                let _ = self.store.set_task_status(&run.task.id, status);
+                let _ = self.store.set_task_status(task_id, status);
             }
         }
         Ok(())
@@ -200,7 +211,8 @@ impl Engine {
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent | NodeKind::Condition => {
-                if self.agent_jobs() >= concurrency_limit(run)
+                if self.run_agent_jobs(&run.id) >= concurrency_limit(run)
+                    || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
                     || run.totals.agent_runs >= run.budget.max_agent_runs
                 {
                     return Ok(false);
@@ -275,7 +287,8 @@ impl Engine {
                 .count();
             let answered = continuation.is_some();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
-                || self.agent_jobs() >= concurrency_limit(run)
+                || self.run_agent_jobs(&run.id) >= concurrency_limit(run)
+                || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
                 || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
             {
                 break;
@@ -395,7 +408,7 @@ impl Engine {
             let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
             let memory = self.memory.load(Ordering::SeqCst);
             let mut prompt = agent::prompt(
-                &run.task,
+                run.task.as_ref(),
                 &profile,
                 &upstream,
                 &feedback_for(run, &node.id),
@@ -419,6 +432,7 @@ impl Engine {
                         &profile,
                     ),
                     memory,
+                    run_inputs: (!run.run_inputs.is_empty()).then_some(&run.run_inputs),
                 },
             );
             agent::append_question_history(&mut prompt, &history);
@@ -449,6 +463,8 @@ impl Engine {
                 tree,
                 commit,
                 continuation,
+                workspace_mode: run.workspace_mode,
+                file_output: node.config.file_output,
             };
             let key = (round, instance);
             let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
@@ -569,7 +585,11 @@ impl Engine {
             base: run.base_commit.clone(),
             merge: writer_branches(run, &node.id),
         };
-        let launch = Launch::Tests { job, tree };
+        let launch = Launch::Tests {
+            job,
+            tree,
+            workspace_mode: run.workspace_mode,
+        };
         let flight = self.new_flight(
             run,
             &node.id,

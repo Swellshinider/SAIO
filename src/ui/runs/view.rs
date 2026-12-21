@@ -196,8 +196,43 @@ pub(crate) fn build_approval_subject(
 
     match approval.action {
         ApprovalAction::OpenPullRequest | ApprovalAction::MergePullRequest => {
-            let title = logs::plain(&run.task.title);
+            let title = logs::plain(&run.display_title());
             view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+        }
+        ApprovalAction::ApplyFiles | ApprovalAction::ResolveFileConflict => {
+            if let Some(node_id) = approval.node_id.as_deref() {
+                let matching: Vec<&PendingFileWrite> = run
+                    .file_changes
+                    .iter()
+                    .filter(|f| {
+                        f.node_id == node_id
+                            && matches!(
+                                f.status,
+                                FileWriteStatus::AwaitingReview | FileWriteStatus::Conflict
+                            )
+                    })
+                    .collect();
+                if !matching.is_empty() {
+                    let count = matching.len().to_string();
+                    view.step_line =
+                        Some(locale.format("runs.approvals.files_count", &[("count", &count)]));
+                    for write in matching.iter().take(SHOWN_REPORTS) {
+                        let fold_key =
+                            format!("run:{}:ap:{}:file:{}", run.id, approval.id, write.rel_path);
+                        let raw_label = if write.status == FileWriteStatus::Conflict {
+                            locale.text("runs.file.conflict").to_owned()
+                        } else {
+                            locale.text("runs.file.awaiting_review").to_owned()
+                        };
+                        view.blocks.push(ApprovalBlock::RawReport {
+                            node_heading: logs::plain(&write.rel_path),
+                            fold_key,
+                            raw_label,
+                            raw_text: logs::plain(&write.diff),
+                        });
+                    }
+                }
+            }
         }
         ApprovalAction::Budget | ApprovalAction::Push => {}
         ApprovalAction::Gate | ApprovalAction::StartNode => {

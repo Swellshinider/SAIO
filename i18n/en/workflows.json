@@ -225,5 +225,14 @@
   "workflows.cond.branch.needs_fixes": "Needs fixes",
   "workflows.cond.branch.passed": "Passed",
   "workflows.cond.branch.failed": "Failed",
-  "workflows.cond.rework_summary": "{from} ({branch}) → {to} · ×{max}"
+  "workflows.cond.rework_summary": "{from} ({branch}) → {to} · ×{max}",
+  "workflows.versions.title": "Versions",
+  "workflows.versions.active": "Project active: v{version}",
+  "workflows.versions.follows_latest": "Project follows latest version",
+  "workflows.versions.active_badge": "Active",
+  "workflows.versions.activate": "Activate",
+  "workflows.versions.activated": "Activated version v{version} for this project.",
+  "workflows.versions.unavailable": "No snapshot",
+  "workflows.versions.limit_inherit": "Limit: project default",
+  "workflows.versions.limit_value": "Max runs: {count}"
 }

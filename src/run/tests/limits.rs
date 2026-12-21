@@ -358,7 +358,10 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
         .create_flow(FlowInput {
             name: "Single".into(),
             description: String::new(),
-            nodes: vec![agent("a", &profile, &[])],
+            nodes: vec![
+                agent("a", &profile, &[]),
+                plain("merge", NodeKind::Integration, &["a"]),
+            ],
             rework_edges: vec![],
             settings: FlowSettings::default(),
         })
@@ -416,7 +419,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
     .unwrap();
     let tid = created_tid.expect("new thread created");
     let thread = store.thread(&tid).unwrap();
-    assert_eq!(thread.task_id.as_deref(), Some(run.task.id.as_str()));
+    assert_eq!(thread.task_id.as_deref(), run.task_id());
     assert_eq!(thread.title, "Inline task");
     let (items, _) = store.thread_items_lenient(&tid).unwrap();
     assert_eq!(items.len(), 1);
@@ -492,7 +495,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
     .unwrap();
     assert_eq!(attached_tid.as_deref(), Some(unlinked.id.as_str()));
     let updated = store.thread(&unlinked.id).unwrap();
-    assert_eq!(updated.task_id.as_deref(), Some(run2.task.id.as_str()));
+    assert_eq!(updated.task_id.as_deref(), run2.task_id());
     let (items, _) = store.thread_items_lenient(&unlinked.id).unwrap();
     assert_eq!(
         items.last().map(|i| &i.kind),

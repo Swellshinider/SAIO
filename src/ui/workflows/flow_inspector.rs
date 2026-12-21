@@ -470,11 +470,14 @@ fn render_flow_inspector(
             })),
     );
 
+    let versions_section = render_versions_section(app, ed, loc, cx);
+
     v_flex()
         .w_full()
         .gap(px(12.0))
         .child(validation_el)
         .when_some(general_and_settings, |col, el| col.child(el))
+        .when_some(versions_section, |col, el| col.child(el))
         .child(theme::section(
             loc.text("workflows.rework").to_owned(),
             None,
@@ -482,6 +485,219 @@ fn render_flow_inspector(
             cx,
         ))
         .into_any_element()
+}
+
+fn render_versions_section(
+    app: &SaioApp,
+    ed: &Editing,
+    loc: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Option<Div> {
+    let flow_id = ed.id.clone()?;
+    let app_store = app.app_store.as_ref()?;
+    let statuses = app_store.flow_version_statuses(&flow_id).ok()?;
+    let binding = app.current().and_then(|e| match &e.mode {
+        Mode::Project(ws) => ws.store.workflow_binding(&flow_id).ok().flatten(),
+        _ => None,
+    });
+    let active_version = binding.as_ref().map(|b| b.active_version);
+    let flow_limit = binding.as_ref().and_then(|b| b.max_concurrency);
+    let has_project = app
+        .current()
+        .is_some_and(|e| matches!(e.mode, Mode::Project(_)));
+    let s = theme::surfaces(cx);
+
+    let mut body = v_flex().w_full().gap(px(6.0));
+    if has_project {
+        let active_text = match active_version {
+            Some(v) => loc.format("workflows.versions.active", &[("version", &v.to_string())]),
+            None => loc.text("workflows.versions.follows_latest").to_owned(),
+        };
+        let fid_lim = flow_id.clone();
+        let h_lim = cx.entity().clone();
+        let limit_label = match flow_limit {
+            Some(n) => loc.format(
+                "workflows.versions.limit_value",
+                &[("count", &n.to_string())],
+            ),
+            None => loc.text("workflows.versions.limit_inherit").to_owned(),
+        };
+        body = body.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(div().text_xs().text_color(s.secondary).child(active_text))
+                .child(
+                    Button::new("wf-binding-limit")
+                        .secondary()
+                        .xsmall()
+                        .label(limit_label)
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |mut menu, _, _| {
+                            let h0 = h_lim.clone();
+                            let f0 = fid_lim.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(
+                                    loc.text("workflows.versions.limit_inherit").to_owned(),
+                                )
+                                .checked(flow_limit.is_none())
+                                .on_click(move |_, _, cx| {
+                                    h0.update(cx, |app, cx| {
+                                        save_project_binding_limit(app, &f0, None);
+                                        cx.notify();
+                                    });
+                                }),
+                            );
+                            for n in [1u32, 2, 3, 4, 6, 8] {
+                                let h = h_lim.clone();
+                                let f = fid_lim.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(n.to_string())
+                                        .checked(flow_limit == Some(n))
+                                        .on_click(move |_, _, cx| {
+                                            h.update(cx, |app, cx| {
+                                                save_project_binding_limit(app, &f, Some(n));
+                                                cx.notify();
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                ),
+        );
+    }
+
+    for st in statuses.iter().rev() {
+        let ver = st.version.version;
+        let is_active = active_version == Some(ver);
+        let fid_act = flow_id.clone();
+        let row_label = loc.format(
+            "workflows.version_info",
+            &[
+                ("version", &ver.to_string()),
+                ("updated", &date(&st.version.created_at)),
+            ],
+        );
+        body = body.child(
+            h_flex()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(s.elevated)
+                .border_1()
+                .border_color(if is_active { s.accent } else { s.border })
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(s.text)
+                        .truncate()
+                        .child(row_label),
+                )
+                .when(!st.has_content, |row| {
+                    row.child(theme::tone_chip(
+                        Tone::Warning,
+                        loc.text("workflows.versions.unavailable").to_owned(),
+                        cx,
+                    ))
+                })
+                .when(is_active, |row| {
+                    row.child(theme::tone_chip(
+                        Tone::Success,
+                        loc.text("workflows.versions.active_badge").to_owned(),
+                        cx,
+                    ))
+                })
+                .when(has_project && st.has_content && !is_active, |row| {
+                    row.child(
+                        Button::new(("wf-ver-activate", ver as usize))
+                            .secondary()
+                            .xsmall()
+                            .label(loc.text("workflows.versions.activate").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                activate_project_version(app, &fid_act, ver);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        );
+    }
+
+    Some(theme::section(
+        loc.text("workflows.versions.title").to_owned(),
+        None,
+        body,
+        cx,
+    ))
+}
+
+fn activate_project_version(app: &mut SaioApp, flow_id: &str, version: u32) {
+    let Some(app_store) = app.app_store.as_ref() else {
+        app.toasts.push(
+            error_text(app.locale, &Error::Validation("app_db_unavailable")),
+            Tone::Danger,
+        );
+        return;
+    };
+    let Some(entry) = app.current() else {
+        return;
+    };
+    let Mode::Project(ws) = &entry.mode else {
+        return;
+    };
+    match ws
+        .store
+        .activate_workflow_version(app_store, flow_id, version)
+    {
+        Ok(_) => app.toasts.push(
+            app.locale.format(
+                "workflows.versions.activated",
+                &[("version", &version.to_string())],
+            ),
+            Tone::Success,
+        ),
+        Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+    }
+}
+
+fn save_project_binding_limit(app: &mut SaioApp, flow_id: &str, limit: Option<u32>) {
+    let Some(app_store) = app.app_store.as_ref() else {
+        return;
+    };
+    let Some(entry) = app.current() else {
+        return;
+    };
+    let Mode::Project(ws) = &entry.mode else {
+        return;
+    };
+    let current_ver = app_store.flow(flow_id).map(|f| f.version).unwrap_or(1);
+    let mut binding = ws
+        .store
+        .workflow_binding(flow_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| crate::model::ProjectWorkflowBinding {
+            flow_id: flow_id.to_owned(),
+            active_version: current_ver,
+            max_concurrency: limit,
+            destination_bindings: Default::default(),
+            updated_at: String::new(),
+        });
+    binding.max_concurrency = limit;
+    if let Err(err) = ws.store.save_workflow_binding(&binding) {
+        app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+    } else {
+        app.toasts
+            .push(app.locale.text("common.saved"), Tone::Success);
+    }
 }
 
 fn render_issue_list(issues: &[FlowIssue], loc: Locale, cx: &mut Context<SaioApp>) -> Div {

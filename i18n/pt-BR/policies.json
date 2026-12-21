@@ -10,6 +10,7 @@
   "policies.threshold": "Limite de alerta (%, de 1 a 100)",
   "policies.on_threshold": "Ao atingir o limite",
   "policies.max_concurrency": "Máximo de agentes simultâneos (de 1 a 64)",
+  "policies.max_concurrent_runs": "Máximo de execuções simultâneas (de 1 a 16)",
   "policies.max_plan_items": "Máximo de itens do plano (de 1 a 256)",
   "policies.budget_action.warn": "Alertar",
   "policies.budget_action.pause_for_approval": "Pausar para aprovação",

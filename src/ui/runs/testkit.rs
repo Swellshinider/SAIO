@@ -25,7 +25,7 @@ pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Blocked,
 ];
 
-pub const EVENT_KINDS: [EventKind; 36] = [
+pub const EVENT_KINDS: [EventKind; 40] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -62,15 +62,21 @@ pub const EVENT_KINDS: [EventKind; 36] = [
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
     EventKind::LimitExtended,
+    EventKind::FileApplied,
+    EventKind::FileConflict,
+    EventKind::FileKeptBoth,
+    EventKind::FileRejected,
 ];
 
-pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
+pub const APPROVAL_ACTIONS: [ApprovalAction; 8] = [
     ApprovalAction::StartNode,
     ApprovalAction::Gate,
     ApprovalAction::Budget,
     ApprovalAction::Push,
     ApprovalAction::OpenPullRequest,
     ApprovalAction::MergePullRequest,
+    ApprovalAction::ApplyFiles,
+    ApprovalAction::ResolveFileConflict,
 ];
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
@@ -182,7 +188,7 @@ pub fn seed_runs(store: &Store, app_store: &Store, task: &str, flow: &str) -> Ve
         run.id = format!("run-seed{i}");
         run.status = status;
         run.created_at = format!("2026-05-0{}T10:{:02}:00Z", i + 1, i);
-        run.branch = format!("saio/{}-{}", run.task.id, run.id);
+        run.branch = format!("saio/{}-{}", run.task_id().unwrap(), run.id);
         run.totals = RunTotals {
             cost_usd: 0.5 * i as f64,
             tokens: 1000 * i as u64,

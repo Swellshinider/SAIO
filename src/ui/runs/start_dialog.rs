@@ -21,12 +21,9 @@ pub(super) fn render_start_dialog(
     let data = runs.data.as_ref().unwrap();
     let s = theme::surfaces(cx);
 
+    let will_queue = data.active_runs.len() >= data.max_concurrent_runs.max(1) as usize;
     let reason = if !has_runner {
         Some("runs.start.unavailable")
-    } else if starting || data.live() {
-        Some("runs.start.busy")
-    } else if tasks.is_empty() {
-        Some("runs.start.no_tasks")
     } else if flows.is_empty() {
         Some("runs.start.no_flows")
     } else {
@@ -48,13 +45,20 @@ pub(super) fn render_start_dialog(
                 .child(locale.text("runs.start.title").to_owned()),
         );
 
-    if !tasks.is_empty() {
-        let idx = pick(&runs.task, tasks);
-        let current_name = tasks[idx].1.clone();
-        let current_id = tasks[idx].0.clone();
+    {
+        let current_id = runs.task.clone().unwrap_or_default();
+        let current_name = if current_id.is_empty() {
+            locale.text("runs.start.no_task_option").to_owned()
+        } else {
+            tasks.iter().find(|(id, _)| *id == current_id).map_or_else(
+                || locale.text("runs.start.no_task_option").to_owned(),
+                |(_, name)| name.clone(),
+            )
+        };
         let opts = tasks.clone();
         let root_menu = root.to_path_buf();
         let view = cx.entity().clone();
+        let no_task_label = locale.text("runs.start.no_task_option").to_owned();
         card = card.child(widgets::field(
             locale.text("runs.start.task").to_owned(),
             None,
@@ -65,6 +69,20 @@ pub(super) fn render_start_dialog(
                 .dropdown_caret(true)
                 .label(current_name)
                 .dropdown_menu(move |mut menu, _win, _cx| {
+                    let root_none = root_menu.clone();
+                    let view_none = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(no_task_label.clone())
+                            .checked(current_id.is_empty())
+                            .on_click(move |_, _, cx| {
+                                view_none.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&root_none) {
+                                        app.projects[i].screens.runs.task = Some(String::new());
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
                     for (id, name) in &opts {
                         let checked = *id == current_id;
                         let picked = id.clone();
@@ -147,6 +165,12 @@ pub(super) fn render_start_dialog(
         card = card.child(theme::notice(
             Tone::Warning,
             locale.text(reason_key).to_owned(),
+            cx,
+        ));
+    } else if will_queue {
+        card = card.child(theme::notice(
+            Tone::Info,
+            locale.text("runs.start.will_queue").to_owned(),
             cx,
         ));
     }

@@ -10,6 +10,7 @@
   "policies.threshold": "Warning threshold (%, 1 to 100)",
   "policies.on_threshold": "At the threshold",
   "policies.max_concurrency": "Max concurrent agents (1 to 64)",
+  "policies.max_concurrent_runs": "Max concurrent runs (1 to 16)",
   "policies.max_plan_items": "Max plan items (1 to 256)",
   "policies.budget_action.warn": "Warn",
   "policies.budget_action.pause_for_approval": "Pause for approval",

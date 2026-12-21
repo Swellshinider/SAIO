@@ -344,9 +344,14 @@ pub fn render(
         return page.into_any_element();
     }
 
-    let (skipped, runs_empty, run_opt) = {
+    let (skipped, runs_empty, run_opt, queue_strip) = {
         let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-        (data.skipped, data.runs.is_empty(), data.run().cloned())
+        (
+            data.skipped,
+            data.runs.is_empty(),
+            data.run().cloned(),
+            queue::render_queue_strip(data, &root, locale, cx),
+        )
     };
 
     if let Some(run) = run_opt.filter(|_| !runs_empty) {
@@ -420,6 +425,7 @@ pub fn render(
 
         page = page
             .child(top_bar)
+            .when_some(queue_strip, |p, strip| p.child(strip))
             .child(auto_card)
             .child(div().flex_1().min_h_0().w_full().child(workspace));
     } else {
@@ -561,7 +567,7 @@ fn render_run_top_bar(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(s.text)
                 .truncate()
-                .child(run.task.title.clone()),
+                .child(run.display_title()),
         )
         .child(
             div()

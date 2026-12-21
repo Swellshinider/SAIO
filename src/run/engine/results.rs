@@ -76,6 +76,16 @@ impl Engine {
                     state.verdict = result.verdict.or(state.verdict);
                 }
                 state.reports.extend(result.report);
+                if !result.file_changes.is_empty()
+                    && self.record_file_changes(run, i, &done.node_id, result.file_changes)?
+                {
+                    let state = &mut run.nodes[i];
+                    if let Some(inst) = state.agent_instances.get_mut(index) {
+                        inst.status = InstanceStatus::Finished;
+                    }
+                    state.finished += 1;
+                    return Ok(());
+                }
                 return self.finish_instance(run, i, index, None);
             }
             Outcome::Agent(Err(failure)) => {
@@ -561,11 +571,15 @@ impl Engine {
                 method: node.config.merge_method,
             },
             _ => {
-                let description: String = run.task.description.chars().take(4000).collect();
+                let description: String = run
+                    .task
+                    .as_ref()
+                    .map(|t| t.description.chars().take(4000).collect())
+                    .unwrap_or_default();
                 Launch::PullRequest {
                     branch: run.branch.clone(),
                     base: run.base_branch.clone(),
-                    title: run.task.title.clone(),
+                    title: run.display_title(),
                     body: format!("{description}\n\nSAIO run {}", run.id),
                 }
             }
@@ -758,6 +772,76 @@ impl Engine {
         } else {
             "approval_rejected"
         };
+        if matches!(
+            approval.action,
+            ApprovalAction::ApplyFiles | ApprovalAction::ResolveFileConflict
+        ) {
+            let Some(i) = approval
+                .node_id
+                .as_deref()
+                .and_then(|id| run.node_index(id))
+            else {
+                return Ok(());
+            };
+            let node_id = run.nodes[i].node_id.clone();
+            run.nodes[i].approval_id = None;
+            if !approved {
+                crate::run::workspace::reject_file_writes(&node_id, &mut run.file_changes);
+                self.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::FileRejected,
+                    Some(&node_id),
+                    None,
+                )?;
+                return self.block(run, i, reason);
+            }
+            let Some(root) = self.backend.project_root() else {
+                return self.block(run, i, "worktree_failed");
+            };
+            let (applied, conflicts) = match crate::run::workspace::resolve_file_writes(
+                root,
+                &run.id,
+                &node_id,
+                &mut run.file_changes,
+                None,
+            ) {
+                Ok(counts) => counts,
+                Err(code) => return self.block(run, i, code),
+            };
+            if conflicts > 0 {
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::FileConflict,
+                    Some(&node_id),
+                    Some(&conflicts.to_string()),
+                )?;
+                return self.request_node_approval(
+                    run,
+                    i,
+                    ApprovalAction::ResolveFileConflict,
+                    None,
+                );
+            }
+            if applied > 0 {
+                self.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::FileApplied,
+                    Some(&node_id),
+                    Some(&applied.to_string()),
+                )?;
+            }
+            run.nodes[i].status = NodeStatus::Succeeded;
+            return self.event(
+                run,
+                Actor::Operator,
+                EventKind::NodeSucceeded,
+                Some(&node_id),
+                None,
+            );
+        }
         if approval.action == ApprovalAction::Budget {
             run.budget_approval = None;
             if !approved {
@@ -944,10 +1028,10 @@ impl Engine {
             EventKind::RunCancelled
         };
         self.event(run, by, kind, None, cause)?;
-        if status == RunStatus::Failed {
-            let _ = self
-                .store
-                .set_task_status(&run.task.id, TaskStatus::Blocked);
+        if status == RunStatus::Failed
+            && let Some(task_id) = run.task_id()
+        {
+            let _ = self.store.set_task_status(task_id, TaskStatus::Blocked);
         }
         Ok(())
     }

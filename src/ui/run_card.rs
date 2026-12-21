@@ -61,7 +61,7 @@ pub(crate) fn render_confirm(
         id: "rc-cancel",
         title: locale.text("runs.action.cancel").to_owned(),
         prompt: locale.text("runs.cancel.confirm").to_owned(),
-        subject: Some(run.task.title.clone()),
+        subject: Some(run.display_title()),
         extra: None,
         back: locale.text("runs.action.keep").to_owned(),
         accept: locale.text("runs.action.cancel_confirm").to_owned(),
@@ -410,7 +410,7 @@ pub(crate) fn render(
                         .text_xs()
                         .text_color(s.muted)
                         .truncate()
-                        .child(logs::plain(&run.task.title)),
+                        .child(logs::plain(&run.display_title())),
                 ),
         )
         .child(header_actions);

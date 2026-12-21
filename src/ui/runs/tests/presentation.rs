@@ -171,7 +171,7 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
 fn header_meta_and_failures_are_cleaned_and_bounded() {
     let s = seed("runs-header-failures");
     let mut run = s.ws.store.run("run-seed1").unwrap();
-    run.task.title = format!("A very long task title {}", "word ".repeat(120));
+    run.task.as_mut().unwrap().title = format!("A very long task title {}", "word ".repeat(120));
     run.base_commit = "0123456789abcdef".into();
     for (i, node) in run.nodes.iter_mut().enumerate() {
         node.status = NodeStatus::Blocked;

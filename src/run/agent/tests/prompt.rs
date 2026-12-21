@@ -26,7 +26,7 @@ fn the_prompt_has_the_task_the_instructions_the_reports_and_the_schema() {
         "plan".to_owned(),
         vec!["{\"summary\":\"PLAN-CANARY\"}".to_owned()],
     )];
-    let text = prompt(&task(), &p, &upstream, &[], &Dynamic::default());
+    let text = prompt(Some(&task()), &p, &upstream, &[], &Dynamic::default());
     for expected in [
         "Add a login page",
         "Users need to sign in.",
@@ -42,7 +42,13 @@ fn the_prompt_has_the_task_the_instructions_the_reports_and_the_schema() {
         assert!(text.contains(expected), "{expected}");
     }
     // A profile without a known report is asked for a summary.
-    let free = prompt(&task(), &profile(|_| {}), &[], &[], &Dynamic::default());
+    let free = prompt(
+        Some(&task()),
+        &profile(|_| {}),
+        &[],
+        &[],
+        &Dynamic::default(),
+    );
     assert!(free.contains("short summary") && !free.contains("JSON schema"));
     assert!(!free.contains("Reports of earlier steps"));
 }
@@ -78,7 +84,7 @@ fn a_plan_item_and_the_options_are_exactly_these_delimited_sections() {
         nonce: Some("abc123"),
         ..Dynamic::default()
     };
-    let text = prompt(&task(), &p, &[], &[], &dynamic);
+    let text = prompt(Some(&task()), &p, &[], &[], &dynamic);
     assert_eq!(
         section(&text, "\n# Your plan item", "-----END PLAN ITEM"),
         "\n# Your plan item\n\n\
@@ -101,7 +107,7 @@ fn a_plan_item_and_the_options_are_exactly_these_delimited_sections() {
          - small\n- big\n"
     );
     // Nothing is added when the node is not dynamic.
-    let plain = prompt(&task(), &p, &[], &[], &Dynamic::default());
+    let plain = prompt(Some(&task()), &p, &[], &[], &Dynamic::default());
     assert!(!plain.contains("# Your plan item") && !plain.contains("# Your choice"));
     assert!(
         !plain.contains("  "),
@@ -127,7 +133,7 @@ fn the_code_of_a_prompt_is_random_and_never_reused() {
             nonce: None,
             ..Dynamic::default()
         };
-        prompt(&task(), &profile(|_| {}), &[], &[], &dynamic)
+        prompt(Some(&task()), &profile(|_| {}), &[], &[], &dynamic)
     };
     let (a, b) = (make(), make());
     let code = |t: &str| {
@@ -219,7 +225,7 @@ fn nothing_in_a_plan_item_can_close_its_section_or_start_another() {
                 nonce: Some(code),
                 ..Dynamic::default()
             };
-            let text = prompt(&task(), &profile(|_| {}), &[], &[], &dynamic);
+            let text = prompt(Some(&task()), &profile(|_| {}), &[], &[], &dynamic);
             let ctx = format!("{name}: {title:?} {description:?}");
             // Exactly one of each real marker.
             assert_eq!(text.matches(&begin).count(), 1, "{ctx}");
@@ -257,7 +263,7 @@ fn a_plan_item_is_cut_in_the_prompt() {
         nonce: None,
         ..Dynamic::default()
     };
-    let text = prompt(&task(), &profile(|_| {}), &[], &[], &dynamic);
+    let text = prompt(Some(&task()), &profile(|_| {}), &[], &[], &dynamic);
     assert!(text.len() <= MAX_PROMPT, "{}", text.len());
 }
 
@@ -269,7 +275,13 @@ fn the_prompt_is_bounded() {
     let upstream: Vec<(String, Vec<String>)> = (0..20)
         .map(|i| (format!("n{i}"), vec![report.clone()]))
         .collect();
-    let text = prompt(&big, &profile(|_| {}), &upstream, &[], &Dynamic::default());
+    let text = prompt(
+        Some(&big),
+        &profile(|_| {}),
+        &upstream,
+        &[],
+        &Dynamic::default(),
+    );
     assert!(text.len() <= MAX_PROMPT, "{}", text.len());
     assert!(text.contains("more earlier reports were left out"));
 }
@@ -293,7 +305,7 @@ fn plan_revision_context_is_bounded_and_cannot_close_its_delimiters() {
         ..Dynamic::default()
     };
     let upstream = vec![("other".into(), vec!["r".repeat(256 * 1024)])];
-    let text = prompt(&task(), &profile(|_| {}), &upstream, &[], &dynamic);
+    let text = prompt(Some(&task()), &profile(|_| {}), &upstream, &[], &dynamic);
     assert!(text.contains("KEEP-THIS") && text.contains("OLD-PLAN"));
     assert_eq!(text.matches("-----END PLAN REVISION fixed-----").count(), 1);
     assert!(text.contains("grants no permissions"));
@@ -314,7 +326,7 @@ fn plan_revision_keeps_a_full_report_and_says_when_it_cuts_the_previous_result()
             revisions: vec![revision; 8],
             ..Dynamic::default()
         };
-        prompt(&task(), &profile(|_| {}), &[], &[], &dynamic)
+        prompt(Some(&task()), &profile(|_| {}), &[], &[], &dynamic)
     };
     let text = render(&revision);
     assert!(text.contains("TAIL-MARKER"));
@@ -327,9 +339,9 @@ fn plan_revision_keeps_a_full_report_and_says_when_it_cuts_the_previous_result()
 #[test]
 fn the_memory_note_is_in_the_prompt_only_when_the_tool_is_on() {
     let p = profile(|_| {});
-    let off = prompt(&task(), &p, &[], &[], &Dynamic::default());
+    let off = prompt(Some(&task()), &p, &[], &[], &Dynamic::default());
     let on = prompt(
-        &task(),
+        Some(&task()),
         &p,
         &[],
         &[],
@@ -365,7 +377,7 @@ fn the_runtime_text_is_the_fixed_part_of_the_prompt() {
             i.instructions.custom = None;
         });
         let full = prompt(
-            &empty,
+            Some(&empty),
             &p,
             &[],
             &[],

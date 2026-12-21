@@ -318,7 +318,73 @@ pub(super) fn render_approvals(
         let ap_ok = approval.id.clone();
         let ap_no = approval.id.clone();
 
-        if !rejected {
+        if !rejected && approval.action == ApprovalAction::ResolveFileConflict {
+            let r_rep = root.to_path_buf();
+            let r_keep = root.to_path_buf();
+            let r_both = root.to_path_buf();
+            let ap_rep = approval.id.clone();
+            let ap_keep = approval.id.clone();
+            let ap_both = approval.id.clone();
+            card = card.child(
+                h_flex()
+                    .pt(px(4.0))
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(ElementId::Name(format!("replace-{}", approval.id).into()))
+                            .danger()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.replace").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_rep,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_rep.clone(),
+                                        resolution: FileConflictResolution::Replace,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("keep-both-{}", approval.id).into()))
+                            .primary()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.keep_both").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_both,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_both.clone(),
+                                        resolution: FileConflictResolution::KeepBoth,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("keep-cur-{}", approval.id).into()))
+                            .outline()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.keep_current").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_keep,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_keep.clone(),
+                                        resolution: FileConflictResolution::KeepCurrent,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    ),
+            );
+        } else if !rejected {
             card = card.child(
                 h_flex()
                     .pt(px(4.0))

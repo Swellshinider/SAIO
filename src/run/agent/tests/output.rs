@@ -361,7 +361,7 @@ fn feedback_is_a_delimited_section_newest_first_and_bounded() {
         ("review".to_owned(), 2, "NEWEST finding".to_owned()),
         ("review".to_owned(), 1, "OLDEST finding".to_owned()),
     ];
-    let text = prompt(&task(), &p, &[], &feedback, &Dynamic::default());
+    let text = prompt(Some(&task()), &p, &[], &feedback, &Dynamic::default());
     let section = text.find("# Review feedback to address").unwrap();
     assert!(section < text.find("# What to return").unwrap());
     assert!(text.find("NEWEST").unwrap() < text.find("OLDEST").unwrap());
@@ -377,7 +377,7 @@ fn feedback_is_a_delimited_section_newest_first_and_bounded() {
             )
         })
         .collect();
-    let text = prompt(&task(), &p, &[], &big, &Dynamic::default());
+    let text = prompt(Some(&task()), &p, &[], &big, &Dynamic::default());
     assert!(text.contains("round 20:") && !text.contains("round 1:"));
     assert!(text.contains("older feedback was left out"));
     assert!(text.len() < MAX_FEEDBACK + 8 * 1024);
@@ -391,7 +391,7 @@ fn the_report_section_stops_once_and_a_later_small_report_does_not_get_in() {
         .map(|i| (format!("n{i}"), vec![big.clone()]))
         .collect();
     upstream.push(("late".into(), vec!["SMALL-LATE-REPORT".into()]));
-    let text = prompt(&task(), &p, &upstream, &[], &Dynamic::default());
+    let text = prompt(Some(&task()), &p, &upstream, &[], &Dynamic::default());
     assert_eq!(
         text.matches("more earlier reports were left out").count(),
         1

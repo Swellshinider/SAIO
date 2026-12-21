@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod bindings;
 mod roles;
 mod threads;
 

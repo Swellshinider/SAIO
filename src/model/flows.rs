@@ -239,6 +239,19 @@ impl SourceControlAction {
     }
 }
 
+/// How a step handles files it creates or modifies relative to the project folder.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOutputPolicy {
+    /// Keep produced files only inside the run's isolated artifact storage.
+    #[default]
+    RunOnly,
+    /// Write produced files automatically into the project folder when unchanged on disk.
+    AutoWrite,
+    /// Hold produced files for operator diff review before writing to the project folder.
+    AwaitDiffReview,
+}
+
 /// Kind-specific fields: approval expiry, test commands, decision options.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeConfig {
@@ -275,6 +288,9 @@ pub struct NodeConfig {
     /// Condition routing configuration for `NodeKind::Condition`.
     #[serde(default)]
     pub condition: ConditionConfig,
+    /// File output policy for nodes that produce or edit files.
+    #[serde(default)]
+    pub file_output: FileOutputPolicy,
 }
 
 impl Default for NodeConfig {
@@ -293,6 +309,7 @@ impl Default for NodeConfig {
             ci_timeout_minutes: default_ci_timeout_minutes(),
             update_base_branch: false,
             condition: ConditionConfig::default(),
+            file_output: FileOutputPolicy::default(),
         }
     }
 }
@@ -395,6 +412,80 @@ pub struct FlowVersion {
     pub version: u32,
     pub created_at: Iso8601,
     pub actor: String,
+}
+
+/// Immutable full snapshot of one global workflow version, stored in the app database under
+/// `kind = "flow_version"` so projects can pin and execute older versions independently.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WorkflowVersionSnapshot {
+    pub flow_id: String,
+    pub version: u32,
+    pub created_at: Iso8601,
+    pub actor: String,
+    pub name: String,
+    pub description: String,
+    pub nodes: Vec<FlowNode>,
+    pub rework_edges: Vec<ReworkEdge>,
+    pub settings: FlowSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout: BTreeMap<String, [f32; 2]>,
+}
+
+impl WorkflowVersionSnapshot {
+    pub fn from_definition(def: &WorkflowDefinition) -> Self {
+        let meta = def.versions.iter().find(|v| v.version == def.version);
+        Self {
+            flow_id: def.id.clone(),
+            version: def.version,
+            created_at: meta
+                .map(|m| m.created_at.clone())
+                .unwrap_or_else(|| def.updated_at.clone()),
+            actor: meta.map(|m| m.actor.clone()).unwrap_or_default(),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            nodes: def.nodes.clone(),
+            rework_edges: def.rework_edges.clone(),
+            settings: def.settings.clone(),
+            layout: def.layout.clone(),
+        }
+    }
+
+    pub fn to_definition(&self, versions: Vec<FlowVersion>) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: self.flow_id.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            version: self.version,
+            nodes: self.nodes.clone(),
+            rework_edges: self.rework_edges.clone(),
+            settings: self.settings.clone(),
+            updated_at: self.created_at.clone(),
+            versions,
+            layout: self.layout.clone(),
+        }
+    }
+}
+
+/// Version metadata paired with whether its full snapshot content is available to activate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowVersionStatus {
+    pub version: FlowVersion,
+    pub has_content: bool,
+}
+
+/// Per-project activation and runtime limits for a global workflow definition.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectWorkflowBinding {
+    pub flow_id: String,
+    /// Global version activated for this project. Saving a newer global version does not change it.
+    pub active_version: u32,
+    /// Optional per-workflow concurrent run limit in this project (`1..=16`).
+    pub max_concurrency: Option<u32>,
+    /// Mapping from logical aliases inside the workflow to local project destination ids.
+    /// Never copied by project `copy-from`.
+    pub destination_bindings: BTreeMap<String, String>,
+    pub updated_at: Iso8601,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

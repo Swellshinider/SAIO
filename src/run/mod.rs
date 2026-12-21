@@ -17,6 +17,7 @@ pub mod export;
 pub(crate) mod file_context;
 pub mod git;
 pub mod logs;
+mod prepare;
 pub mod process;
 pub(crate) mod redact;
 pub mod report;
@@ -30,6 +31,7 @@ mod session_wire;
 pub mod thread;
 pub mod transcript;
 pub mod usage;
+pub mod workspace;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -47,6 +49,11 @@ use crate::store::{self, Store};
 
 pub use engine::Engine;
 pub(crate) use engine::is_denied;
+#[cfg(test)]
+pub use prepare::flow_requires_git;
+pub use prepare::{Admission, StartRequest, prepare_or_enqueue, prepare_with_guidance};
+#[cfg(test)]
+pub use prepare::{prepare, prepare_with};
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -107,6 +114,8 @@ pub struct AgentResult {
     pub question: Option<String>,
     pub usage: crate::model::AgentUsage,
     pub checkpoint: Option<String>,
+    /// File changes captured from a `DirectorySnapshot` workspace according to `file_output`.
+    pub file_changes: Vec<PendingFileWrite>,
 }
 
 /// Why an agent job failed, and what it spent before it did. The cost reaches the
@@ -365,6 +374,10 @@ pub trait Backend: Send + Sync {
     fn vcs(&self) -> &dyn Vcs;
     /// An independent policy snapshot sharing the project's Git locks and ownership records.
     fn vcs_with_policy(&self, policy: &ToolPolicy) -> Arc<dyn Vcs>;
+    /// The project root folder on disk, used by non-Git `DirectorySnapshot` workspaces.
+    fn project_root(&self) -> Option<&Path> {
+        None
+    }
     /// A failure carries what the agent spent before it, so the run's budget sees it.
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure>;
     /// `passed` when every command passed, not when a test failed, and `Err`
@@ -406,8 +419,23 @@ pub const MAX_LIMIT_EXTENSION: u32 = 10_000;
 pub enum Command {
     /// Start a run made by `prepare`.
     Begin(String),
-    /// Continue an interrupted run.
+    /// Continue an interrupted run immediately (refuses with `run_active` if limits are full).
     Resume(String),
+    /// Remove a pending request from the persistent queue.
+    CancelQueued(String),
+    /// Resume draining the persistent queue (e.g. after reopening a project).
+    ResumeQueue,
+    /// Pause draining the persistent queue without cancelling running runs.
+    #[cfg(test)]
+    PauseQueue,
+    /// Try to admit the oldest eligible queued request if not paused.
+    #[cfg(test)]
+    DrainQueue,
+    /// Resolve a `ResolveFileConflict` (or `ApplyFiles`) approval with an explicit file choice.
+    ResolveFileConflict {
+        approval_id: String,
+        resolution: FileConflictResolution,
+    },
     Cancel(String),
     Approve(String),
     Reject(String),
@@ -451,11 +479,16 @@ pub enum Command {
     Shutdown,
 }
 
-/// Which task a workflow run targets when started through `Runner::start_for_thread`.
+/// Which task (if any) a workflow run targets.
 #[derive(Clone, Debug)]
 pub enum RunTaskSource {
     Existing(String),
     Create(TaskInput),
+    /// Ad-hoc or triggered execution without creating or linking a task.
+    None {
+        inputs: std::collections::BTreeMap<String, serde_json::Value>,
+        trigger: RunTriggerMeta,
+    },
 }
 
 /// Optional thread that owns an embedded `ThreadItemKind::RunCard` for a newly started run.
@@ -479,6 +512,8 @@ pub enum Notice {
     },
     /// The run changed. Read it from the store.
     Changed(String),
+    /// The persistent run queue changed (enqueued, cancelled, drained or paused).
+    QueueChanged,
     Failed(Error),
 }
 
@@ -547,6 +582,8 @@ pub struct Runner {
     backend: Arc<dyn Backend>,
     /// A `start` is still preparing its run.
     starting: Arc<AtomicBool>,
+    /// Concurrent `start_request` preparations in flight.
+    preparing_count: Arc<AtomicUsize>,
     preparing: RefCell<Option<JoinHandle<()>>>,
     pending_resumes: Arc<AtomicUsize>,
     /// The runner is being dropped, so a start that finishes now must not begin its run.
@@ -599,7 +636,8 @@ impl Runner {
                 }
             }
         });
-        let engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
+        let mut engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
+        engine.set_app_db(app_db.to_path_buf());
         let memory = engine.memory.clone();
         let closing = Arc::<AtomicBool>::default();
         let stop = closing.clone();
@@ -614,6 +652,7 @@ impl Runner {
             app_db: app_db.to_path_buf(),
             backend,
             starting: Arc::default(),
+            preparing_count: Arc::default(),
             preparing: RefCell::default(),
             pending_resumes: Arc::default(),
             closing,
@@ -734,9 +773,82 @@ impl Runner {
         Ok(())
     }
 
+    /// Starts a run using `StartRequest`, supporting ad-hoc (taskless) runs, pinned workflow
+    /// versions, and persistent queuing when project or workflow limits are full.
+    pub fn start_request(&self, req: StartRequest) -> Result<()> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(Error::Validation("invalid_state"));
+        }
+        self.preparing_count.fetch_add(1, Ordering::SeqCst);
+        let counter = self.preparing_count.clone();
+        let (database, app_db) = (self.database.clone(), self.app_db.clone());
+        let backend = self.backend.clone();
+        let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
+        let closing = self.closing.clone();
+        std::thread::spawn(move || {
+            struct Dec(Arc<AtomicUsize>);
+            impl Drop for Dec {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _dec = Dec(counter);
+            let work = std::panic::AssertUnwindSafe(|| {
+                let store = Store::open(&database)?;
+                let app_store = Store::open_app(&app_db)?;
+                let provider_list = app_store.providers()?;
+                let global_skills = app_store
+                    .skills_lenient()
+                    .map(|(list, _)| list)
+                    .unwrap_or_default();
+                let global_instructions = app_store
+                    .instructions_lenient()
+                    .map(|(list, _)| list)
+                    .unwrap_or_default();
+                let admission = prepare_or_enqueue(
+                    &store,
+                    &app_store,
+                    backend.vcs(),
+                    &provider_list,
+                    &global_skills,
+                    &global_instructions,
+                    req,
+                )?;
+                if closing.load(Ordering::SeqCst) {
+                    store.interrupt_runs()?;
+                    return Ok(None);
+                }
+                Ok(Some(admission))
+            });
+            let made =
+                std::panic::catch_unwind(work).unwrap_or(Err(Error::Validation("invalid_state")));
+            match made {
+                Ok(Some(Admission::Started(run, Some(thread_id)))) => {
+                    let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
+                    let _ = notices.send(Notice::ThreadRunStarted {
+                        run_id: run.id,
+                        thread_id,
+                    });
+                }
+                Ok(Some(Admission::Started(run, None))) => {
+                    let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
+                    let _ = notices.send(Notice::Changed(run.id));
+                }
+                Ok(Some(Admission::Queued(_entry))) => {
+                    let _ = notices.send(Notice::QueueChanged);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = notices.send(Notice::Failed(error));
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// A start is still preparing its run, so the run is not in the store yet.
     pub fn starting(&self) -> bool {
-        self.starting.load(Ordering::SeqCst)
+        self.starting.load(Ordering::SeqCst) || self.preparing_count.load(Ordering::SeqCst) > 0
     }
 
     /// A start or resume may still be missing from `Store::active_run`.
@@ -788,312 +900,4 @@ pub(crate) fn condition_router_policy(policy: &ToolPolicy) -> ToolPolicy {
     let mut router_policy = policy.clone();
     router_policy.tools.clear();
     router_policy
-}
-
-/// Checks that `flow_id` can run on `task_id` and creates the run, queued.
-/// Nothing is created when it is refused. Git is asked before the transaction
-/// opens, so a slow repository never holds the database.
-///
-/// This blocks on Git: it starts `git` and waits, up to a minute for each
-/// question. Callers must run it off the UI thread.
-#[cfg(test)]
-pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Result<Run> {
-    let (run, _) = prepare_with(
-        store,
-        vcs,
-        &fake::ready_providers(),
-        RunTaskSource::Existing(task_id.to_owned()),
-        flow_id,
-        None,
-    )?;
-    Ok(run)
-}
-
-/// Checks that `flow_id` can run, optionally creates the task, creates the queued run, and
-/// optionally attaches a `ThreadItemKind::RunCard` to an existing or newly created thread —
-/// all inside one SQLite transaction. Nothing is written if any check fails.
-#[cfg(test)]
-pub fn prepare_with(
-    store: &Store,
-    vcs: &dyn Vcs,
-    provider_list: &[Provider],
-    task_source: RunTaskSource,
-    flow_id: &str,
-    thread_target: Option<RunThreadTarget>,
-) -> Result<(Run, Option<String>)> {
-    prepare_with_skills(
-        store,
-        vcs,
-        provider_list,
-        &[],
-        task_source,
-        flow_id,
-        thread_target,
-    )
-}
-
-#[cfg(test)]
-pub fn prepare_with_skills(
-    store: &Store,
-    vcs: &dyn Vcs,
-    provider_list: &[Provider],
-    global_skills: &[Skill],
-    task_source: RunTaskSource,
-    flow_id: &str,
-    thread_target: Option<RunThreadTarget>,
-) -> Result<(Run, Option<String>)> {
-    prepare_with_guidance(
-        store,
-        store,
-        vcs,
-        provider_list,
-        global_skills,
-        &[],
-        task_source,
-        flow_id,
-        thread_target,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_with_guidance(
-    store: &Store,
-    app_store: &Store,
-    vcs: &dyn Vcs,
-    provider_list: &[Provider],
-    global_skills: &[Skill],
-    global_instructions: &[AgentInstruction],
-    task_source: RunTaskSource,
-    flow_id: &str,
-    thread_target: Option<RunThreadTarget>,
-) -> Result<(Run, Option<String>)> {
-    let repo = vcs.inspect().map_err(Error::Validation)?;
-    let gh = vcs.gh_available();
-    // The pull request targets the branch the project is on. Detached, or a name Git
-    // could not be given safely, it targets the repository's default branch.
-    let base_branch = vcs
-        .current_branch()
-        .ok()
-        .flatten()
-        .filter(|b| git::is_safe_branch(b))
-        .unwrap_or_default();
-    let (flow, agents) = app_store.snapshot(|app| Ok((app.flow(flow_id)?, app.agents()?)))?;
-    store.atomic(|store| {
-        if store.active_run()?.is_some() {
-            return Err(Error::Validation("run_active"));
-        }
-        let policy = store.tool_policy()?;
-        if flow::has_errors(&flow::validate(&FlowInput::from_definition(&flow), &agents)) {
-            return Err(Error::Validation("flow_invalid"));
-        }
-
-        // The dynamic steps need what they read, and a policy other than `fixed` is for agents.
-        dynamic::check(&flow.nodes, &agents).map_err(|_| Error::Validation("node_not_runnable"))?;
-
-        let mut profiles: Vec<AgentProfile> = Vec::new();
-        for node in &flow.nodes {
-            let is_condition_agent = node.kind == NodeKind::Condition
-                && node.config.condition.mode == ConditionMode::AgentDecision
-                && node.profile_id.is_some();
-            // The id becomes part of a branch name and a path.
-            let makes_tree = matches!(
-                node.kind,
-                NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
-            ) || is_condition_agent;
-            // The folder `<node>-<n>` is a ref component too, so it has to fit as well.
-            let last = node.spawn.min_instances.max(node.spawn.max_instances);
-            let names_fit =
-                git::is_safe_name(&node.id) && git::is_safe_name(&git::tree_name(&node.id, last));
-            if makes_tree && !names_fit {
-                return Err(Error::Validation("node_not_runnable"));
-            }
-            if node.kind == NodeKind::SourceControl {
-                if !gh {
-                    return Err(Error::Validation("gh_missing"));
-                }
-                if !git::is_safe_remote(&policy.remote) {
-                    return Err(Error::Validation("remote_invalid"));
-                }
-                // The run branch is made by an Integration node. Without one there is
-                // nothing to push, and that must not be found out after the budget is spent.
-                let integrated = engine::upstream(&flow.nodes, &node.id)
-                    .iter()
-                    .any(|n| n.id != node.id && n.kind == NodeKind::Integration);
-                if !integrated {
-                    return Err(Error::Validation("flow_invalid"));
-                }
-                if node.config.ci_poll_seconds > 3600 || node.config.ci_timeout_minutes > 1440 {
-                    return Err(Error::Validation("node_not_runnable"));
-                }
-            }
-            if node.kind != NodeKind::Agent && !is_condition_agent {
-                continue;
-            }
-            let profile = agents
-                .iter()
-                .find(|p| Some(&p.id) == node.profile_id.as_ref())
-                .ok_or(Error::Validation("flow_invalid"))?;
-            if !profile.enabled {
-                return Err(Error::Validation("agent_disabled"));
-            }
-            if let Some(code) = providers::not_ready(provider_list, &profile.model_policy.provider)
-            {
-                return Err(Error::Validation(code));
-            }
-            // What the client cannot enforce is refused now, never dropped later.
-            let client = agent::Client::for_provider(&profile.model_policy.provider)
-                .ok_or(Error::Validation("provider_not_runnable"))?;
-            let (effective, effective_policy) = if is_condition_agent {
-                (
-                    condition_router_profile(profile),
-                    condition_router_policy(&policy),
-                )
-            } else {
-                (profile.clone(), policy.clone())
-            };
-            agent::runnable(client, &effective, &effective_policy).map_err(Error::Validation)?;
-            if !profiles.iter().any(|p| p.id == profile.id) {
-                profiles.push(profile.clone());
-            }
-        }
-
-        // Validate any target existing thread before creating a task or run.
-        let existing_thread = match &thread_target {
-            Some(RunThreadTarget::Existing { thread_id }) => {
-                let thread = store.thread(thread_id)?;
-                if thread.archived {
-                    return Err(Error::Validation("thread_archived"));
-                }
-                if thread.status.is_active() {
-                    return Err(Error::Validation("thread_active"));
-                }
-                Some(thread)
-            }
-            _ => None,
-        };
-
-        let task: Task = match task_source {
-            RunTaskSource::Existing(task_id) => store.get(store::TASK, &task_id)?,
-            RunTaskSource::Create(input) => store.create_task(input)?,
-        };
-
-        let now = store.now()?;
-        let id = store.new_id("run")?;
-        let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
-        let skills = crate::skills::snapshot_for_run(global_skills, &profiles);
-        let instructions = crate::instructions::snapshot_for_run(global_instructions, &profiles);
-        let endpoints = provider_list
-            .iter()
-            .filter(|p| providers::is_local(&p.id))
-            .filter(|p| profiles.iter().any(|a| a.model_policy.provider == p.id))
-            .filter_map(|p| Some((p.id.clone(), p.endpoint.clone()?)))
-            .collect();
-        let run = Run {
-            id,
-            branch,
-            run_branch_created: false,
-            base_commit: repo.head.clone(),
-            base_branch: base_branch.clone(),
-            task,
-            nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
-            rework_loops: vec![0; flow.rework_edges.len()],
-            condition_loops: Default::default(),
-            rework_notes: Vec::new(),
-            plan_revisions: Vec::new(),
-            flow,
-            profiles,
-            skills,
-            instructions,
-            budget: store.budget()?,
-            tool_policy: policy,
-            endpoints,
-            status: RunStatus::Queued,
-            totals: RunTotals::default(),
-            budget_noticed: false,
-            budget_approval: None,
-            cause: None,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            finished_at: None,
-        };
-        store.save_run(&run)?;
-        store.set_task_status(&run.task.id, TaskStatus::InProgress)?;
-        store.add_event(&run.id, Actor::Operator, EventKind::RunCreated, None, None)?;
-        if repo.dirty {
-            // Agents work from the base commit, so this does not stop the run.
-            let detail = Some("uncommitted_changes");
-            store.add_event(&run.id, Actor::System, EventKind::Warning, None, detail)?;
-        }
-
-        let attached_thread = match (thread_target, existing_thread) {
-            (Some(RunThreadTarget::Existing { .. }), Some(mut thread)) => {
-                let needs_link = match thread.task_id.as_deref() {
-                    None => true,
-                    Some(tid) => store.find::<Task>(store::TASK, tid)?.is_none(),
-                };
-                if needs_link {
-                    thread.task_id = Some(run.task.id.clone());
-                }
-                thread.updated_at = now.clone();
-                store.save_thread(&thread)?;
-                let seq = store.next_thread_seq(&thread.id)?;
-                let item = ThreadItem {
-                    id: store.new_id("ti")?,
-                    thread_id: thread.id.clone(),
-                    turn: thread.active_turn,
-                    seq,
-                    created_at: now,
-                    kind: ThreadItemKind::RunCard {
-                        run_id: run.id.clone(),
-                    },
-                };
-                store.save_thread_item(&item)?;
-                Some(thread.id)
-            }
-            (
-                Some(RunThreadTarget::New {
-                    profile_id,
-                    title,
-                    location,
-                }),
-                _,
-            ) => {
-                let thread_profile = agents
-                    .iter()
-                    .find(|a| a.id == profile_id)
-                    .ok_or(Error::NotFound)?;
-                let thread_id = store.new_id("th")?;
-                let thread = store.build_thread_with_profile(
-                    thread_id,
-                    ThreadCreate {
-                        profile_id,
-                        title: title.or_else(|| Some(run.task.title.clone())),
-                        model_override: None,
-                        location,
-                        task_id: Some(run.task.id.clone()),
-                        skill_overrides: ThreadSkillOverrides::default(),
-                        instruction_overrides: Default::default(),
-                        permission_mode: None,
-                    },
-                    thread_profile,
-                )?;
-                store.save_thread(&thread)?;
-                let item = ThreadItem {
-                    id: store.new_id("ti")?,
-                    thread_id: thread.id.clone(),
-                    turn: 0,
-                    seq: 1,
-                    created_at: now,
-                    kind: ThreadItemKind::RunCard {
-                        run_id: run.id.clone(),
-                    },
-                };
-                store.save_thread_item(&item)?;
-                Some(thread.id)
-            }
-            _ => None,
-        };
-
-        Ok((run, attached_thread))
-    })
 }

@@ -97,6 +97,7 @@ pub(super) struct BudgetInputs {
     pub(super) max_minutes: Entity<InputState>,
     pub(super) threshold: Entity<InputState>,
     pub(super) max_concurrency: Entity<InputState>,
+    pub(super) max_concurrent_runs: Entity<InputState>,
     pub(super) max_plan_items: Entity<InputState>,
     pub(super) _subs: Vec<Subscription>,
 }

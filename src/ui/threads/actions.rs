@@ -618,7 +618,9 @@ pub(crate) fn launch_from_composer(
         };
         let refusal = match &task_source {
             RunTaskSource::Existing(id) => runs::check_start(&ws.store, app_store, id, &flow_id),
-            RunTaskSource::Create(_) => runs::check_flow_start(app_store, &flow_id),
+            RunTaskSource::Create(_) | RunTaskSource::None { .. } => {
+                runs::check_flow_start(app_store, &flow_id)
+            }
         };
         if let Some(reason) = refusal {
             (None, Err(reason.text(app.locale)))

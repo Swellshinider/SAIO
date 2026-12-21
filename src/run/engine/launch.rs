@@ -4,16 +4,19 @@ use super::*;
 
 /// What a worker thread does. Git work happens here, never in a transaction.
 pub(in crate::run) enum Launch {
-    /// A worktree, the agent, then a commit (a writer) or a discard (the rest).
+    /// A worktree (or directory snapshot), the agent, then a commit / file collection / discard.
     Agent {
         job: Box<AgentJob>,
         tree: TreeSpec,
         commit: Option<Author>,
         continuation: Option<Continuation>,
+        workspace_mode: WorkspaceMode,
+        file_output: FileOutputPolicy,
     },
     Tests {
         job: TestJob,
         tree: TreeSpec,
+        workspace_mode: WorkspaceMode,
     },
     /// The run branch with the worker branches merged into it.
     Integration {
@@ -88,10 +91,70 @@ pub(in crate::run) fn execute(
             tree,
             commit,
             continuation,
+            workspace_mode,
+            file_output,
         } => Outcome::Agent((|| -> std::result::Result<AgentResult, AgentFailure> {
             // A stop that came before this thread started leaves nothing behind.
             if stopped() {
                 return Err("cancelled".into());
+            }
+            if workspace_mode == WorkspaceMode::DirectorySnapshot {
+                let root = backend.project_root().ok_or("worktree_failed")?;
+                job.workdir = if continuation.is_some() {
+                    crate::run::workspace::resume_workspace(
+                        root,
+                        &tree.run_id,
+                        &tree.name,
+                        &job.policy.denied_paths,
+                    )?
+                } else {
+                    crate::run::workspace::create_workspace(
+                        root,
+                        &tree.run_id,
+                        &tree.name,
+                        &job.policy.denied_paths,
+                    )?
+                };
+                let result = backend.run_agent(&job);
+                let mut result = match result {
+                    Ok(result) => result,
+                    Err(mut failure) => {
+                        if failure.code == LIMIT && !stopped() {
+                            failure.checkpoint = Some(tree.name.clone());
+                        }
+                        return Err(failure);
+                    }
+                };
+                if stopped() {
+                    return Err(AgentFailure {
+                        cost_usd: result.cost_usd,
+                        tokens: result.tokens,
+                        usage: result.usage,
+                        .."cancelled".into()
+                    });
+                }
+                if result.question.is_some() {
+                    result.checkpoint = Some(tree.name.clone());
+                } else if commit.is_some() {
+                    let changes = crate::run::workspace::collect_workspace_changes(
+                        root,
+                        &tree.run_id,
+                        &job.node_id,
+                        &tree.name,
+                        &job.workdir,
+                        &job.policy.denied_paths,
+                        file_output,
+                    )
+                    .map_err(|code| AgentFailure {
+                        code,
+                        cost_usd: result.cost_usd,
+                        tokens: result.tokens,
+                        usage: result.usage,
+                        ..code.into()
+                    })?;
+                    result.file_changes = changes;
+                }
+                return Ok(result);
             }
             job.workdir = if let Some(continuation) = continuation {
                 vcs.resume_worktree(&tree, continuation.checkpoint.as_deref())?
@@ -146,11 +209,20 @@ pub(in crate::run) fn execute(
             })?;
             Ok(result)
         })()),
-        Launch::Tests { mut job, tree } => Outcome::Tests((|| {
+        Launch::Tests {
+            mut job,
+            tree,
+            workspace_mode,
+        } => Outcome::Tests((|| {
             if stopped() {
                 return Err("cancelled");
             }
-            job.workdir = vcs.worktree(&tree)?;
+            job.workdir = if workspace_mode == WorkspaceMode::DirectorySnapshot {
+                let root = backend.project_root().ok_or("worktree_failed")?;
+                crate::run::workspace::create_workspace(root, &tree.run_id, &tree.name, &[])?
+            } else {
+                vcs.worktree(&tree)?
+            };
             backend.run_tests(&job)
         })()),
         Launch::Integration { tree, base } => Outcome::Integration((|| {

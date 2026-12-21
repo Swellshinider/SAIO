@@ -69,22 +69,30 @@ impl Store {
         })
     }
 
-    /// The run that owns the project right now, if any. The status is looked at in SQL, so
-    /// only a run that is active is read, however many runs there are. An active run that
-    /// cannot be read is an error, never "no run": something may own the project.
+    /// Every run that still owns a slot in the project right now. The status is checked in SQL,
+    /// so only active runs are decoded. An active run that cannot be decoded is an error, never
+    /// silently ignored: something may own a concurrency slot.
+    pub fn active_runs(&self) -> Result<Vec<Run>> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.status') IN ('queued', 'running', 'awaiting_approval')
+             ELSE 0 END ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![RUN], |row| row.get::<_, String>(0))?;
+        let mut runs = Vec::new();
+        for row in rows {
+            let mut run: Run = serde_json::from_str(&row?)?;
+            for node in &mut run.nodes {
+                node.restore_legacy_question(crate::run::redact_answer);
+            }
+            runs.push(run);
+        }
+        Ok(runs)
+    }
+
+    /// The oldest run that owns a slot in the project right now, if any.
     pub fn active_run(&self) -> Result<Option<Run>> {
-        let data: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
-                 THEN json_extract(data, '$.status') IN ('queued', 'running', 'awaiting_approval')
-                 ELSE 0 END ORDER BY rowid LIMIT 1",
-                params![RUN],
-                |row| row.get(0),
-            )
-            .optional()?;
-        data.map(|data| serde_json::from_str(&data).map_err(Error::from))
-            .transpose()
+        Ok(self.active_runs()?.into_iter().next())
     }
 
     /// Time `hours` from now, in the same format as `now`.

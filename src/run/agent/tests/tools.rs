@@ -157,7 +157,7 @@ fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
         tools: assigned(&agent, &policy).collect(),
         ..Dynamic::default()
     };
-    let text = prompt(&task(), &agent, &[], &[], &dynamic);
+    let text = prompt(Some(&task()), &agent, &[], &[], &dynamic);
     let tools = section(&text, "# Tools", "# What to return");
     assert!(
         tools.contains("- Tool a: `cargo test` (Runs the tests. x"),
@@ -175,7 +175,7 @@ fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
     );
 
     // No tools, no section.
-    let plain = prompt(&task(), &agent, &[], &[], &Dynamic::default());
+    let plain = prompt(Some(&task()), &agent, &[], &[], &Dynamic::default());
     assert!(!plain.contains("# Tools"));
 }
 

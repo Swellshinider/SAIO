@@ -408,7 +408,7 @@ mod tests {
         let states = nodes.iter().map(|n| NodeState::new(&n.id)).collect();
         Run {
             id: "run-1".into(),
-            task: Task {
+            task: Some(Task {
                 id: "task-1".into(),
                 title: "Do it".into(),
                 description: String::new(),
@@ -418,7 +418,11 @@ mod tests {
                 labels: vec![],
                 created_at: String::new(),
                 updated_at: String::new(),
-            },
+            }),
+            run_inputs: Default::default(),
+            trigger: RunTriggerMeta::default(),
+            workspace_mode: WorkspaceMode::default(),
+            file_changes: Vec::new(),
             flow: WorkflowDefinition {
                 id: "flow-1".into(),
                 name: "Flow".into(),

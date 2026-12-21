@@ -124,9 +124,17 @@ fn a_start_does_not_wait_for_git_and_a_second_one_is_refused() {
     assert_eq!(store.tasks().unwrap()[0].status, TaskStatus::InProgress);
 }
 
+fn git_flow(profile: &str) -> Vec<FlowNode> {
+    let mut nodes = one_agent(profile);
+    let mut merge = FlowNode::new("merge", NodeKind::Integration);
+    merge.depends_on = vec!["a".into()];
+    nodes.push(merge);
+    nodes
+}
+
 #[test]
 fn a_refused_start_reports_its_code_and_creates_nothing() {
-    let seed = seeded("start-refused", one_agent);
+    let seed = seeded("start-refused", git_flow);
     let fake = Scripted::shared();
     *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
     let runner = Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake).unwrap();
@@ -165,7 +173,7 @@ mod runner_tests {
             .notices()
             .filter_map(|n| match n {
                 Notice::Failed(error) => Some(error.code()),
-                Notice::Changed(_) | Notice::ThreadRunStarted { .. } => None,
+                Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
             })
             .collect()
     }
@@ -304,7 +312,7 @@ mod runner_tests {
 
     #[test]
     fn the_waker_is_called_for_every_notice() {
-        let seed = seeded("waker", one_agent);
+        let seed = seeded("waker", super::git_flow);
         let fake = Scripted::shared();
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
         let runner = Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake).unwrap();

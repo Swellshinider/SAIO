@@ -9,6 +9,7 @@ mod attention;
 mod automation;
 mod overview;
 mod panes;
+mod queue;
 mod render;
 mod rules;
 mod start_dialog;
@@ -48,7 +49,9 @@ use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::report::{self, Report, TestReport};
 use crate::run::transcript::{self, Entry, Tool, ToolState};
-use crate::run::{Command, MAX_LIMIT_EXTENSION, QuestionTarget, Runner};
+use crate::run::{
+    Command, MAX_LIMIT_EXTENSION, QuestionTarget, RunTaskSource, Runner, StartRequest,
+};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -212,6 +215,11 @@ impl State {
             self.log_file = None;
             self.confirm_cancel = false;
         }
+    }
+
+    /// Marks the Runs screen data stale so queue and run changes reload on the next render.
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
     }
 
     /// A command or a start failed, so no run is coming for the start that was waiting.
@@ -442,8 +450,15 @@ struct Data {
     hidden_flows: usize,
     /// The first of the workflows that cannot start, with the reason, to say what to change.
     hidden_reasons: Vec<(String, Refusal)>,
-    /// The run that owns the project, if any.
+    /// The oldest run that owns a slot, if any.
     active: Option<String>,
+    /// All active runs in the project.
+    active_runs: Vec<String>,
+    /// Persisted queue entries waiting for project/workflow concurrency slots.
+    queue: Vec<RunQueueEntry>,
+    queue_state: QueueState,
+    /// Project's configured concurrent run limit.
+    max_concurrent_runs: u32,
     /// The run shown: the picked one, else the newest.
     shown: Option<Run>,
     events: Vec<RunEvent>,
@@ -484,7 +499,12 @@ fn load(store: &Store, app_store: Option<&Store>, root: &Path, state: &State) ->
     };
     let mut data = store.snapshot(|store| {
         let recent = store.recent_runs(state.limit)?;
-        let active = store.active_run()?.map(|run| run.id);
+        let active_list = store.active_runs()?;
+        let active = active_list.first().map(|run| run.id.clone());
+        let active_runs: Vec<String> = active_list.iter().map(|run| run.id.clone()).collect();
+        let queue = store.run_queue().unwrap_or_default();
+        let queue_state = store.queue_state().unwrap_or_default();
+        let max_concurrent_runs = store.budget().map(|b| b.max_concurrent_runs).unwrap_or(1);
         // The picked run may be older than the history reads, so it is read by its id.
         let picked = state.selected.as_ref().and_then(|id| {
             let listed = recent.runs.iter().find(|r| r.id == *id).cloned();
@@ -508,6 +528,10 @@ fn load(store: &Store, app_store: Option<&Store>, root: &Path, state: &State) ->
             hidden_flows: 0,
             hidden_reasons: Vec::new(),
             active,
+            active_runs,
+            queue,
+            queue_state,
+            max_concurrent_runs,
             shown,
             events,
             approvals,
@@ -665,10 +689,17 @@ fn start_options(state: &mut State, data: &Data) -> (Options, Options) {
         .iter()
         .map(|f| (f.id.clone(), f.name.clone()))
         .collect();
-    for (current, options) in [(&mut state.task, &tasks), (&mut state.flow, &flows)] {
-        if !options.is_empty() {
-            *current = Some(options[pick(current, options)].0.clone());
+    match &state.task {
+        None => {
+            state.task = tasks.first().map(|(id, _)| id.clone());
         }
+        Some(current) if !current.is_empty() && !tasks.iter().any(|(id, _)| id == current) => {
+            state.task = tasks.first().map(|(id, _)| id.clone());
+        }
+        Some(_) => {}
+    }
+    if !flows.is_empty() {
+        state.flow = Some(flows[pick(&state.flow, &flows)].0.clone());
     }
     (tasks, flows)
 }
@@ -713,9 +744,10 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             }
         }
         Act::Start => {
-            let (Some(task), Some(flow)) = (state.task.clone(), state.flow.clone()) else {
+            let Some(flow) = state.flow.clone() else {
                 return;
             };
+            let task = state.task.clone().filter(|t| !t.is_empty());
             let Some(app_store) = cx.app_store else {
                 let err = Error::Validation("app_db_unavailable");
                 cx.fail(&err);
@@ -724,13 +756,31 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
                 return;
             };
             // What the form shows may be older than the project: look again at the click.
-            if let Some(reason) = check_start(&cx.ws.store, app_store, &task, &flow) {
+            let refusal = match &task {
+                Some(task_id) => check_start(&cx.ws.store, app_store, task_id, &flow),
+                None => check_flow_start(app_store, &flow),
+            };
+            if let Some(reason) = refusal {
                 cx.toasts.push(reason.text(cx.locale), Tone::Danger);
                 state.refusal(&reason);
                 return;
             }
+            let req = StartRequest {
+                flow_id: flow,
+                flow_version: None,
+                task: match task {
+                    Some(task_id) => RunTaskSource::Existing(task_id),
+                    None => RunTaskSource::None {
+                        inputs: Default::default(),
+                        trigger: RunTriggerMeta::default(),
+                    },
+                },
+                thread_target: None,
+                queue_if_full: true,
+                from_queue_id: None,
+            };
             let started = match cx.runner {
-                Some(runner) => runner.start(&task, &flow),
+                Some(runner) => runner.start_request(req),
                 None => Err(Error::Validation("invalid_state")),
             };
             match started {
@@ -766,7 +816,7 @@ pub(crate) fn render_confirm(
         id: "runs-cancel",
         title: locale.text("runs.action.cancel").to_owned(),
         prompt: locale.text("runs.cancel.confirm").to_owned(),
-        subject: Some(run.task.title.clone()),
+        subject: Some(run.display_title()),
         extra: None,
         back: locale.text("runs.action.keep").to_owned(),
         accept: locale.text("runs.action.cancel_confirm").to_owned(),

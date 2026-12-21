@@ -892,7 +892,11 @@ mod tests {
         };
         Run {
             id: "run-1".into(),
-            task,
+            task: Some(task),
+            run_inputs: Default::default(),
+            trigger: Default::default(),
+            workspace_mode: Default::default(),
+            file_changes: vec![],
             flow,
             profiles: profiles(),
             skills: vec![],

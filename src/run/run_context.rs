@@ -271,7 +271,7 @@ mod tests {
         }
         Run {
             id: "run-1".into(),
-            task: Task {
+            task: Some(Task {
                 id: "task-1".into(),
                 title: "Task".into(),
                 description: String::new(),
@@ -281,7 +281,11 @@ mod tests {
                 labels: vec![],
                 created_at: String::new(),
                 updated_at: String::new(),
-            },
+            }),
+            run_inputs: Default::default(),
+            trigger: Default::default(),
+            workspace_mode: Default::default(),
+            file_changes: vec![],
             flow: WorkflowDefinition {
                 id: "flow-1".into(),
                 name: name.into(),
