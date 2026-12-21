@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 
 use super::report;
 use super::session::{default_redactor, sanitize_multiline};
-use crate::model::{AgentProfile, FlowNode, NodeKind, PortSpec, Run, Taint, TypedValue, ValueType};
+use crate::model::{
+    AgentProfile, FlowNode, NodeKind, PortSpec, Run, RunTriggerKind, Taint, TypedValue, ValueType,
+};
 
 const MAX_TOKENS: usize = 256;
 const MAX_DEPTH: usize = 32;
@@ -23,6 +25,8 @@ pub enum SinkKind {
     Prompt,
     /// Outbound human message (e.g. Discord): allows redacted/sanitized data, refuses secrets.
     Message,
+    /// File contents, HTTP headers, or HTTP request bodies: refuses secrets.
+    FileOrBody,
     /// External command arguments: refuses untrusted agent/external data and secrets.
     CommandArg,
     /// URLs or filesystem paths: refuses untrusted agent/external data and secrets.
@@ -39,6 +43,7 @@ pub enum SinkKind {
 pub struct ExprContext {
     pub outputs: BTreeMap<String, BTreeMap<String, TypedValue>>,
     pub run_inputs: BTreeMap<String, Value>,
+    pub run_inputs_taint: Taint,
     pub loop_item: Option<TypedValue>,
     pub loop_index: Option<usize>,
 }
@@ -68,9 +73,15 @@ impl ExprContext {
                 outputs.insert(state.node_id.clone(), map);
             }
         }
+        let run_inputs_taint = if run.trigger.kind == RunTriggerKind::Manual {
+            Taint::Trusted
+        } else {
+            Taint::UntrustedExternal
+        };
         Self {
             outputs,
             run_inputs: run.run_inputs.clone(),
+            run_inputs_taint,
             loop_item: None,
             loop_index: None,
         }
@@ -83,6 +94,7 @@ impl ExprContext {
         Self {
             outputs,
             run_inputs,
+            run_inputs_taint: Taint::Trusted,
             loop_item: None,
             loop_index: None,
         }
@@ -104,7 +116,7 @@ impl ExprContext {
                 ))
             };
             let rest = if path.len() >= 2 { &path[2..] } else { &[] };
-            (walk(v, rest), Taint::Trusted)
+            (walk(v, rest), self.run_inputs_taint)
         } else if root == "loop" {
             let Some(PathSeg::Field(sub)) = path.get(1) else {
                 return TypedValue::new(ValueType::Any, Value::Null, Taint::Trusted);
@@ -223,7 +235,7 @@ fn check_sink(sink: SinkKind, taint: Taint) -> Result<(), &'static str> {
         SinkKind::Data => Ok(()),
         #[cfg(test)]
         SinkKind::HttpHeaderAuth => Ok(()),
-        SinkKind::Prompt | SinkKind::Message => {
+        SinkKind::Prompt | SinkKind::Message | SinkKind::FileOrBody => {
             if taint == Taint::Secret {
                 Err("untrusted_input")
             } else {
@@ -287,17 +299,34 @@ pub fn eval_bool(expr: &str, ctx: &ExprContext) -> Result<(bool, Taint), &'stati
     Ok((is_truthy(&tv.value), tv.taint))
 }
 
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
 /// Renders a template containing `{{expr}}` placeholders, enforcing `sink` taint rules.
 pub fn render_template(
     template: &str,
     ctx: &ExprContext,
     sink: SinkKind,
 ) -> Result<(String, Taint), &'static str> {
-    let mut out = String::with_capacity(template.len());
+    let mut out = String::with_capacity(template.len().min(MAX_TEMPLATE_BYTES));
     let mut taint = Taint::Trusted;
     let mut rest = template;
+    let mut truncated = false;
     while let Some(open) = rest.find("{{") {
         out.push_str(&rest[..open]);
+        if out.len() >= MAX_TEMPLATE_BYTES {
+            truncate_utf8(&mut out, MAX_TEMPLATE_BYTES);
+            truncated = true;
+            break;
+        }
         let after = &rest[open + 2..];
         let Some(close) = after.find("}}") else {
             return Err("expression_invalid");
@@ -314,13 +343,17 @@ pub fn render_template(
             _ => text,
         };
         out.push_str(&cleaned);
-        if out.len() > MAX_TEMPLATE_BYTES {
-            out.truncate(MAX_TEMPLATE_BYTES);
+        if out.len() >= MAX_TEMPLATE_BYTES {
+            truncate_utf8(&mut out, MAX_TEMPLATE_BYTES);
+            truncated = true;
             break;
         }
         rest = &after[close + 2..];
     }
-    out.push_str(rest);
+    if !truncated {
+        out.push_str(rest);
+        truncate_utf8(&mut out, MAX_TEMPLATE_BYTES);
+    }
     if matches!(sink, SinkKind::Message) {
         out = sanitize_multiline(&default_redactor(), &out, MAX_TEMPLATE_BYTES);
     }
@@ -1110,5 +1143,34 @@ mod tests {
         let suggestions = compatible_suggestions(&[a, b, c], &[], ValueType::Any, "b");
         assert!(!suggestions.is_empty());
         assert!(suggestions.iter().all(|(id, _, _)| id == "a"));
+    }
+
+    #[test]
+    fn render_template_truncates_utf8_safely_and_enforces_file_or_body_sink() {
+        let ctx = sample_ctx();
+        // Secret refused by FileOrBody sink.
+        assert_eq!(
+            render_template("secret={{metrics.token}}", &ctx, SinkKind::FileOrBody),
+            Err("untrusted_input")
+        );
+        // Multibyte UTF-8 right across the 64 KiB boundary never panics or exceeds cap.
+        let mut tpl = "a".repeat(MAX_TEMPLATE_BYTES - 1);
+        tpl.push('é');
+        tpl.push_str("tail-after-cap");
+        let (rendered, _) = render_template(&tpl, &ctx, SinkKind::Prompt).unwrap();
+        assert!(rendered.len() <= MAX_TEMPLATE_BYTES);
+        assert!(!rendered.contains("tail-after-cap"));
+
+        // Non-manual trigger inputs are marked UntrustedExternal.
+        let mut triggered_ctx = ExprContext::from_maps(BTreeMap::new(), {
+            let mut m = BTreeMap::new();
+            m.insert("path".into(), json!("inbox.csv"));
+            m
+        });
+        triggered_ctx.run_inputs_taint = Taint::UntrustedExternal;
+        assert_eq!(
+            render_template("{{inputs.path}}", &triggered_ctx, SinkKind::UrlOrPath),
+            Err("untrusted_input")
+        );
     }
 }

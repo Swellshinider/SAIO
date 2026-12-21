@@ -207,6 +207,12 @@ pub fn prepare_or_enqueue(
             if makes_tree && !names_fit {
                 return Err(Error::Validation("node_not_runnable"));
             }
+            if node.kind == NodeKind::GitHub
+                && node.config.github.op != GitHubOp::CreateBranch
+                && !gh
+            {
+                return Err(Error::Validation("gh_missing"));
+            }
             if node.kind == NodeKind::SourceControl {
                 if !gh {
                     return Err(Error::Validation("gh_missing"));

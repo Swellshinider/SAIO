@@ -5,6 +5,7 @@ use crate::run::workspace;
 
 impl Engine {
     /// Applies collected `PendingFileWrite` results for `node_id` on `run`.
+    /// When `request_approval` is `true`, requests operator approval for conflicts or reviews.
     /// Returns `true` if the node waits on operator approval (`ApplyFiles` or `ResolveFileConflict`).
     pub(super) fn record_file_changes(
         &mut self,
@@ -12,31 +13,43 @@ impl Engine {
         i: usize,
         node_id: &str,
         changes: Vec<PendingFileWrite>,
+        request_approval: bool,
     ) -> Result<bool> {
-        if changes.is_empty() {
-            return Ok(false);
-        }
-        let has_conflict = changes
-            .iter()
-            .any(|c| c.status == FileWriteStatus::Conflict);
-        let has_review = changes
-            .iter()
-            .any(|c| c.status == FileWriteStatus::AwaitingReview);
-        let applied = changes
+        let applied_paths: Vec<String> = changes
             .iter()
             .filter(|c| c.status == FileWriteStatus::Applied)
-            .count();
-        run.file_changes.retain(|c| c.node_id != node_id);
-        run.file_changes.extend(changes);
-        if applied > 0 {
+            .map(|c| c.rel_path.clone())
+            .collect();
+        for path in &applied_paths {
+            self.self_writes.record(path);
+        }
+        // Merge incoming changes by `(node_id, rel_path)` so parallel fan-out instances never
+        // overwrite each other's pending files.
+        for change in changes {
+            run.file_changes
+                .retain(|c| !(c.node_id == change.node_id && c.rel_path == change.rel_path));
+            run.file_changes.push(change);
+        }
+        if !applied_paths.is_empty() {
             self.event(
                 run,
                 Actor::System,
                 EventKind::FileApplied,
                 Some(node_id),
-                Some(&applied.to_string()),
+                Some(&applied_paths.len().to_string()),
             )?;
         }
+        if !request_approval {
+            return Ok(false);
+        }
+        let has_conflict = run
+            .file_changes
+            .iter()
+            .any(|c| c.node_id == node_id && c.status == FileWriteStatus::Conflict);
+        let has_review = run
+            .file_changes
+            .iter()
+            .any(|c| c.node_id == node_id && c.status == FileWriteStatus::AwaitingReview);
         if has_conflict {
             self.event(
                 run,
@@ -92,6 +105,13 @@ impl Engine {
                 Some(resolution),
             )
             .map_err(Error::Validation)?;
+            for fc in run
+                .file_changes
+                .iter()
+                .filter(|c| c.node_id == node_id && c.status == FileWriteStatus::Applied)
+            {
+                me.self_writes.record(&fc.rel_path);
+            }
 
             let mut done = approval;
             done.status = ApprovalStatus::Approved;
@@ -118,14 +138,18 @@ impl Engine {
                 Some(&applied.to_string()),
             )?;
             run.nodes[i].approval_id = None;
-            run.nodes[i].status = NodeStatus::Succeeded;
-            me.event(
-                run,
-                Actor::Operator,
-                EventKind::NodeSucceeded,
-                Some(&node_id),
-                None,
-            )
+            if run.nodes[i].instances <= 1 || run.nodes[i].finished >= run.nodes[i].instances {
+                run.nodes[i].status = NodeStatus::Succeeded;
+                me.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::NodeSucceeded,
+                    Some(&node_id),
+                    None,
+                )
+            } else {
+                Ok(())
+            }
         })
     }
 }

@@ -182,6 +182,87 @@ impl Store {
     /// process is alive, so this runs when a project opens, and on shutdown.
     /// Preserve saved questions. Unfinished turns restart with the retries they used. A pending
     /// approval is withdrawn and a budget hold is raised again at the threshold.
+    fn interrupt_one_run(store: &Store, run: &mut Run) -> Result<()> {
+        for node in &mut run.nodes {
+            node.restore_legacy_question(crate::run::redact_answer);
+            if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
+                if node.status == NodeStatus::AwaitingAnswer
+                    || (node.status == NodeStatus::Running
+                        && !node.agent_instances.is_empty()
+                        && node.agent_instances.iter().any(|instance| {
+                            !instance.history.is_empty()
+                                || instance.status == InstanceStatus::Finished
+                                || instance.stopped_at_limit
+                        }))
+                {
+                    for instance in &mut node.agent_instances {
+                        if instance.status == InstanceStatus::Running {
+                            // A process interrupted mid-turn cannot prove its remaining
+                            // allowance. Its next launch is charged as a fresh start.
+                            *instance = AgentInstance {
+                                history: std::mem::take(&mut instance.history),
+                                checkpoint: instance.checkpoint.take(),
+                                resume_worktree: instance.resume_worktree,
+                                started: true,
+                                extra_limit: instance.extra_limit,
+                                stopped_at_limit: instance.stopped_at_limit,
+                                ..AgentInstance::default()
+                            };
+                        }
+                    }
+                    node.status = node.agent_status();
+                    continue;
+                }
+                let attempts = node.attempts;
+                node.reset_for_retry();
+                node.attempts = attempts;
+            }
+        }
+        if run.budget_approval.take().is_some() {
+            run.budget_noticed = false;
+        }
+        run.debug.paused_at_node = None;
+        run.debug.resume_node = None;
+        run.status = RunStatus::Interrupted;
+        run.updated_at = store.now()?;
+        for mut approval in store.approvals_lenient(&run.id)?.0 {
+            if approval.status == ApprovalStatus::Pending {
+                approval.status = ApprovalStatus::Withdrawn;
+                store.save_approval(&approval)?;
+                let node = approval.node_id.as_deref();
+                store.add_event(
+                    &run.id,
+                    Actor::System,
+                    EventKind::ApprovalWithdrawn,
+                    node,
+                    None,
+                )?;
+            }
+        }
+        store.save_run(run)?;
+        store.add_event(
+            &run.id,
+            Actor::System,
+            EventKind::RunInterrupted,
+            None,
+            None,
+        )
+    }
+
+    /// Marks a single active run as interrupted without affecting concurrent runs.
+    pub fn interrupt_run(&self, run_id: &str) -> Result<bool> {
+        self.atomic(|store| {
+            let Some(mut run) = store.find::<Run>(RUN, run_id)? else {
+                return Ok(false);
+            };
+            if !run.status.is_active() {
+                return Ok(false);
+            }
+            Self::interrupt_one_run(store, &mut run)?;
+            Ok(true)
+        })
+    }
+
     pub fn interrupt_runs(&self) -> Result<Vec<String>> {
         self.atomic(|store| {
             let mut changed = Vec::new();
@@ -190,68 +271,7 @@ impl Store {
                 if !run.status.is_active() {
                     continue;
                 }
-                for node in &mut run.nodes {
-                    node.restore_legacy_question(crate::run::redact_answer);
-                    if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
-                        if node.status == NodeStatus::AwaitingAnswer
-                            || (node.status == NodeStatus::Running
-                                && !node.agent_instances.is_empty()
-                                && node.agent_instances.iter().any(|instance| {
-                                    !instance.history.is_empty()
-                                        || instance.status == InstanceStatus::Finished
-                                        || instance.stopped_at_limit
-                                }))
-                        {
-                            for instance in &mut node.agent_instances {
-                                if instance.status == InstanceStatus::Running {
-                                    // A process interrupted mid-turn cannot prove its remaining
-                                    // allowance. Its next launch is charged as a fresh start.
-                                    *instance = AgentInstance {
-                                        history: std::mem::take(&mut instance.history),
-                                        checkpoint: instance.checkpoint.take(),
-                                        resume_worktree: instance.resume_worktree,
-                                        started: true,
-                                        extra_limit: instance.extra_limit,
-                                        stopped_at_limit: instance.stopped_at_limit,
-                                        ..AgentInstance::default()
-                                    };
-                                }
-                            }
-                            node.status = node.agent_status();
-                            continue;
-                        }
-                        let attempts = node.attempts;
-                        node.reset_for_retry();
-                        node.attempts = attempts;
-                    }
-                }
-                if run.budget_approval.take().is_some() {
-                    run.budget_noticed = false;
-                }
-                run.status = RunStatus::Interrupted;
-                run.updated_at = store.now()?;
-                for mut approval in store.approvals_lenient(&run.id)?.0 {
-                    if approval.status == ApprovalStatus::Pending {
-                        approval.status = ApprovalStatus::Withdrawn;
-                        store.save_approval(&approval)?;
-                        let node = approval.node_id.as_deref();
-                        store.add_event(
-                            &run.id,
-                            Actor::System,
-                            EventKind::ApprovalWithdrawn,
-                            node,
-                            None,
-                        )?;
-                    }
-                }
-                store.save_run(&run)?;
-                store.add_event(
-                    &run.id,
-                    Actor::System,
-                    EventKind::RunInterrupted,
-                    None,
-                    None,
-                )?;
+                Self::interrupt_one_run(store, &mut run)?;
                 changed.push(run.id);
             }
             Ok(changed)

@@ -370,6 +370,8 @@
   "runs.queue.title": "Fila pendente ({count})",
   "runs.queue.paused_title": "Fila pausada ({count})",
   "runs.queue.resume": "Retomar",
+  "runs.queue.cancel_title": "Remover execução da fila?",
+  "runs.queue.cancel_body": "Isso remove a solicitação pendente da fila do projeto.",
   "runs.triggers.title": "Gatilhos locais ({count} ativos)",
   "runs.triggers.paused_title": "Gatilhos locais pausados ({count} configurados)",
   "runs.triggers.resume": "Retomar gatilhos",
@@ -377,6 +379,7 @@
   "runs.triggers.disable": "Desativar",
   "runs.triggers.new": "Novo gatilho",
   "runs.triggers.name": "Nome",
+  "runs.triggers.name_placeholder": "Meu gatilho",
   "runs.triggers.workflow": "Fluxo de trabalho",
   "runs.triggers.choose_flow": "Escolher um fluxo de trabalho",
   "runs.triggers.type": "Tipo",
@@ -401,5 +404,6 @@
   "runs.debug.step_over": "Avançar etapa",
   "runs.debug.continue": "Continuar",
   "runs.debug.send_real_once": "Enviar real uma vez",
+  "runs.debug.real_once_armed": "Envio real armado",
   "runs.code.breakpoint_paused": "Pausado no ponto de interrupção"
 }

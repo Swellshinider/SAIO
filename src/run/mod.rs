@@ -620,11 +620,15 @@ pub struct Runner {
     /// Concurrent `start_request` preparations in flight.
     preparing_count: Arc<AtomicUsize>,
     preparing: RefCell<Option<JoinHandle<()>>>,
+    /// Join handles for `start_request` worker threads, awaited in `Drop` before lock release.
+    preparing_requests: Mutex<Vec<JoinHandle<()>>>,
     pending_resumes: Arc<AtomicUsize>,
     /// The runner is being dropped, so a start that finishes now must not begin its run.
     closing: Arc<AtomicBool>,
     /// Shared with the engine: whether the agents it starts get the project memory tool.
     memory: Arc<AtomicBool>,
+    /// Shared ledger of files written by this runner so `FileWatch` ignores self-writes.
+    self_writes: triggers::SelfWriteLedger,
 }
 
 /// Clears the flag of a start when its thread ends, however it ends.
@@ -674,6 +678,7 @@ impl Runner {
         let mut engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
         engine.set_app_db(app_db.to_path_buf());
         let memory = engine.memory.clone();
+        let self_writes = engine.self_writes.clone();
         let closing = Arc::<AtomicBool>::default();
         let stop = closing.clone();
         let thread = std::thread::spawn(move || engine.run_loop(rx, stop));
@@ -689,10 +694,17 @@ impl Runner {
             starting: Arc::default(),
             preparing_count: Arc::default(),
             preparing: RefCell::default(),
+            preparing_requests: Mutex::default(),
             pending_resumes: Arc::default(),
             closing,
             memory,
+            self_writes,
         })
+    }
+
+    /// Returns the shared self-write ledger so `TriggerEvaluator` skips files written by runs.
+    pub fn self_writes(&self) -> triggers::SelfWriteLedger {
+        self.self_writes.clone()
     }
 
     /// Whether agents started from now on get the project memory tool.
@@ -820,7 +832,7 @@ impl Runner {
         let backend = self.backend.clone();
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
         let closing = self.closing.clone();
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             struct Dec(Arc<AtomicUsize>);
             impl Drop for Dec {
                 fn drop(&mut self) {
@@ -850,7 +862,9 @@ impl Runner {
                     req,
                 )?;
                 if closing.load(Ordering::SeqCst) {
-                    store.interrupt_runs()?;
+                    if let Admission::Started(ref run, _) = admission {
+                        store.interrupt_run(&run.id)?;
+                    }
                     return Ok(None);
                 }
                 Ok(Some(admission))
@@ -878,6 +892,12 @@ impl Runner {
                 }
             }
         });
+        let mut reqs = self
+            .preparing_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reqs.retain(|h| !h.is_finished());
+        reqs.push(handle);
         Ok(())
     }
 
@@ -909,6 +929,14 @@ impl Drop for Runner {
         self.request_shutdown();
         if let Some(worker) = self.preparing.get_mut().take() {
             let _ = worker.join();
+        }
+        let reqs = std::mem::take(
+            self.preparing_requests
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for handle in reqs {
+            let _ = handle.join();
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

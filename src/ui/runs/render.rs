@@ -434,6 +434,7 @@ pub fn render(
     } else {
         let auto_card = automation::render_card(app, index, &root, locale, cx);
         page = page
+            .when_some(queue_strip, |p, strip| p.child(strip))
             .when_some(triggers_strip, |p, strip| p.child(strip))
             .child(auto_card);
         let root_start = root.to_path_buf();

@@ -275,20 +275,21 @@ mod os_impl {
         String::from_utf8(plain).map_err(|_| Error::Validation("secrets_unavailable"))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn delete(root: &Path, secret_id: &str) -> Result<()> {
         let path = secret_path(root, secret_id)?;
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::Validation("secrets_unavailable")),
         }
-        Ok(())
     }
 }
 
 #[cfg(target_os = "macos")]
 mod os_impl {
+    use std::io::Write;
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use super::is_safe_secret_id;
     use crate::error::{Error, Result};
@@ -297,23 +298,36 @@ mod os_impl {
         format!("{}:{secret_id}", root.display())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    fn escape_security_arg(raw: &str) -> String {
+        raw.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
     pub fn put(root: &Path, secret_id: &str, value: &str) -> Result<()> {
         if !is_safe_secret_id(secret_id) {
             return Err(Error::Validation("unsafe_path"));
         }
-        let status = Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                "saio-project-secret",
-                "-a",
-                &account(root, secret_id),
-                "-w",
-                value,
-            ])
-            .status()
+        if value.contains(['\r', '\n']) {
+            return Err(Error::Validation("secrets_unavailable"));
+        }
+        let line = format!(
+            "add-generic-password -U -s \"saio-project-secret\" -a \"{}\" -w \"{}\"\n",
+            escape_security_arg(&account(root, secret_id)),
+            escape_security_arg(value)
+        );
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Error::Validation("secrets_unavailable"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(line.as_bytes())
+                .map_err(|_| Error::Validation("secrets_unavailable"))?;
+        }
+        let status = child
+            .wait()
             .map_err(|_| Error::Validation("secrets_unavailable"))?;
         if status.success() {
             Ok(())
@@ -323,6 +337,9 @@ mod os_impl {
     }
 
     pub fn get(root: &Path, secret_id: &str) -> Result<String> {
+        if !is_safe_secret_id(secret_id) {
+            return Err(Error::Validation("unsafe_path"));
+        }
         let output = Command::new("/usr/bin/security")
             .args([
                 "find-generic-password",
@@ -342,9 +359,11 @@ mod os_impl {
             .to_owned())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn delete(root: &Path, secret_id: &str) -> Result<()> {
-        let _ = Command::new("/usr/bin/security")
+        if !is_safe_secret_id(secret_id) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+        let status = Command::new("/usr/bin/security")
             .args([
                 "delete-generic-password",
                 "-s",
@@ -352,8 +371,14 @@ mod os_impl {
                 "-a",
                 &account(root, secret_id),
             ])
-            .status();
-        Ok(())
+            .status()
+            .map_err(|_| Error::Validation("secrets_unavailable"))?;
+        // Exit code 44 is errSecItemNotFound on macOS Keychain.
+        if status.success() || status.code() == Some(44) {
+            Ok(())
+        } else {
+            Err(Error::Validation("secrets_unavailable"))
+        }
     }
 }
 
@@ -402,6 +427,9 @@ mod os_impl {
     }
 
     pub fn get(root: &Path, secret_id: &str) -> Result<String> {
+        if !is_safe_secret_id(secret_id) {
+            return Err(Error::Validation("unsafe_path"));
+        }
         let output = Command::new("secret-tool")
             .args([
                 "lookup",
@@ -420,9 +448,11 @@ mod os_impl {
             .to_owned())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn delete(root: &Path, secret_id: &str) -> Result<()> {
-        let _ = Command::new("secret-tool")
+        if !is_safe_secret_id(secret_id) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+        let status = Command::new("secret-tool")
             .args([
                 "clear",
                 "saio-project",
@@ -430,8 +460,13 @@ mod os_impl {
                 "saio-secret",
                 secret_id,
             ])
-            .status();
-        Ok(())
+            .status()
+            .map_err(|_| Error::Validation("secrets_unavailable"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::Validation("secrets_unavailable"))
+        }
     }
 }
 

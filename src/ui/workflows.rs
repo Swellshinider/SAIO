@@ -216,6 +216,15 @@ impl Editing {
                 }
             }
         }
+        for bp in &mut self.debug.breakpoints {
+            if bp == old {
+                bp.clone_from(&new);
+            }
+        }
+        if let Some(mut res) = self.debug.results.remove(old) {
+            res.node_id.clone_from(&new);
+            self.debug.results.insert(new, res);
+        }
     }
 }
 

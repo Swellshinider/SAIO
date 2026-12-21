@@ -154,9 +154,16 @@ pub(super) fn render_confirm(
                     if let Mode::Project(ws) = &app.projects[i].mode {
                         let _ = OsSecrets.delete(&proj_root, &id);
                         match ws.store.delete_secret_meta(&id) {
-                            Ok(()) => app
-                                .toasts
-                                .push(app.locale.text("policies.secrets.deleted"), Tone::Success),
+                            Ok(()) => {
+                                let dest_st = &mut app.projects[i].screens.policies.destinations;
+                                if dest_st.dest_secret_id.as_deref() == Some(id.as_str()) {
+                                    dest_st.dest_secret_id = None;
+                                }
+                                app.toasts.push(
+                                    app.locale.text("policies.secrets.deleted"),
+                                    Tone::Success,
+                                );
+                            }
                             Err(e) => app.toasts.push(error_text(app.locale, &e), Tone::Danger),
                         }
                         cx.notify();
@@ -265,29 +272,36 @@ pub(super) fn render_destinations_section(
         st.dest_auth_header.as_ref(),
     ) {
         let cur_kind = st.dest_kind;
-        let cur_sec = st
+        let valid_sec = st
             .dest_secret_id
-            .clone()
-            .or_else(|| secrets.first().map(|sec| sec.id.clone()))
-            .unwrap_or_default();
-        let sec_label = secrets
-            .iter()
-            .find(|sec| sec.id == cur_sec)
-            .map(|sec| sec.name.clone())
-            .unwrap_or_else(|| {
-                locale
-                    .text("policies.destinations.select_secret")
-                    .to_owned()
-            });
+            .as_deref()
+            .filter(|id| secrets.iter().any(|s| s.id == *id))
+            .map(str::to_owned);
+        let cur_sec = valid_sec.clone().unwrap_or_default();
+        let sec_label = if let Some(found) = secrets.iter().find(|sec| sec.id == cur_sec) {
+            found.name.clone()
+        } else if cur_kind == DestKindOpt::HttpApi {
+            locale.text("common.none").to_owned()
+        } else {
+            locale
+                .text("policies.destinations.select_secret")
+                .to_owned()
+        };
+
+        let discord_label = locale.text("policies.destinations.kind_discord").to_owned();
+        let http_label = locale.text("policies.destinations.kind_http").to_owned();
+        let none_label = locale.text("common.none").to_owned();
 
         let view_k = cx.entity().clone();
         let root_k = root.clone();
+        let d_lbl_menu = discord_label.clone();
+        let h_lbl_menu = http_label.clone();
         let kind_btn = Button::new("pol-dest-kind")
             .secondary()
             .xsmall()
             .label(match cur_kind {
-                DestKindOpt::DiscordWebhook => "Discord webhook".to_owned(),
-                DestKindOpt::HttpApi => "HTTP API".to_owned(),
+                DestKindOpt::DiscordWebhook => discord_label,
+                DestKindOpt::HttpApi => http_label,
             })
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
@@ -296,7 +310,7 @@ pub(super) fn render_destinations_section(
                 let v2 = view_k.clone();
                 let r2 = root_k.clone();
                 menu.item(
-                    PopupMenuItem::new("Discord webhook")
+                    PopupMenuItem::new(d_lbl_menu.clone())
                         .checked(cur_kind == DestKindOpt::DiscordWebhook)
                         .on_click(move |_, _, cx| {
                             v1.update(cx, |app, cx| {
@@ -309,7 +323,7 @@ pub(super) fn render_destinations_section(
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("HTTP API")
+                    PopupMenuItem::new(h_lbl_menu.clone())
                         .checked(cur_kind == DestKindOpt::HttpApi)
                         .on_click(move |_, _, cx| {
                             v2.update(cx, |app, cx| {
@@ -332,6 +346,26 @@ pub(super) fn render_destinations_section(
             .label(sec_label)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
+                if cur_kind == DestKindOpt::HttpApi {
+                    let vn = view_s.clone();
+                    let rn = root_s.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(none_label.clone())
+                            .checked(cur_sec.is_empty())
+                            .on_click(move |_, _, cx| {
+                                vn.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&rn) {
+                                        app.projects[i]
+                                            .screens
+                                            .policies
+                                            .destinations
+                                            .dest_secret_id = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
                 for sec in &sec_menu {
                     let v = view_s.clone();
                     let r = root_s.clone();
@@ -357,7 +391,7 @@ pub(super) fn render_destinations_section(
             });
 
         let root_add = root.clone();
-        let first_sec = secrets.first().map(|s| s.id.clone()).unwrap_or_default();
+        let valid_sec_ids: Vec<String> = secrets.iter().map(|s| s.id.clone()).collect();
         body = body.child(
             v_flex()
                 .w_full()
@@ -437,7 +471,8 @@ pub(super) fn render_destinations_section(
                                         .unwrap_or_default(),
                                     st.dest_secret_id
                                         .clone()
-                                        .unwrap_or_else(|| first_sec.clone()),
+                                        .filter(|id| valid_sec_ids.contains(id))
+                                        .unwrap_or_default(),
                                 )
                             };
                             let dest_kind = match kind {

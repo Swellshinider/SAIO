@@ -492,10 +492,7 @@ pub(super) fn render_node_kind_config(
                     }
                     menu
                 });
-            let show_field = matches!(
-                cur_op,
-                TransformOp::Filter | TransformOp::MapFields | TransformOp::Aggregate
-            );
+            let show_field = matches!(cur_op, TransformOp::Filter | TransformOp::Aggregate);
             let show_value = matches!(cur_op, TransformOp::Filter | TransformOp::MapFields);
             let show_delim = matches!(cur_op, TransformOp::ParseCsv | TransformOp::FormatCsv);
             Some(
@@ -591,7 +588,6 @@ pub(super) fn render_node_kind_config(
                     Input::new(&nc.cmd_cwd).small(),
                     cx,
                 ))
-                .child(render_file_output_policy(loc, node.config.file_output, cx))
                 .into_any_element(),
         ),
         NodeKind::HttpRequest => {

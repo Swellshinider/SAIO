@@ -370,6 +370,8 @@
   "runs.queue.title": "Cola pendiente ({count})",
   "runs.queue.paused_title": "Cola en pausa ({count})",
   "runs.queue.resume": "Reanudar",
+  "runs.queue.cancel_title": "¿Quitar ejecución de la cola?",
+  "runs.queue.cancel_body": "Esto elimina la solicitud pendiente de la cola del proyecto.",
   "runs.triggers.title": "Disparadores locales ({count} activos)",
   "runs.triggers.paused_title": "Disparadores locales en pausa ({count} configurados)",
   "runs.triggers.resume": "Reanudar disparadores",
@@ -377,6 +379,7 @@
   "runs.triggers.disable": "Desactivar",
   "runs.triggers.new": "Nuevo disparador",
   "runs.triggers.name": "Nombre",
+  "runs.triggers.name_placeholder": "Mi disparador",
   "runs.triggers.workflow": "Flujo de trabajo",
   "runs.triggers.choose_flow": "Elegir un flujo de trabajo",
   "runs.triggers.type": "Tipo",
@@ -401,5 +404,6 @@
   "runs.debug.step_over": "Avanzar paso",
   "runs.debug.continue": "Continuar",
   "runs.debug.send_real_once": "Enviar real una vez",
+  "runs.debug.real_once_armed": "Envío real armado",
   "runs.code.breakpoint_paused": "En pausa en el punto de interrupción"
 }

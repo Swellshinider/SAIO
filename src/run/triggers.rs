@@ -1,7 +1,7 @@
 //! Unified local trigger evaluator: `Schedule`, `FileWatch` (with debounce and self-write
 //! suppression), `TaskEvent`, `GitEvent`, and `FlowCompleted` (with anti-cycle chain tracking).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,6 @@ pub struct SelfWriteLedger {
 }
 
 impl SelfWriteLedger {
-    #[cfg(test)]
     pub fn record(&self, rel_path: &str) {
         let key = rel_path
             .replace('\\', "/")
@@ -65,11 +64,57 @@ pub struct TriggerEvaluator {
     file_snapshots: HashMap<String, BTreeMap<String, (u64, Option<SystemTime>)>>,
     pending_debounce: HashMap<(String, String), Instant>,
     task_statuses: Option<BTreeMap<String, TaskStatus>>,
-    #[allow(dead_code)]
     last_git_head: Option<String>,
+    /// Tracks run ids already evaluated by `on_run_finished` to prevent duplicate chaining.
+    handled_finished_runs: HashSet<String>,
 }
 
 impl TriggerEvaluator {
+    /// Returns `true` when triggers are unpaused and at least one trigger is enabled.
+    pub fn has_active_triggers(store: &Store) -> bool {
+        if store.trigger_state().is_ok_and(|s| s.paused) {
+            return false;
+        }
+        store
+            .triggers()
+            .is_ok_and(|list| list.iter().any(|t| t.enabled))
+    }
+
+    /// Reads `.git/HEAD` safely without spawning processes or following symlinks, returning
+    /// `(signature, event_kind)` when the project is a Git repository.
+    pub fn read_git_head_signature(root: &Path) -> Option<(String, &'static str)> {
+        let git_dir = root.join(".git");
+        let meta = fs::symlink_metadata(&git_dir).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        let head_path = git_dir.join("HEAD");
+        let head_meta = fs::symlink_metadata(&head_path).ok()?;
+        if head_meta.file_type().is_symlink() || !head_meta.is_file() || head_meta.len() > 1024 {
+            return None;
+        }
+        let head_raw = fs::read_to_string(&head_path).ok()?;
+        let head = head_raw.trim();
+        if let Some(ref_name) = head.strip_prefix("ref: ") {
+            let rel = ref_name.trim();
+            if rel.contains("..") || rel.contains('\\') || rel.starts_with('/') {
+                return None;
+            }
+            let ref_path = git_dir.join(rel);
+            let commit = fs::symlink_metadata(&ref_path)
+                .ok()
+                .filter(|m| !m.file_type().is_symlink() && m.is_file() && m.len() <= 256)
+                .and_then(|_| fs::read_to_string(&ref_path).ok())
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            Some((format!("{rel}@{commit}"), "branch_changed"))
+        } else if !head.is_empty() {
+            Some((head.to_owned(), "head_changed"))
+        } else {
+            None
+        }
+    }
+
     #[cfg(test)]
     pub fn with_ledger(self_writes: SelfWriteLedger) -> Self {
         Self {
@@ -178,7 +223,6 @@ impl TriggerEvaluator {
     }
 
     /// Evaluates `GitEvent` triggers when the current repository HEAD/branch changes.
-    #[allow(dead_code)]
     pub fn on_git_head(&mut self, store: &Store, head_sig: &str, kind: &str) -> Vec<FiredTrigger> {
         if store.trigger_state().is_ok_and(|s| s.paused) {
             return Vec::new();
@@ -223,9 +267,9 @@ impl TriggerEvaluator {
             .collect()
     }
 
-    /// Evaluates `FlowCompleted` triggers with strict anti-cycle and depth checking.
+    /// Evaluates `FlowCompleted` triggers with strict anti-cycle, depth, and per-run dedup checks.
     pub fn on_run_finished(
-        &self,
+        &mut self,
         store: &Store,
         source_run_id: &str,
         source_flow_id: &str,
@@ -233,6 +277,9 @@ impl TriggerEvaluator {
         prior_chain: &[String],
     ) -> Vec<FiredTrigger> {
         if store.trigger_state().is_ok_and(|s| s.paused) {
+            return Vec::new();
+        }
+        if !self.handled_finished_runs.insert(source_run_id.to_owned()) {
             return Vec::new();
         }
         if prior_chain.len() >= MAX_TRIGGER_CHAIN_DEPTH {
@@ -484,11 +531,15 @@ mod tests {
                 ..ProjectTrigger::default()
             })
             .unwrap();
-        let ev = TriggerEvaluator::default();
-        // Normal chain A -> B fires.
+        let mut ev = TriggerEvaluator::default();
+        // Normal chain A -> B fires once, duplicate notification for run-1 is ignored.
         let fired = ev.on_run_finished(&store, "run-1", "wf-a", RunStatus::Succeeded, &[]);
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].meta.chain, vec!["wf-a", "wf-b"]);
+        assert!(
+            ev.on_run_finished(&store, "run-1", "wf-a", RunStatus::Succeeded, &[])
+                .is_empty()
+        );
 
         // Cycle A -> B -> A -> B is blocked.
         let blocked = ev.on_run_finished(

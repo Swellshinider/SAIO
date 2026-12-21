@@ -63,7 +63,8 @@ fn ensure_real_tree(root: &Path, parts: &[&str]) -> Result<PathBuf, Failure> {
 /// Validates a relative POSIX-style path inside a project or workspace.
 pub fn is_safe_rel_path(rel: &str) -> bool {
     if rel.is_empty()
-        || rel.starts_with(['/', '\\'])
+        || rel.contains('\\')
+        || rel.starts_with('/')
         || rel.contains('\0')
         || rel.chars().any(char::is_control)
     {
@@ -106,7 +107,7 @@ fn to_rel_posix(path: &Path) -> Option<String> {
 
 /// Matches a relative path against project `denied_paths` patterns (lightweight glob check).
 pub fn is_denied_rel_path(rel: &str, denied: &[String]) -> bool {
-    let rel_lower = rel.to_ascii_lowercase();
+    let rel_lower = rel.replace('\\', "/").to_ascii_lowercase();
     for raw in denied {
         let pat = raw.trim().replace('\\', "/").to_ascii_lowercase();
         if pat.is_empty() {
@@ -198,8 +199,24 @@ fn sha256_optional(path: &Path) -> Result<Option<String>, Failure> {
     }
 }
 
+/// Validates `rel` beneath `base` without creating any directories, refusing symlinks at
+/// every existing path component.
+pub fn check_existing_path_no_symlinks(base: &Path, rel: &str) -> Result<PathBuf, Failure> {
+    if !is_safe_rel_path(rel) {
+        return Err("unsafe_path");
+    }
+    let mut cur = base.to_path_buf();
+    for part in rel.split('/') {
+        cur.push(part);
+        if is_link(&cur) {
+            return Err("unsafe_path");
+        }
+    }
+    Ok(cur)
+}
+
 /// Checks every existing path component beneath `base` so writes never traverse a symlink.
-fn ensure_safe_dest(base: &Path, rel: &str) -> Result<PathBuf, Failure> {
+pub fn ensure_safe_dest(base: &Path, rel: &str) -> Result<PathBuf, Failure> {
     if !is_safe_rel_path(rel) {
         return Err("unsafe_path");
     }
@@ -219,7 +236,7 @@ fn ensure_safe_dest(base: &Path, rel: &str) -> Result<PathBuf, Failure> {
 }
 
 /// Writes `bytes` to `dest` atomically using a unique `create_new` sibling temporary file.
-fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), Failure> {
+pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), Failure> {
     if is_link(dest) {
         return Err("unsafe_path");
     }
@@ -511,7 +528,7 @@ pub fn collect_workspace_changes(
         let artifact_abs = ensure_safe_dest(&artifact_root, &artifact_rel)?;
         atomic_write_bytes(&artifact_abs, &new_bytes)?;
 
-        let disk_path = ensure_safe_dest(root, &rel)?;
+        let disk_path = check_existing_path_no_symlinks(root, &rel)?;
         let disk_sha = sha256_optional(&disk_path)?;
         let old_bytes = if disk_sha.is_some() {
             fs::read(&disk_path).ok()
@@ -526,7 +543,8 @@ pub fn collect_workspace_changes(
             FileOutputPolicy::RunOnly => FileWriteStatus::RunOnly,
             FileOutputPolicy::AutoWrite => {
                 if !disk_diverged {
-                    atomic_write_bytes(&disk_path, &new_bytes)?;
+                    let write_path = ensure_safe_dest(root, &rel)?;
+                    atomic_write_bytes(&write_path, &new_bytes)?;
                     FileWriteStatus::Applied
                 } else {
                     let conflict_rel = format!("{CONFLICTS_DIR}/{node_id}/{rel}");
@@ -721,4 +739,39 @@ pub fn remove_run_workspaces(root: &Path, run_id: &str, keep: &[String]) -> bool
         let _ = fs::remove_dir(&run_dir);
     }
     clean
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    #[test]
+    fn windows_backslash_rejected_and_run_only_creates_no_project_dirs() {
+        assert!(!is_safe_rel_path(r"sub\.env"));
+        assert!(!is_safe_rel_path(r"secrets\key.pem"));
+        assert!(is_denied_rel_path(r"sub\.env", &["**/.env".into()]));
+        assert!(is_denied_rel_path(
+            r"secrets\key.pem",
+            &["secrets/**".into()]
+        ));
+
+        let dir = Scratch::new("ws-run-only");
+        let workdir = create_workspace(&dir.0, "run1", "n1-0", &[]).unwrap();
+        let nested = workdir.join("new_dir/sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("out.txt"), "data").unwrap();
+        let changes = collect_workspace_changes(
+            &dir.0,
+            "run1",
+            "n1-0",
+            "n1",
+            &workdir,
+            &[],
+            FileOutputPolicy::RunOnly,
+        )
+        .unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(!dir.0.join("new_dir").exists());
+    }
 }

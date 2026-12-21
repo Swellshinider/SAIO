@@ -450,7 +450,7 @@ fn multi_run_queue_avoids_head_of_line_blocking_and_isolates_cancellation() {
     ws.store
         .save_workflow_binding(&ProjectWorkflowBinding {
             flow_id: review_flow.id.clone(),
-            active_version: 1,
+            active_version: Some(1),
             max_concurrency: Some(1),
             destination_bindings: BTreeMap::new(),
             updated_at: String::new(),

@@ -391,6 +391,7 @@ impl ProjectEntry {
     pub(super) fn wire(&mut self, wake: &Arc<WakeSignal>) {
         if !self.wired && (self.runner.is_some() || self.threads.is_some()) {
             if let Some(runner) = &self.runner {
+                self.triggers.self_writes = runner.self_writes();
                 let wake = wake.clone();
                 runner.on_notice(Arc::new(move || wake.notify()));
             }
@@ -410,7 +411,7 @@ impl ProjectEntry {
         toasts: &mut Toasts,
     ) -> (Option<Duration>, bool) {
         self.wire(wake);
-        let next_poll: Option<Duration> = None;
+        let mut next_poll: Option<Duration> = None;
         let mut changed = false;
 
         if let Some(runner) = &self.runner {
@@ -510,6 +511,28 @@ impl ProjectEntry {
                     queue_if_full: true,
                     from_queue_id: None,
                 });
+            }
+            if crate::run::triggers::TriggerEvaluator::has_active_triggers(&ws.store) {
+                next_poll = Some(Duration::from_secs(2));
+                if let Some((head_sig, kind)) =
+                    crate::run::triggers::TriggerEvaluator::read_git_head_signature(&self.root)
+                {
+                    let git_fired = self.triggers.on_git_head(&ws.store, &head_sig, kind);
+                    for trig in git_fired {
+                        changed = true;
+                        let _ = runner.start_request(crate::run::StartRequest {
+                            flow_id: trig.flow_id,
+                            flow_version: None,
+                            task: crate::run::RunTaskSource::None {
+                                inputs: trig.inputs,
+                                trigger: trig.meta,
+                            },
+                            thread_target: None,
+                            queue_if_full: true,
+                            from_queue_id: None,
+                        });
+                    }
+                }
             }
         }
         let automation_notices = self

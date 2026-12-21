@@ -52,8 +52,11 @@ pub fn build_action_job(
                 node_id: node.id.clone(),
                 program,
                 args,
+                project_root: project_root.to_path_buf(),
                 cwd,
                 denied_commands: policy.denied_commands.clone(),
+                inherit_env: policy.inherit_env.clone(),
+                timeout_seconds: node.timeout_seconds,
             })
         }
         NodeKind::HttpRequest => {
@@ -66,14 +69,14 @@ pub fn build_action_job(
             let (path, _) = render_template(&node.config.http.path, ctx, SinkKind::UrlOrPath)?;
             let mut headers = BTreeMap::new();
             for (k, v) in &node.config.http.headers {
-                let (rendered, _) = render_template(v, ctx, SinkKind::Data)?;
+                let (rendered, _) = render_template(v, ctx, SinkKind::FileOrBody)?;
                 headers.insert(k.clone(), rendered);
             }
             let body = if node.config.http.body_template.is_empty() {
                 None
             } else {
                 let (rendered, _) =
-                    render_template(&node.config.http.body_template, ctx, SinkKind::Data)?;
+                    render_template(&node.config.http.body_template, ctx, SinkKind::FileOrBody)?;
                 Some(rendered)
             };
             Ok(ActionJob::HttpRequest {
@@ -91,7 +94,7 @@ pub fn build_action_job(
             let number = if cfg.number.trim().is_empty() {
                 None
             } else {
-                let (rendered, _) = render_template(cfg.number.trim(), ctx, SinkKind::Data)?;
+                let (rendered, _) = render_template(cfg.number.trim(), ctx, SinkKind::CommandArg)?;
                 rendered.trim().parse::<u64>().ok()
             };
             let (title, _) = render_template(&cfg.title_template, ctx, SinkKind::Message)?;
@@ -100,6 +103,7 @@ pub fn build_action_job(
             Ok(ActionJob::GitHub {
                 node_id: node.id.clone(),
                 op: cfg.op,
+                project_root: project_root.to_path_buf(),
                 workdir: workdir.to_path_buf(),
                 number,
                 title,
@@ -107,6 +111,8 @@ pub fn build_action_job(
                 branch,
                 labels: cfg.labels.clone(),
                 state: cfg.state.clone(),
+                inherit_env: policy.inherit_env.clone(),
+                timeout_seconds: node.timeout_seconds,
             })
         }
         NodeKind::DiscordWebhook => {

@@ -647,6 +647,9 @@ pub(super) fn render_breakpoint_card(
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
+    if !is_live(run) {
+        return None;
+    }
     let paused_node = run.debug.paused_at_node.clone()?;
     let s = theme::surfaces(cx);
     let warn = theme::tone_colors(Tone::Warning, cx);
@@ -658,6 +661,7 @@ pub(super) fn render_breakpoint_card(
     let root_cont = root.to_path_buf();
     let root_real = root.to_path_buf();
     let simulate_on = run.debug.simulate_external;
+    let real_armed = run.debug.real_once_node.as_deref() == Some(paused_node.as_str());
 
     Some(
         v_flex()
@@ -726,7 +730,12 @@ pub(super) fn render_breakpoint_card(
                             Button::new("runs-debug-send-real-once")
                                 .ghost()
                                 .small()
-                                .label(locale.text("runs.debug.send_real_once").to_owned())
+                                .disabled(real_armed)
+                                .label(if real_armed {
+                                    locale.text("runs.debug.real_once_armed").to_owned()
+                                } else {
+                                    locale.text("runs.debug.send_real_once").to_owned()
+                                })
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     dispatch_act(
                                         app,

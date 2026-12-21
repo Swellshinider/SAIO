@@ -66,7 +66,8 @@ pub(super) fn ensure_trigger_inputs(
     if !needs {
         return;
     }
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder("My trigger"));
+    let placeholder = app.locale.text("runs.triggers.name_placeholder").to_owned();
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
     let interval = cx.new(|cx| InputState::new(window, cx).default_value("300"));
     let directory = cx.new(|cx| InputState::new(window, cx).placeholder("data/input"));
     let pattern = cx.new(|cx| InputState::new(window, cx).default_value("*.csv"));

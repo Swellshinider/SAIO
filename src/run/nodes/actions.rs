@@ -2,9 +2,11 @@
 //! through the runner `Backend`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -13,10 +15,99 @@ use crate::model::{
 };
 use crate::run::engine::is_denied;
 use crate::run::session::default_redactor;
+use crate::run::{git, process};
 use crate::secrets::{OsSecrets, SecretBackend};
 
 const MAX_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DISCORD_CHARS: usize = 2000;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_ACTION_TIMEOUT_SECS: u32 = 120;
+
+const SAFE_OS_ENV: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "GH_CONFIG_DIR",
+    "LANG",
+    "LC_ALL",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn run_hardened(
+    program: &str,
+    args: &[String],
+    project_root: &Path,
+    dir: &Path,
+    inherit_env: &[String],
+    extra_env: &[(&str, &str)],
+    timeout_seconds: Option<u32>,
+    merge_stderr: bool,
+    missing_code: &'static str,
+) -> Result<(Option<i32>, String), &'static str> {
+    let path_os = std::env::var_os("PATH").ok_or(missing_code)?;
+    let root_key = process::normal(project_root);
+    let safe_dirs = process::safe_dirs(&path_os, &root_key);
+    let found = process::find_program(&safe_dirs, program).ok_or(missing_code)?;
+    let mut env = process::inherit(SAFE_OS_ENV, &|k| std::env::var_os(k));
+    if let Some(clean) = process::clean_path(&path_os, &root_key) {
+        env.push(("PATH".into(), clean));
+    }
+    let user_refs: Vec<&str> = inherit_env.iter().map(String::as_str).collect();
+    if !user_refs.is_empty() {
+        env.extend(process::inherit(&user_refs, &|k| std::env::var_os(k)));
+    }
+    for (k, v) in extra_env {
+        env.push(((*k).into(), (*v).into()));
+    }
+    let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = captured.clone();
+    let stop = || None;
+    let timeout = Duration::from_secs(
+        timeout_seconds
+            .unwrap_or(DEFAULT_ACTION_TIMEOUT_SECS)
+            .clamp(1, 3600) as u64,
+    );
+    let ran = process::run(
+        &process::Spec {
+            program: &found.path,
+            args: &os_args,
+            dir,
+            env: &env,
+            input: None,
+            merge_stderr,
+            timeout: Some(timeout),
+            drain: None,
+            stop: &stop,
+        },
+        move |chunk| {
+            let mut buf = sink.lock().unwrap_or_else(|e| e.into_inner());
+            if buf.len() < MAX_HTTP_BYTES {
+                let take = chunk.len().min(MAX_HTTP_BYTES - buf.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        },
+    );
+    let text =
+        String::from_utf8_lossy(&captured.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    match ran.end {
+        process::End::Exit(code) => Ok((code, text)),
+        process::End::Timeout => Err("timeout"),
+        process::End::NotStarted => Err(missing_code),
+        process::End::Stopped(code) => Err(code),
+    }
+}
 
 /// Request handed to `Backend::execute_action` for external side-effecting nodes.
 #[derive(Clone, Debug)]
@@ -26,8 +117,11 @@ pub enum ActionJob {
         node_id: String,
         program: String,
         args: Vec<String>,
+        project_root: PathBuf,
         cwd: PathBuf,
         denied_commands: Vec<String>,
+        inherit_env: Vec<String>,
+        timeout_seconds: Option<u32>,
     },
     HttpRequest {
         #[cfg_attr(not(test), allow(dead_code))]
@@ -43,6 +137,7 @@ pub enum ActionJob {
         #[cfg_attr(not(test), allow(dead_code))]
         node_id: String,
         op: GitHubOp,
+        project_root: PathBuf,
         workdir: PathBuf,
         number: Option<u64>,
         title: String,
@@ -50,6 +145,8 @@ pub enum ActionJob {
         branch: String,
         labels: Vec<String>,
         state: String,
+        inherit_env: Vec<String>,
+        timeout_seconds: Option<u32>,
     },
     DiscordWebhook {
         #[cfg_attr(not(test), allow(dead_code))]
@@ -145,8 +242,11 @@ pub fn execute_real_action(
         ActionJob::Command {
             program,
             args,
+            project_root,
             cwd,
             denied_commands,
+            inherit_env,
+            timeout_seconds,
             ..
         } => {
             let line = format!("{program} {}", args.join(" "));
@@ -156,15 +256,20 @@ pub fn execute_real_action(
             if is_denied(&line, denied_commands) {
                 return Err("command_denied");
             }
-            let output = Command::new(program)
-                .args(args)
-                .current_dir(cwd)
-                .output()
-                .map_err(|_| "command_missing")?;
+            let (exit_code, raw_out) = run_hardened(
+                program.trim(),
+                args,
+                project_root,
+                cwd,
+                inherit_env,
+                &[],
+                *timeout_seconds,
+                true,
+                "command_missing",
+            )?;
             let redactor = default_redactor();
-            let stdout = redactor.text(&String::from_utf8_lossy(&output.stdout));
-            let stderr = redactor.text(&String::from_utf8_lossy(&output.stderr));
-            let code = output.status.code().unwrap_or(-1);
+            let stdout = redactor.text(&raw_out);
+            let code = exit_code.unwrap_or(-1);
             let mut outputs = BTreeMap::new();
             outputs.insert(
                 "stdout".into(),
@@ -178,7 +283,7 @@ pub fn execute_real_action(
                 "stderr".into(),
                 TypedValue::new(
                     ValueType::Text,
-                    Value::String(stderr),
+                    Value::String(String::new()),
                     Taint::UntrustedExternal,
                 ),
             );
@@ -186,7 +291,7 @@ pub fn execute_real_action(
                 "exit_code".into(),
                 TypedValue::new(ValueType::Number, Value::from(code), Taint::Trusted),
             );
-            if !output.status.success() {
+            if exit_code != Some(0) {
                 return Err("tests_failed");
             }
             Ok(ActionResult {
@@ -221,6 +326,8 @@ pub fn execute_real_action(
             let url = join_destination_url(base_url, path)?;
             let agent = ureq::Agent::config_builder()
                 .max_redirects(0)
+                .timeout_global(Some(HTTP_TIMEOUT))
+                .http_status_as_error(false)
                 .build()
                 .new_agent();
             let secret_val = match secret_id {
@@ -327,6 +434,7 @@ pub fn execute_real_action(
         }
         ActionJob::GitHub {
             op,
+            project_root,
             workdir,
             number,
             title,
@@ -334,9 +442,13 @@ pub fn execute_real_action(
             branch,
             labels,
             state,
+            inherit_env,
+            timeout_seconds,
             ..
         } => {
             let mut args: Vec<String> = Vec::new();
+            let mut followup_args: Option<Vec<String>> = None;
+            let gh_env = [("GIT_TERMINAL_PROMPT", "0"), ("GH_PROMPT_DISABLED", "1")];
             match op {
                 GitHubOp::GetIssue => {
                     let n = number.ok_or("flow_invalid")?;
@@ -366,17 +478,30 @@ pub fn execute_real_action(
                 }
                 GitHubOp::UpdateIssue => {
                     let n = number.ok_or("flow_invalid")?;
-                    args.extend(["issue".into(), "edit".into(), n.to_string()]);
-                    if !title.is_empty() {
-                        args.push("--title".into());
-                        args.push(title.clone());
-                    }
-                    if !body.is_empty() {
-                        args.push("--body".into());
-                        args.push(body.clone());
-                    }
-                    if state == "closed" {
+                    let has_edit = !title.is_empty() || !body.is_empty();
+                    if has_edit {
+                        args.extend(["issue".into(), "edit".into(), n.to_string()]);
+                        if !title.is_empty() {
+                            args.push("--title".into());
+                            args.push(title.clone());
+                        }
+                        if !body.is_empty() {
+                            args.push("--body".into());
+                            args.push(body.clone());
+                        }
+                        if state == "closed" {
+                            followup_args =
+                                Some(vec!["issue".into(), "close".into(), n.to_string()]);
+                        } else if state == "open" {
+                            followup_args =
+                                Some(vec!["issue".into(), "reopen".into(), n.to_string()]);
+                        }
+                    } else if state == "closed" {
                         args = vec!["issue".into(), "close".into(), n.to_string()];
+                    } else if state == "open" {
+                        args = vec!["issue".into(), "reopen".into(), n.to_string()];
+                    } else {
+                        return Err("flow_invalid");
                     }
                 }
                 GitHubOp::AddComment => {
@@ -390,15 +515,32 @@ pub fn execute_real_action(
                     ]);
                 }
                 GitHubOp::CreateBranch => {
-                    if branch.trim().is_empty() {
+                    let branch_name = branch.trim();
+                    if !git::is_safe_branch(branch_name) {
                         return Err("flow_invalid");
                     }
-                    let out = Command::new("git")
-                        .args(["checkout", "-b", branch.trim()])
-                        .current_dir(workdir)
-                        .output()
-                        .map_err(|_| "git_missing")?;
-                    if !out.status.success() {
+                    let hooks_dir = project_root.join(crate::project::DIR).join("hooks-empty");
+                    let _ = std::fs::create_dir_all(&hooks_dir);
+                    let hooks_opt = format!("core.hooksPath={}", hooks_dir.display());
+                    let git_args = vec![
+                        "-c".to_owned(),
+                        hooks_opt,
+                        "branch".to_owned(),
+                        "--".to_owned(),
+                        branch_name.to_owned(),
+                    ];
+                    let (code, _) = run_hardened(
+                        "git",
+                        &git_args,
+                        project_root,
+                        workdir,
+                        inherit_env,
+                        &[("GIT_TERMINAL_PROMPT", "0")],
+                        *timeout_seconds,
+                        false,
+                        "git_missing",
+                    )?;
+                    if code != Some(0) {
                         return Err("git_failed");
                     }
                     let mut outputs = BTreeMap::new();
@@ -406,14 +548,14 @@ pub fn execute_real_action(
                         "json".into(),
                         TypedValue::new(
                             ValueType::Json,
-                            json!({ "branch": branch.trim() }),
+                            json!({ "branch": branch_name }),
                             Taint::Trusted,
                         ),
                     );
                     return Ok(ActionResult {
                         outputs,
-                        external_ref: Some(branch.trim().to_owned()),
-                        preview: format!("created branch {}", branch.trim()),
+                        external_ref: Some(branch_name.to_owned()),
+                        preview: format!("created branch {branch_name}"),
                     });
                 }
                 GitHubOp::OpenPr => {
@@ -427,9 +569,16 @@ pub fn execute_real_action(
                     ]);
                 }
                 GitHubOp::GetPrChecks => {
-                    let target = number
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| branch.clone());
+                    let target = match number {
+                        Some(n) => n.to_string(),
+                        None => {
+                            let b = branch.trim();
+                            if !git::is_safe_branch(b) {
+                                return Err("flow_invalid");
+                            }
+                            b.to_owned()
+                        }
+                    };
                     args.extend([
                         "pr".into(),
                         "checks".into(),
@@ -443,15 +592,37 @@ pub fn execute_real_action(
                     args.extend(["pr".into(), "merge".into(), n.to_string(), "--merge".into()]);
                 }
             }
-            let output = Command::new("gh")
-                .args(&args)
-                .current_dir(workdir)
-                .output()
-                .map_err(|_| "gh_missing")?;
-            if !output.status.success() {
+            let (code, raw_stdout) = run_hardened(
+                "gh",
+                &args,
+                project_root,
+                workdir,
+                inherit_env,
+                &gh_env,
+                *timeout_seconds,
+                false,
+                "gh_missing",
+            )?;
+            if code != Some(0) {
                 return Err("pr_failed");
             }
-            let stdout = default_redactor().text(&String::from_utf8_lossy(&output.stdout));
+            if let Some(follow) = followup_args {
+                let (fc, _) = run_hardened(
+                    "gh",
+                    &follow,
+                    project_root,
+                    workdir,
+                    inherit_env,
+                    &gh_env,
+                    *timeout_seconds,
+                    false,
+                    "gh_missing",
+                )?;
+                if fc != Some(0) {
+                    return Err("pr_failed");
+                }
+            }
+            let stdout = default_redactor().text(&raw_stdout);
             let parsed = serde_json::from_str::<Value>(&stdout).unwrap_or(Value::Null);
             let mut outputs = BTreeMap::new();
             outputs.insert(
@@ -527,6 +698,8 @@ pub fn execute_real_action(
             let payload = json!({ "content": safe_msg }).to_string();
             let agent = ureq::Agent::config_builder()
                 .max_redirects(0)
+                .timeout_global(Some(HTTP_TIMEOUT))
+                .http_status_as_error(false)
                 .build()
                 .new_agent();
             let resp = agent

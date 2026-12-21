@@ -546,13 +546,22 @@ fn default_true() -> bool {
     true
 }
 
+fn de_opt_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    let v = Option::<u32>::deserialize(deserializer)?;
+    Ok(v.filter(|n| *n >= 1))
+}
+
 /// Per-project activation and runtime limits for a global workflow definition.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectWorkflowBinding {
     pub flow_id: String,
-    /// Global version activated for this project. Saving a newer global version does not change it.
-    pub active_version: u32,
+    /// Global version pinned for this project (`None` follows the latest global version).
+    /// Saving a newer global version never changes a pinned version.
+    #[serde(deserialize_with = "de_opt_version")]
+    pub active_version: Option<u32>,
     /// Optional per-workflow concurrent run limit in this project (`1..=16`).
     pub max_concurrency: Option<u32>,
     /// Mapping from logical aliases inside the workflow to local project destination ids.
@@ -570,7 +579,7 @@ impl Default for ProjectWorkflowBinding {
     fn default() -> Self {
         Self {
             flow_id: String::new(),
-            active_version: 0,
+            active_version: None,
             max_concurrency: None,
             destination_bindings: BTreeMap::new(),
             breakpoints: Vec::new(),

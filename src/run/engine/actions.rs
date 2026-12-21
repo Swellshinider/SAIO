@@ -109,7 +109,9 @@ impl Engine {
         ) {
             Ok((outputs, changes)) => {
                 run.nodes[i].outputs = outputs;
-                if !changes.is_empty() && self.record_file_changes(run, i, &node.id, changes)? {
+                if !changes.is_empty()
+                    && self.record_file_changes(run, i, &node.id, changes, true)?
+                {
                     return Ok(true);
                 }
                 run.nodes[i].reports = vec![format!("file: {}", node.config.file.path)];
@@ -168,11 +170,14 @@ impl Engine {
         i: usize,
         node: &FlowNode,
     ) -> Result<bool> {
-        let root = self
+        let Some(root) = self
             .backend
             .project_root()
             .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
+        else {
+            self.block(run, i, "worktree_failed")?;
+            return Ok(true);
+        };
         let destinations = self.store.destinations().unwrap_or_default();
         let ctx = ExprContext::from_run(run);
         let job = match debug::build_action_job(

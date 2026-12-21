@@ -370,6 +370,8 @@
   "runs.queue.title": "Pending queue ({count})",
   "runs.queue.paused_title": "Queue paused ({count})",
   "runs.queue.resume": "Resume",
+  "runs.queue.cancel_title": "Remove queued run?",
+  "runs.queue.cancel_body": "This removes the pending request from the project queue.",
   "runs.triggers.title": "Local triggers ({count} active)",
   "runs.triggers.paused_title": "Local triggers paused ({count} configured)",
   "runs.triggers.resume": "Resume triggers",
@@ -377,6 +379,7 @@
   "runs.triggers.disable": "Disable",
   "runs.triggers.new": "New trigger",
   "runs.triggers.name": "Name",
+  "runs.triggers.name_placeholder": "My trigger",
   "runs.triggers.workflow": "Workflow",
   "runs.triggers.choose_flow": "Choose a workflow",
   "runs.triggers.type": "Type",
@@ -401,5 +404,6 @@
   "runs.debug.step_over": "Step over",
   "runs.debug.continue": "Continue",
   "runs.debug.send_real_once": "Send real once",
+  "runs.debug.real_once_armed": "Real send armed",
   "runs.code.breakpoint_paused": "Paused at breakpoint"
 }

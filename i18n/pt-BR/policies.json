@@ -70,6 +70,8 @@
   "policies.destinations.empty": "Nenhum destino externo de API HTTP ou webhook do Discord configurado para este projeto.",
   "policies.destinations.name": "Nome",
   "policies.destinations.kind": "Tipo",
+  "policies.destinations.kind_discord": "Webhook do Discord",
+  "policies.destinations.kind_http": "API HTTP",
   "policies.destinations.secret": "Segredo",
   "policies.destinations.select_secret": "Escolher um segredo",
   "policies.destinations.base_url": "URL base",

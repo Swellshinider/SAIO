@@ -192,6 +192,8 @@ pub struct Engine {
     pub(super) remove_wait: Duration,
     /// Agents started now get the project memory tool. The runner switches it.
     pub(super) memory: Arc<AtomicBool>,
+    /// Shared ledger of files written by this runner so `FileWatch` ignores self-writes.
+    pub(super) self_writes: super::triggers::SelfWriteLedger,
 }
 
 impl Engine {
@@ -221,6 +223,7 @@ impl Engine {
             stop_grace: STOP_GRACE,
             remove_wait: REMOVE_WAIT,
             memory: Arc::new(AtomicBool::new(true)),
+            self_writes: super::triggers::SelfWriteLedger::default(),
         }
     }
 
@@ -515,11 +518,17 @@ impl Engine {
                 Ok(())
             }),
             Command::DebugSendRealOnce { run, node } => self.update(&run, |_, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
                 r.debug.enabled = true;
                 r.debug.real_once_node = Some(node);
                 Ok(())
             }),
             Command::DebugStepOver(run_id) => self.update(&run_id, |me, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
                 r.debug.enabled = true;
                 r.debug.step_mode = true;
                 if let Some(paused) = r.debug.paused_at_node.take()
@@ -539,6 +548,9 @@ impl Engine {
                 Ok(())
             }),
             Command::DebugContinue(run_id) => self.update(&run_id, |me, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
                 r.debug.step_mode = false;
                 if let Some(paused) = r.debug.paused_at_node.take()
                     && let Some(i) = r.node_index(&paused)
@@ -987,7 +999,7 @@ impl Engine {
         });
         self.staged.clear();
         self.active_runs.remove(run_id);
-        let _ = self.store.interrupt_runs();
+        let _ = self.store.interrupt_run(run_id);
         if let Ok(run) = self.store.run(run_id) {
             let keep = checkpoint_worktrees(&run);
             if keep.is_empty() {

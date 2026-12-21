@@ -65,7 +65,7 @@ fn global_versions_pin_independently_per_project_and_ignore_later_global_saves()
     proj_a.save_workflow_binding(&binding_a).unwrap();
 
     let upgraded_a = proj_a.activate_workflow_version(&app, &v1.id, 3).unwrap();
-    assert_eq!(upgraded_a.active_version, 3);
+    assert_eq!(upgraded_a.active_version, Some(3));
     assert_eq!(upgraded_a.max_concurrency, Some(2));
     assert_eq!(
         upgraded_a
@@ -130,7 +130,7 @@ fn copy_from_excludes_destination_bindings_and_workflow_activations() {
     src.store
         .save_workflow_binding(&ProjectWorkflowBinding {
             flow_id: "flow-1".into(),
-            active_version: 2,
+            active_version: Some(2),
             max_concurrency: Some(3),
             destination_bindings: dests,
             updated_at: String::new(),
@@ -156,4 +156,77 @@ fn copy_from_excludes_destination_bindings_and_workflow_activations() {
 
     assert_eq!(dst.store.budget().unwrap(), src_budget);
     assert!(dst.store.workflow_bindings().unwrap().is_empty());
+}
+
+#[test]
+fn save_workflow_debug_keeps_active_version_unpinned_and_follows_latest() {
+    let app = memory();
+    let proj = memory();
+    let v1 = app.create_flow(simple_flow("DebugFlow", "v1")).unwrap();
+    let _v2 = app
+        .save_flow(&v1.id, simple_flow("DebugFlow", "v2"))
+        .unwrap();
+    assert_eq!(proj.resolve_project_flow(&app, &v1.id).unwrap().version, 2);
+
+    let saved = proj
+        .save_workflow_debug(&v1.id, vec!["a".into()], true)
+        .unwrap();
+    assert_eq!(saved.active_version, None);
+    assert_eq!(proj.resolve_project_flow(&app, &v1.id).unwrap().version, 2);
+}
+
+#[test]
+fn interrupt_run_only_interrupts_target_run() {
+    let store = memory();
+    let mk_run = |id: &str| Run {
+        id: id.into(),
+        branch: String::new(),
+        run_branch_created: false,
+        base_commit: String::new(),
+        base_branch: String::new(),
+        task: None,
+        run_inputs: BTreeMap::new(),
+        trigger: RunTriggerMeta::default(),
+        workspace_mode: WorkspaceMode::DirectorySnapshot,
+        file_changes: Vec::new(),
+        nodes: Vec::new(),
+        rework_loops: Vec::new(),
+        condition_loops: Default::default(),
+        rework_notes: Vec::new(),
+        plan_revisions: Vec::new(),
+        flow: WorkflowDefinition {
+            id: "f1".into(),
+            name: "F".into(),
+            description: String::new(),
+            version: 1,
+            nodes: Vec::new(),
+            rework_edges: Vec::new(),
+            data_edges: Vec::new(),
+            settings: FlowSettings::default(),
+            updated_at: String::new(),
+            versions: Vec::new(),
+            layout: BTreeMap::new(),
+        },
+        profiles: Vec::new(),
+        skills: Vec::new(),
+        instructions: Vec::new(),
+        budget: Budget::default(),
+        tool_policy: ToolPolicy::default(),
+        endpoints: Default::default(),
+        status: RunStatus::Running,
+        totals: RunTotals::default(),
+        budget_noticed: false,
+        budget_approval: None,
+        effects: Vec::new(),
+        debug: DebugState::default(),
+        cause: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+        finished_at: None,
+    };
+    store.save_run(&mk_run("r1")).unwrap();
+    store.save_run(&mk_run("r2")).unwrap();
+    assert!(store.interrupt_run("r1").unwrap());
+    assert_eq!(store.run("r1").unwrap().status, RunStatus::Interrupted);
+    assert_eq!(store.run("r2").unwrap().status, RunStatus::Running);
 }

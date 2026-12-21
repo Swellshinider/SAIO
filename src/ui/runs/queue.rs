@@ -77,6 +77,7 @@ pub(super) fn render_queue_strip(
             .map_or(entry.flow_id.as_str(), |f| f.name.as_str());
         let label = format!("#{} {} v{}", idx + 1, flow_name, entry.flow_version);
         let qid = entry.id.clone();
+        let qlabel = label.clone();
         let root_cancel = root.to_path_buf();
         card = card.child(
             h_flex()
@@ -99,12 +100,11 @@ pub(super) fn render_queue_strip(
                         .xsmall()
                         .label(locale.text("common.cancel").to_owned())
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(
-                                app,
-                                &root_cancel,
-                                Act::Send(Command::CancelQueued(qid.clone())),
-                                cx,
-                            );
+                            if let Some(i) = app.entry_index(&root_cancel) {
+                                app.projects[i].screens.runs.confirm_cancel_queued =
+                                    Some((qid.clone(), qlabel.clone()));
+                                cx.notify();
+                            }
                         })),
                 ),
         );

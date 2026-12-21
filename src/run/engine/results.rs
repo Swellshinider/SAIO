@@ -79,15 +79,26 @@ impl Engine {
                     self.record_agent_outputs(run, i, report_text);
                 }
                 run.nodes[i].reports.extend(result.report);
-                if !result.file_changes.is_empty()
-                    && self.record_file_changes(run, i, &done.node_id, result.file_changes)?
-                {
-                    let state = &mut run.nodes[i];
-                    if let Some(inst) = state.agent_instances.get_mut(index) {
-                        inst.status = InstanceStatus::Finished;
+                let has_pending_files = !result.file_changes.is_empty()
+                    || run.file_changes.iter().any(|c| {
+                        c.node_id == done.node_id
+                            && matches!(
+                                c.status,
+                                FileWriteStatus::Conflict | FileWriteStatus::AwaitingReview
+                            )
+                    });
+                if has_pending_files {
+                    let node_id = done.node_id.clone();
+                    let pending = result.file_changes;
+                    let all_finished = run.nodes[i].finished + 1 >= run.nodes[i].instances;
+                    if self.record_file_changes(run, i, &node_id, pending, all_finished)? {
+                        let state = &mut run.nodes[i];
+                        if let Some(inst) = state.agent_instances.get_mut(index) {
+                            inst.status = InstanceStatus::Finished;
+                        }
+                        state.finished += 1;
+                        return Ok(());
                     }
-                    state.finished += 1;
-                    return Ok(());
                 }
                 return self.finish_instance(run, i, index, None);
             }
@@ -114,7 +125,7 @@ impl Engine {
                         TypedValue::new(
                             ValueType::Text,
                             serde_json::Value::String(r.clone()),
-                            Taint::Trusted,
+                            Taint::UntrustedExternal,
                         ),
                     );
                 }
@@ -136,7 +147,7 @@ impl Engine {
                         TypedValue::new(
                             ValueType::Text,
                             serde_json::Value::String(r.clone()),
-                            Taint::Trusted,
+                            Taint::UntrustedExternal,
                         ),
                     );
                 }
@@ -1048,6 +1059,8 @@ impl Engine {
     ) -> Result<()> {
         self.cancel_flights(&run.id, None);
         self.withdraw_approvals(run, None)?;
+        run.debug.paused_at_node = None;
+        run.debug.resume_node = None;
         for node in &mut run.nodes {
             node.status = match node.status {
                 NodeStatus::Running if status == RunStatus::Failed => NodeStatus::Failed,

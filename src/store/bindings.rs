@@ -24,7 +24,7 @@ impl Store {
         binding: &ProjectWorkflowBinding,
     ) -> Result<ProjectWorkflowBinding> {
         let flow_id = binding.flow_id.trim();
-        if flow_id.is_empty() || binding.active_version < 1 {
+        if flow_id.is_empty() || binding.active_version == Some(0) {
             return Err(Error::Validation("flow_invalid"));
         }
         if let Some(limit) = binding.max_concurrency
@@ -57,14 +57,15 @@ impl Store {
             self.workflow_binding(flow_id)?
                 .unwrap_or_else(|| ProjectWorkflowBinding {
                     flow_id: flow_id.to_owned(),
-                    active_version: version,
+                    active_version: Some(version),
                     ..ProjectWorkflowBinding::default()
                 });
-        binding.active_version = version;
+        binding.active_version = Some(version);
         self.save_workflow_binding(&binding)
     }
 
-    /// Persists editor breakpoints and default simulation mode for `flow_id` in this project.
+    /// Persists editor breakpoints and default simulation mode for `flow_id` in this project
+    /// without pinning or downgrading `active_version`.
     pub fn save_workflow_debug(
         &self,
         flow_id: &str,
@@ -75,7 +76,7 @@ impl Store {
             self.workflow_binding(flow_id)?
                 .unwrap_or_else(|| ProjectWorkflowBinding {
                     flow_id: flow_id.to_owned(),
-                    active_version: 1,
+                    active_version: None,
                     ..ProjectWorkflowBinding::default()
                 });
         binding.breakpoints = breakpoints;
@@ -84,15 +85,15 @@ impl Store {
     }
 
     /// Resolves the workflow definition that this project runs for `flow_id`: its pinned active
-    /// version when bound, otherwise the latest global definition.
+    /// version when set, otherwise the latest global definition.
     pub fn resolve_project_flow(
         &self,
         app_store: &Store,
         flow_id: &str,
     ) -> Result<WorkflowDefinition> {
         match self.workflow_binding(flow_id)? {
-            Some(binding) if binding.active_version >= 1 => {
-                app_store.flow_at_version(flow_id, binding.active_version)
+            Some(binding) if binding.active_version.is_some() => {
+                app_store.flow_at_version(flow_id, binding.active_version.unwrap())
             }
             _ => app_store.flow(flow_id),
         }

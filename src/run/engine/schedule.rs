@@ -26,6 +26,9 @@ impl Engine {
                 if !live(run) {
                     break;
                 }
+                if run.debug.paused_at_node.is_some() {
+                    break;
+                }
                 progressed |= match run.nodes[i].status {
                     NodeStatus::Ready => self.start_node(run, i)?,
                     NodeStatus::Running | NodeStatus::AwaitingAnswer
@@ -447,14 +450,21 @@ impl Engine {
             );
             if !node.config.prompt_template.trim().is_empty() {
                 let ctx = crate::run::expr::ExprContext::from_run(run);
-                if let Ok((extra, _)) = crate::run::expr::render_template(
+                match crate::run::expr::render_template(
                     &node.config.prompt_template,
                     &ctx,
                     crate::run::expr::SinkKind::Prompt,
-                ) && !extra.trim().is_empty()
-                {
-                    prompt.push_str("\n\n## Additional instructions\n");
-                    prompt.push_str(&extra);
+                ) {
+                    Ok((extra, _)) => {
+                        if !extra.trim().is_empty() {
+                            prompt.push_str("\n\n## Additional instructions\n");
+                            prompt.push_str(&extra);
+                        }
+                    }
+                    Err(code) => {
+                        self.block(run, i, code)?;
+                        return Ok(true);
+                    }
                 }
             }
             agent::append_question_history(&mut prompt, &history);
@@ -611,6 +621,7 @@ impl Engine {
             job,
             tree,
             workspace_mode: run.workspace_mode,
+            denied_paths: run.tool_policy.denied_paths.clone(),
         };
         let flight = self.new_flight(
             run,

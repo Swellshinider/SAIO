@@ -125,6 +125,7 @@ pub struct State {
     task: Option<String>,
     flow: Option<String>,
     confirm_cancel: bool,
+    confirm_cancel_queued: Option<(String, String)>,
     /// The catalog key of the last refusal or failure, until it is dismissed.
     problem: Option<String>,
     /// The step the problem is about, for the `{node}` of its text.
@@ -176,6 +177,7 @@ impl Default for State {
             task: None,
             flow: None,
             confirm_cancel: false,
+            confirm_cancel_queued: None,
             problem: None,
             problem_node: String::new(),
             follow: false,
@@ -309,7 +311,7 @@ impl State {
             self.confirm_cancel = false;
             true
         } else {
-            false
+            self.confirm_cancel_queued.take().is_some()
         }
     }
 
@@ -811,6 +813,41 @@ pub(crate) fn render_confirm(
         return Some(dialog);
     }
     let state = &app.projects[index].screens.runs;
+    if let Some((qid, label)) = state.confirm_cancel_queued.clone() {
+        let locale = app.locale;
+        let root = app.projects[index].root.clone();
+        let r_close = root.clone();
+        let ask = Confirm {
+            id: "runs-queue-cancel",
+            title: locale.text("runs.queue.cancel_title").to_owned(),
+            prompt: locale.text("runs.queue.cancel_body").to_owned(),
+            subject: Some(label),
+            extra: None,
+            back: locale.text("runs.action.keep").to_owned(),
+            accept: locale.text("runs.action.cancel_confirm").to_owned(),
+            blocked: false,
+        };
+        return Some(confirm::dialog(
+            ask,
+            move |app| {
+                if let Some(i) = app.entry_index(&r_close) {
+                    app.projects[i].screens.runs.confirm_cancel_queued = None;
+                }
+            },
+            move |app, cx| {
+                if let Some(i) = app.entry_index(&root) {
+                    app.projects[i].screens.runs.confirm_cancel_queued = None;
+                }
+                dispatch_act(
+                    app,
+                    &root,
+                    Act::Send(Command::CancelQueued(qid.clone())),
+                    cx,
+                );
+            },
+            cx,
+        ));
+    }
     if !state.confirm_cancel {
         return None;
     }

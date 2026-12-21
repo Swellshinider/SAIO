@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::model::{NodeTestRequest, NodeTestResult, ValueType};
 use crate::run::{debug, expr};
-use crate::secrets::{InMemorySecrets, OsSecrets, SecretBackend};
+use crate::secrets::{InMemorySecrets, OsSecrets};
 use crate::theme::px;
 
 #[derive(Default)]
@@ -21,6 +21,8 @@ pub(super) struct DebugPanelState {
     pub(super) breakpoints: Vec<String>,
     /// Per-node test results so switching selected steps never displays stale output.
     pub(super) results: HashMap<String, NodeTestResult>,
+    /// Node currently running a real external test on a background thread.
+    pub(super) running_node: Option<String>,
     /// `(project_root, flow_id)` that `breakpoints` and `simulate_external` were loaded from.
     pub(super) hydrated_for: Option<(PathBuf, String)>,
 }
@@ -32,6 +34,7 @@ impl DebugPanelState {
             simulate_external: true,
             breakpoints: Vec::new(),
             results: HashMap::new(),
+            running_node: None,
             hydrated_for: None,
         }
     }
@@ -108,7 +111,7 @@ pub(super) fn render_debug_panel(
         .as_ref()
         .map(|(_, label, _, _, _)| label.clone());
 
-    let (open, simulate, selected, suggestions, is_bp, last_result) = {
+    let (open, simulate, selected, suggestions, is_bp, last_result, is_running) = {
         let Some(ed) = app.workflows_ui.editing.as_ref() else {
             return div().into_any_element();
         };
@@ -124,6 +127,9 @@ pub(super) fn render_debug_panel(
         let res = selected
             .as_deref()
             .and_then(|sid| ed.debug.results.get(sid).cloned());
+        let running = selected
+            .as_deref()
+            .is_some_and(|sid| ed.debug.running_node.as_deref() == Some(sid));
         (
             ed.debug.open,
             ed.debug.simulate_external,
@@ -131,6 +137,7 @@ pub(super) fn render_debug_panel(
             suggestions,
             is_bp,
             res,
+            running,
         )
     };
 
@@ -242,6 +249,7 @@ pub(super) fn render_debug_panel(
                         Button::new("wf-debug-test-step")
                             .primary()
                             .xsmall()
+                            .disabled(is_running)
                             .label(loc.text("workflows.debug.test_step").to_owned())
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let Some((root, _, store)) = active_project(app) else {
@@ -269,29 +277,62 @@ pub(super) fn render_debug_panel(
                                 else {
                                     return;
                                 };
-                                let mem = InMemorySecrets::default();
-                                let os = OsSecrets;
-                                let secrets: &dyn SecretBackend = if ed.debug.simulate_external {
-                                    &mem
-                                } else {
-                                    &os
-                                };
-                                let res = debug::run_isolated_node_test(
-                                    &node,
-                                    &NodeTestRequest {
-                                        node_id: sid.clone(),
-                                        inputs: BTreeMap::new(),
-                                        run_inputs: BTreeMap::new(),
-                                        simulate_external: ed.debug.simulate_external,
-                                    },
-                                    &root,
-                                    &policy,
-                                    &destinations,
-                                    secrets,
-                                );
+                                let simulate = ed.debug.simulate_external;
                                 ed.debug.open = true;
-                                ed.debug.results.insert(sid.clone(), res);
-                                cx.notify();
+                                if simulate {
+                                    let res = debug::run_isolated_node_test(
+                                        &node,
+                                        &NodeTestRequest {
+                                            node_id: sid.clone(),
+                                            inputs: BTreeMap::new(),
+                                            run_inputs: BTreeMap::new(),
+                                            simulate_external: true,
+                                        },
+                                        &root,
+                                        &policy,
+                                        &destinations,
+                                        &InMemorySecrets::default(),
+                                    );
+                                    ed.debug.results.insert(sid.clone(), res);
+                                    cx.notify();
+                                } else {
+                                    // Run real external actions off the UI thread so HTTP/command
+                                    // calls never freeze the window.
+                                    let node_id = sid.clone();
+                                    ed.debug.running_node = Some(node_id.clone());
+                                    let task = cx.background_executor().spawn(async move {
+                                        debug::run_isolated_node_test(
+                                            &node,
+                                            &NodeTestRequest {
+                                                node_id: node_id.clone(),
+                                                inputs: BTreeMap::new(),
+                                                run_inputs: BTreeMap::new(),
+                                                simulate_external: false,
+                                            },
+                                            &root,
+                                            &policy,
+                                            &destinations,
+                                            &OsSecrets,
+                                        )
+                                    });
+                                    let finished_id = sid.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let res = task.await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                                if ed.debug.running_node.as_deref()
+                                                    == Some(finished_id.as_str())
+                                                {
+                                                    ed.debug.running_node = None;
+                                                }
+                                                ed.debug.results.insert(finished_id, res);
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                }
                             })),
                     )
                 }),
@@ -322,12 +363,10 @@ pub(super) fn render_debug_panel(
             h_flex()
                 .flex_wrap()
                 .gap(px(4.0))
-                .children(
-                    suggestions
-                        .into_iter()
-                        .take(12)
-                        .map(|(_, token, vt)| theme::chip(format!("{token} · {}", vt.key()), cx)),
-                )
+                .children(suggestions.into_iter().take(12).map(|(_, token, vt)| {
+                    let vt_key = format!("workflows.value_type.{}", vt.key());
+                    theme::chip(format!("{token} · {}", loc.text(&vt_key)), cx)
+                }))
                 .into_any_element()
         });
 

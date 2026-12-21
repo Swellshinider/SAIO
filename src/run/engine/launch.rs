@@ -17,6 +17,7 @@ pub(in crate::run) enum Launch {
         job: TestJob,
         tree: TreeSpec,
         workspace_mode: WorkspaceMode,
+        denied_paths: Vec<String>,
     },
     /// The run branch with the worker branches merged into it.
     Integration {
@@ -218,13 +219,19 @@ pub(in crate::run) fn execute(
             mut job,
             tree,
             workspace_mode,
+            denied_paths,
         } => Outcome::Tests((|| {
             if stopped() {
                 return Err("cancelled");
             }
             job.workdir = if workspace_mode == WorkspaceMode::DirectorySnapshot {
                 let root = backend.project_root().ok_or("worktree_failed")?;
-                crate::run::workspace::create_workspace(root, &tree.run_id, &tree.name, &[])?
+                crate::run::workspace::create_workspace(
+                    root,
+                    &tree.run_id,
+                    &tree.name,
+                    &denied_paths,
+                )?
             } else {
                 vcs.worktree(&tree)?
             };

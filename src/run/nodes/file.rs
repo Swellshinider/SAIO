@@ -14,7 +14,11 @@ use crate::model::{
 };
 use crate::project;
 use crate::run::expr::{ExprContext, SinkKind, render_template};
-use crate::run::workspace::{is_denied_rel_path, is_safe_rel_path};
+use crate::run::session::default_redactor;
+use crate::run::workspace::{
+    atomic_write_bytes, check_existing_path_no_symlinks, ensure_safe_dest, is_denied_rel_path,
+    is_safe_rel_path,
+};
 
 const MAX_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -73,17 +77,15 @@ pub fn execute_file_node(
 
     match cfg.op {
         FileOp::List => {
-            if !rel.is_empty() {
-                check_rel(&rel, denied_paths)?;
-            }
             let dir = if rel.is_empty() {
+                if fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err("unsafe_path");
+                }
                 root.to_path_buf()
             } else {
-                root.join(&rel)
+                check_rel(&rel, denied_paths)?;
+                check_existing_path_no_symlinks(root, &rel)?
             };
-            if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err("unsafe_path");
-            }
             let mut files = Vec::new();
             if let Ok(entries) = fs::read_dir(&dir) {
                 for entry in entries.flatten() {
@@ -96,9 +98,7 @@ pub fn execute_file_node(
                     if name == project::DIR || is_denied_rel_path(&child_rel, denied_paths) {
                         continue;
                     }
-                    if let Ok(meta) = entry.metadata()
-                        && meta.is_file()
-                    {
+                    if entry.file_type().is_ok_and(|t| t.is_file()) {
                         files.push(Value::String(child_rel));
                     }
                 }
@@ -111,7 +111,7 @@ pub fn execute_file_node(
         }
         FileOp::Read => {
             check_rel(&rel, denied_paths)?;
-            let abs = root.join(&rel);
+            let abs = check_existing_path_no_symlinks(root, &rel)?;
             let meta = fs::symlink_metadata(&abs).map_err(|_| "not_found")?;
             if meta.file_type().is_symlink() || !meta.is_file() {
                 return Err("unsafe_path");
@@ -150,37 +150,32 @@ pub fn execute_file_node(
         }
         FileOp::Write => {
             check_rel(&rel, denied_paths)?;
-            let (content, taint) = render_template(&cfg.content_template, ctx, SinkKind::Data)?;
+            let (content, taint) =
+                render_template(&cfg.content_template, ctx, SinkKind::FileOrBody)?;
             let bytes = content.as_bytes();
             let proposed_sha = sha256_hex(bytes);
-            let dest = root.join(&rel);
-            if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err("unsafe_path");
-            }
-            let baseline_sha = fs::read(&dest).ok().map(|b| sha256_hex(&b));
+            let checked = check_existing_path_no_symlinks(root, &rel)?;
+            let baseline_sha = fs::read(&checked).ok().map(|b| sha256_hex(&b));
             let status = if simulate || policy == FileOutputPolicy::RunOnly {
                 FileWriteStatus::RunOnly
             } else if policy == FileOutputPolicy::AutoWrite {
-                if let Some(parent) = dest.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                fs::write(&dest, bytes).map_err(|_| "storage")?;
+                let dest = ensure_safe_dest(root, &rel)?;
+                atomic_write_bytes(&dest, bytes)?;
                 FileWriteStatus::Applied
             } else {
                 FileWriteStatus::AwaitingReview
             };
             let artifact_rel_path = format!("artifacts/{node_id}/{rel}");
             if !simulate {
-                let art_abs = root
-                    .join(project::DIR)
-                    .join("runs")
-                    .join(run_id)
-                    .join(&artifact_rel_path);
-                if let Some(parent) = art_abs.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(&art_abs, bytes);
+                let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
+                let art_abs = ensure_safe_dest(root, &art_base)?;
+                atomic_write_bytes(&art_abs, bytes)?;
             }
+            let diff: String = default_redactor()
+                .text(&content)
+                .chars()
+                .take(2000)
+                .collect();
             changes.push(PendingFileWrite {
                 node_id: node_id.to_owned(),
                 rel_path: rel.clone(),
@@ -188,7 +183,7 @@ pub fn execute_file_node(
                 proposed_sha256: proposed_sha,
                 artifact_rel_path,
                 conflict_rel_path: None,
-                diff: content.chars().take(2000).collect(),
+                diff,
                 status,
             });
             outputs.insert(

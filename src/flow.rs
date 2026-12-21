@@ -486,6 +486,11 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
         let check_tpl =
             |text: &str| !text.contains("{{") || crate::run::expr::validate_template(text).is_ok();
         match node.kind {
+            NodeKind::Agent => {
+                if !check_tpl(&node.config.prompt_template) {
+                    config_error = Some("prompt_template");
+                }
+            }
             NodeKind::File => {
                 let path = node.config.file.path.trim();
                 match node.config.file.op {
@@ -549,6 +554,8 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                     || !check_tpl(program)
                 {
                     config_error = Some("program");
+                } else if cmd.args.iter().any(|arg| !check_tpl(arg)) {
+                    config_error = Some("args");
                 } else if !cmd.cwd.trim().is_empty() {
                     let cwd = cmd.cwd.trim();
                     if cwd.contains("{{") {
@@ -566,9 +573,12 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                     config_error = Some("destination");
                 } else if !check_tpl(&http.path) || !check_tpl(&http.body_template) {
                     config_error = Some("http");
+                } else if http.headers.values().any(|v| !check_tpl(v)) {
+                    config_error = Some("headers");
                 }
             }
             NodeKind::GitHub => {
+                use crate::model::GitHubOp;
                 let gh = &node.config.github;
                 if !check_tpl(&gh.number)
                     || !check_tpl(&gh.title_template)
@@ -576,6 +586,20 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                     || !check_tpl(&gh.branch)
                 {
                     config_error = Some("github");
+                } else if gh.op == GitHubOp::CreateBranch {
+                    let b = gh.branch.trim();
+                    if b.is_empty() || (!b.contains("{{") && !crate::run::git::is_safe_branch(b)) {
+                        config_error = Some("branch");
+                    }
+                } else if matches!(
+                    gh.op,
+                    GitHubOp::GetIssue
+                        | GitHubOp::UpdateIssue
+                        | GitHubOp::AddComment
+                        | GitHubOp::MergePr
+                ) && gh.number.trim().is_empty()
+                {
+                    config_error = Some("number");
                 }
             }
             NodeKind::DiscordWebhook => {

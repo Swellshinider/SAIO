@@ -500,7 +500,7 @@ fn render_versions_section(
         Mode::Project(ws) => ws.store.workflow_binding(&flow_id).ok().flatten(),
         _ => None,
     });
-    let active_version = binding.as_ref().map(|b| b.active_version);
+    let active_version = binding.as_ref().and_then(|b| b.active_version);
     let flow_limit = binding.as_ref().and_then(|b| b.max_concurrency);
     let has_project = app
         .current()
@@ -669,16 +669,12 @@ fn activate_project_version(app: &mut SaioApp, flow_id: &str, version: u32) {
 }
 
 fn save_project_binding_limit(app: &mut SaioApp, flow_id: &str, limit: Option<u32>) {
-    let Some(app_store) = app.app_store.as_ref() else {
-        return;
-    };
     let Some(entry) = app.current() else {
         return;
     };
     let Mode::Project(ws) = &entry.mode else {
         return;
     };
-    let current_ver = app_store.flow(flow_id).map(|f| f.version).unwrap_or(1);
     let mut binding = ws
         .store
         .workflow_binding(flow_id)
@@ -686,10 +682,8 @@ fn save_project_binding_limit(app: &mut SaioApp, flow_id: &str, limit: Option<u3
         .flatten()
         .unwrap_or_else(|| crate::model::ProjectWorkflowBinding {
             flow_id: flow_id.to_owned(),
-            active_version: current_ver,
+            active_version: None,
             max_concurrency: limit,
-            destination_bindings: Default::default(),
-            updated_at: String::new(),
             ..Default::default()
         });
     binding.max_concurrency = limit;

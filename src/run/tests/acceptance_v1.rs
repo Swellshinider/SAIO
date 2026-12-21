@@ -495,7 +495,7 @@ fn scenario_4_concurrency_reopen_queue_and_isolated_cancel() {
     store
         .save_workflow_binding(&ProjectWorkflowBinding {
             flow_id: f1.id.clone(),
-            active_version: 1,
+            active_version: Some(1),
             max_concurrency: Some(1),
             destination_bindings: BTreeMap::new(),
             updated_at: String::new(),
@@ -691,6 +691,69 @@ fn persisted_breakpoint_pauses_before_step_one_steps_over_and_continues() {
     );
 
     // Continue runs step2 and completes the run.
+    rig.send(Command::DebugContinue(run.id.clone()));
+    assert_eq!(rig.run(&run.id).status, RunStatus::Succeeded);
+}
+
+#[test]
+fn parallel_breakpoints_do_not_overwrite_or_deadlock() {
+    let mut rig = Rig::new();
+    let mut a = FlowNode::new("a", NodeKind::Transform);
+    a.config.transform = TransformNodeConfig {
+        op: TransformOp::Template,
+        template: "A".into(),
+        ..TransformNodeConfig::default()
+    };
+    let mut b = FlowNode::new("b", NodeKind::Transform);
+    b.config.transform = TransformNodeConfig {
+        op: TransformOp::Template,
+        template: "B".into(),
+        ..TransformNodeConfig::default()
+    };
+    let flow = rig
+        .store()
+        .create_flow(FlowInput {
+            name: "Parallel BP".into(),
+            description: String::new(),
+            nodes: vec![a, b],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    rig.store()
+        .save_workflow_debug(&flow.id, vec!["a".into(), "b".into()], true)
+        .unwrap();
+
+    let Admission::Started(run, _) = prepare_or_enqueue(
+        rig.store(),
+        rig.store(),
+        rig.fake.vcs(),
+        &fake::ready_providers(),
+        &[],
+        &[],
+        start_req(
+            &flow.id,
+            RunTaskSource::None {
+                inputs: BTreeMap::new(),
+                trigger: RunTriggerMeta::default(),
+            },
+            false,
+        ),
+    )
+    .unwrap() else {
+        panic!("expected run");
+    };
+    rig.send(Command::Begin(run.id.clone()));
+    let p1 = rig.run(&run.id);
+    assert_eq!(p1.debug.paused_at_node.as_deref(), Some("a"));
+    // Second parallel node must remain Ready, not overwritten into AwaitingApproval.
+    assert_eq!(p1.node("b").unwrap().status, NodeStatus::Ready);
+
+    rig.send(Command::DebugContinue(run.id.clone()));
+    let p2 = rig.run(&run.id);
+    assert_eq!(p2.node("a").unwrap().status, NodeStatus::Succeeded);
+    assert_eq!(p2.debug.paused_at_node.as_deref(), Some("b"));
+
     rig.send(Command::DebugContinue(run.id.clone()));
     assert_eq!(rig.run(&run.id).status, RunStatus::Succeeded);
 }
