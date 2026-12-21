@@ -26,6 +26,9 @@ impl Engine {
                 if !live(run) {
                     break;
                 }
+                if run.debug.paused_at_node.is_some() {
+                    break;
+                }
                 progressed |= match run.nodes[i].status {
                     NodeStatus::Ready => self.start_node(run, i)?,
                     NodeStatus::Running | NodeStatus::AwaitingAnswer
@@ -79,7 +82,16 @@ impl Engine {
         }
         let any = |status| run.nodes.iter().any(|n| n.status == status);
         let busy = self.jobs().any(|job| job.run_id == run.id && !job.stopping);
-        let next = if busy {
+        let waiting_for_global_slot = (any(NodeStatus::Ready)
+            || run.nodes.iter().any(|n| {
+                n.status == NodeStatus::Running
+                    && n.agent_instances
+                        .iter()
+                        .any(|a| a.status == InstanceStatus::Queued)
+            }))
+            && self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
+            && self.agent_jobs() > self.run_agent_jobs(&run.id);
+        let next = if busy || waiting_for_global_slot {
             RunStatus::Running
         } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
             RunStatus::Succeeded
@@ -109,9 +121,11 @@ impl Engine {
                 RunStatus::AwaitingApproval if blocked => Some(TaskStatus::Blocked),
                 _ => None,
             };
-            if let Some(status) = task_status {
+            if let Some(status) = task_status
+                && let Some(task_id) = run.task_id()
+            {
                 // The task may have been deleted meanwhile. The run goes on without it.
-                let _ = self.store.set_task_status(&run.task.id, status);
+                let _ = self.store.set_task_status(task_id, status);
             }
         }
         Ok(())
@@ -141,6 +155,9 @@ impl Engine {
             return Ok(true);
         }
         let mut count = 0;
+        if self.should_pause_for_debug(run, i, &node.id)? {
+            return Ok(true);
+        }
         let condition_agent = is_condition_agent(&node);
         if node.kind == NodeKind::Agent {
             match dynamic::instances(run, &node) {
@@ -196,11 +213,19 @@ impl Engine {
                 }
                 Ok(true)
             }
+            NodeKind::Loop => self.run_loop_node(run, i, &node),
+            NodeKind::File => self.run_file_node(run, i, &node),
+            NodeKind::Transform => self.run_transform_node(run, i, &node),
+            NodeKind::Command
+            | NodeKind::HttpRequest
+            | NodeKind::GitHub
+            | NodeKind::DiscordWebhook => self.launch_action(run, i, &node),
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent | NodeKind::Condition => {
-                if self.agent_jobs() >= concurrency_limit(run)
+                if self.run_agent_jobs(&run.id) >= concurrency_limit(run)
+                    || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
                     || run.totals.agent_runs >= run.budget.max_agent_runs
                 {
                     return Ok(false);
@@ -237,7 +262,7 @@ impl Engine {
 
     /// A node that ends the moment it starts: a join, or a fan-out or decision that read its
     /// upstream report.
-    fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+    pub(super) fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
         run.nodes[i].status = NodeStatus::Succeeded;
         let id = run.nodes[i].node_id.clone();
         let event = EventKind::NodeSucceeded;
@@ -275,7 +300,8 @@ impl Engine {
                 .count();
             let answered = continuation.is_some();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
-                || self.agent_jobs() >= concurrency_limit(run)
+                || self.run_agent_jobs(&run.id) >= concurrency_limit(run)
+                || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
                 || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
             {
                 break;
@@ -395,7 +421,7 @@ impl Engine {
             let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
             let memory = self.memory.load(Ordering::SeqCst);
             let mut prompt = agent::prompt(
-                &run.task,
+                run.task.as_ref(),
                 &profile,
                 &upstream,
                 &feedback_for(run, &node.id),
@@ -419,8 +445,28 @@ impl Engine {
                         &profile,
                     ),
                     memory,
+                    run_inputs: (!run.run_inputs.is_empty()).then_some(&run.run_inputs),
                 },
             );
+            if !node.config.prompt_template.trim().is_empty() {
+                let ctx = crate::run::expr::ExprContext::from_run(run);
+                match crate::run::expr::render_template(
+                    &node.config.prompt_template,
+                    &ctx,
+                    crate::run::expr::SinkKind::Prompt,
+                ) {
+                    Ok((extra, _)) => {
+                        if !extra.trim().is_empty() {
+                            prompt.push_str("\n\n## Additional instructions\n");
+                            prompt.push_str(&extra);
+                        }
+                    }
+                    Err(code) => {
+                        self.block(run, i, code)?;
+                        return Ok(true);
+                    }
+                }
+            }
             agent::append_question_history(&mut prompt, &history);
             if stopped_at_limit {
                 prompt.push_str(agent::LIMIT_NOTE);
@@ -449,6 +495,8 @@ impl Engine {
                 tree,
                 commit,
                 continuation,
+                workspace_mode: run.workspace_mode,
+                file_output: node.config.file_output,
             };
             let key = (round, instance);
             let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
@@ -569,7 +617,12 @@ impl Engine {
             base: run.base_commit.clone(),
             merge: writer_branches(run, &node.id),
         };
-        let launch = Launch::Tests { job, tree };
+        let launch = Launch::Tests {
+            job,
+            tree,
+            workspace_mode: run.workspace_mode,
+            denied_paths: run.tool_policy.denied_paths.clone(),
+        };
         let flight = self.new_flight(
             run,
             &node.id,

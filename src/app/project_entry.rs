@@ -7,6 +7,7 @@ impl ProjectEntry {
             automation: None,
             runner: None,
             threads: None,
+            triggers: crate::run::triggers::TriggerEvaluator::default(),
             mode: Mode::Setup,
             tab: Tab::Threads,
             settings_tab: SettingsTab::Policies,
@@ -173,20 +174,23 @@ impl ProjectEntry {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let active_res = store.active_run();
-            let active_live = active_res.as_ref().map_or(true, Option::is_some);
-            let active = active_res.ok().flatten();
-            let active_approvals = match &active {
-                Some(run) => store
+            let active_res = store.active_runs();
+            let active_live = active_res.as_ref().map_or(true, |list| !list.is_empty());
+            let active_list = active_res.unwrap_or_default();
+            let mut active_approvals: Vec<(String, Vec<crate::model::Approval>)> = Vec::new();
+            for run in &active_list {
+                let pending = store
                     .approvals_lenient(&run.id)
                     .map(|(list, _)| {
                         list.into_iter()
                             .filter(|a| a.status == ApprovalStatus::Pending)
                             .collect::<Vec<_>>()
                     })
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            };
+                    .unwrap_or_default();
+                if !pending.is_empty() {
+                    active_approvals.push((run.id.clone(), pending));
+                }
+            }
             Ok((
                 recent,
                 live_threads,
@@ -197,7 +201,7 @@ impl ProjectEntry {
                 thread_approvals,
                 open_tasks,
                 active_live,
-                active,
+                active_list,
                 active_approvals,
             ))
         });
@@ -212,7 +216,7 @@ impl ProjectEntry {
             thread_approvals,
             open_tasks,
             active_live,
-            active,
+            active_list,
             active_approvals,
         )) = snapshot
         else {
@@ -233,11 +237,12 @@ impl ProjectEntry {
             .iter()
             .filter(|th| th.status == ThreadStatus::Running)
             .count();
-        let running = self.runner.as_ref().is_some_and(Runner::admitting)
-            || active
-                .as_ref()
-                .is_some_and(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running));
-        self.working = turns + usize::from(running);
+        let running = usize::from(self.runner.as_ref().is_some_and(Runner::admitting))
+            + active_list
+                .iter()
+                .filter(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running))
+                .count();
+        self.working = turns + running;
         self.sidebar_open_tasks = open_tasks.len();
         self.inbox_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
@@ -248,7 +253,8 @@ impl ProjectEntry {
         let mut active_attention = 0usize;
         let mut run_attention = 0usize;
         let mut thread_attention = 0usize;
-        let active_id = active.as_ref().map(|r| r.id.clone());
+        let mut run_attn_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
 
         let mut thread_attn_counts: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
@@ -270,31 +276,36 @@ impl ProjectEntry {
             });
         }
 
-        if let Some(run) = &active {
-            for ap in &active_approvals {
-                active_attention += 1;
-                run_attention += 1;
-                items.push(AttentionItem {
-                    project_root: project_root.clone(),
-                    project_name: project_name.clone(),
-                    run_id: run.id.clone(),
-                    task_title: run.task.title.clone(),
-                    kind: AttentionKind::Approval {
-                        action: ap.action,
-                        node_id: ap.node_id.clone(),
-                    },
-                    at: ap.requested_at.clone(),
-                });
+        for run in &active_list {
+            let title = run.display_title();
+            if let Some((_, list)) = active_approvals.iter().find(|(rid, _)| rid == &run.id) {
+                for ap in list {
+                    active_attention += 1;
+                    run_attention += 1;
+                    *run_attn_counts.entry(run.id.clone()).or_insert(0) += 1;
+                    items.push(AttentionItem {
+                        project_root: project_root.clone(),
+                        project_name: project_name.clone(),
+                        run_id: run.id.clone(),
+                        task_title: title.clone(),
+                        kind: AttentionKind::Approval {
+                            action: ap.action,
+                            node_id: ap.node_id.clone(),
+                        },
+                        at: ap.requested_at.clone(),
+                    });
+                }
             }
             for node in &run.nodes {
                 if node.status == NodeStatus::Blocked {
                     active_attention += 1;
                     run_attention += 1;
+                    *run_attn_counts.entry(run.id.clone()).or_insert(0) += 1;
                     items.push(AttentionItem {
                         project_root: project_root.clone(),
                         project_name: project_name.clone(),
                         run_id: run.id.clone(),
-                        task_title: run.task.title.clone(),
+                        task_title: title.clone(),
                         kind: AttentionKind::BlockedStep {
                             node_id: node.node_id.clone(),
                         },
@@ -306,12 +317,13 @@ impl ProjectEntry {
                         if let Some(q) = inst.question.as_deref() {
                             active_attention += 1;
                             run_attention += 1;
+                            *run_attn_counts.entry(run.id.clone()).or_insert(0) += 1;
                             let preview: String = logs::plain(q).chars().take(100).collect();
                             items.push(AttentionItem {
                                 project_root: project_root.clone(),
                                 project_name: project_name.clone(),
                                 run_id: run.id.clone(),
-                                task_title: run.task.title.clone(),
+                                task_title: title.clone(),
                                 kind: AttentionKind::Question {
                                     node_id: node.node_id.clone(),
                                     preview,
@@ -359,16 +371,13 @@ impl ProjectEntry {
             .runs
             .into_iter()
             .map(|run| {
-                let attn = if active_id.as_deref() == Some(run.id.as_str()) {
-                    run_attention
-                } else {
-                    0
-                };
+                let attn = run_attn_counts.get(&run.id).copied().unwrap_or(0);
+                let title = run.display_title();
                 SidebarRun {
                     blocked: run.is_blocked(),
                     cost_unreported: run.cost_unreported(),
                     id: run.id,
-                    task_title: run.task.title,
+                    task_title: title,
                     workflow_name: run.flow.name,
                     status: run.status,
                     created_at: run.created_at,
@@ -382,6 +391,7 @@ impl ProjectEntry {
     pub(super) fn wire(&mut self, wake: &Arc<WakeSignal>) {
         if !self.wired && (self.runner.is_some() || self.threads.is_some()) {
             if let Some(runner) = &self.runner {
+                self.triggers.self_writes = runner.self_writes();
                 let wake = wake.clone();
                 runner.on_notice(Arc::new(move || wake.notify()));
             }
@@ -401,7 +411,7 @@ impl ProjectEntry {
         toasts: &mut Toasts,
     ) -> (Option<Duration>, bool) {
         self.wire(wake);
-        let next_poll: Option<Duration> = None;
+        let mut next_poll: Option<Duration> = None;
         let mut changed = false;
 
         if let Some(runner) = &self.runner {
@@ -412,25 +422,56 @@ impl ProjectEntry {
                         if let (Some(automation), Mode::Project(ws)) =
                             (&self.automation, &self.mode)
                             && let Ok(run) = ws.store.run(&run_id)
+                            && let Some(task_id) = run.task_id().map(str::to_owned)
                         {
-                            automation.notify_run_started(run.id.clone(), run.task.id.clone());
-                            automation.notify_run_status(run.id, run.status, run.task.id);
+                            automation.notify_run_started(run.id.clone(), task_id.clone());
+                            automation.notify_run_status(run.id, run.status, task_id);
                         }
                         self.screens.runs.changed(&run_id);
                         self.screens.tasks.refresh();
                         self.screens.threads.on_thread_run_started(thread_id);
                     }
                     Notice::Changed(id) => {
-                        if let (Some(automation), Mode::Project(ws)) =
-                            (&self.automation, &self.mode)
+                        if let Mode::Project(ws) = &self.mode
                             && let Ok(run) = ws.store.run(&id)
                         {
-                            automation.notify_run_started(run.id.clone(), run.task.id.clone());
-                            automation.notify_run_status(run.id, run.status, run.task.id);
+                            if let (Some(automation), Some(task_id)) =
+                                (&self.automation, run.task_id().map(str::to_owned))
+                            {
+                                automation.notify_run_started(run.id.clone(), task_id.clone());
+                                automation.notify_run_status(run.id.clone(), run.status, task_id);
+                            }
+                            if matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
+                                && let Some(runner) = &self.runner
+                            {
+                                let fired = self.triggers.on_run_finished(
+                                    &ws.store,
+                                    &run.id,
+                                    &run.flow.id,
+                                    run.status,
+                                    &run.trigger.chain,
+                                );
+                                for trig in fired {
+                                    let _ = runner.start_request(crate::run::StartRequest {
+                                        flow_id: trig.flow_id,
+                                        flow_version: None,
+                                        task: crate::run::RunTaskSource::None {
+                                            inputs: trig.inputs,
+                                            trigger: trig.meta,
+                                        },
+                                        thread_target: None,
+                                        queue_if_full: true,
+                                        from_queue_id: None,
+                                    });
+                                }
+                            }
                         }
                         self.screens.runs.changed(&id);
                         self.screens.tasks.refresh();
                         self.screens.threads.on_run_changed(&id);
+                    }
+                    Notice::QueueChanged => {
+                        self.screens.runs.mark_stale();
                     }
                     Notice::Failed(error) => {
                         if let Some(automation) = &self.automation {
@@ -444,6 +485,52 @@ impl ProjectEntry {
                         if self.tab == Tab::Threads {
                             self.screens.threads.problem(error.code());
                         }
+                    }
+                }
+            }
+        }
+        if let (Mode::Project(ws), Some(runner)) = (&self.mode, &self.runner) {
+            let denied = ws
+                .store
+                .tool_policy()
+                .map(|p| p.denied_paths)
+                .unwrap_or_default();
+            let fired =
+                self.triggers
+                    .poll(&self.root, &ws.store, &denied, std::time::Instant::now());
+            for trig in fired {
+                changed = true;
+                let _ = runner.start_request(crate::run::StartRequest {
+                    flow_id: trig.flow_id,
+                    flow_version: None,
+                    task: crate::run::RunTaskSource::None {
+                        inputs: trig.inputs,
+                        trigger: trig.meta,
+                    },
+                    thread_target: None,
+                    queue_if_full: true,
+                    from_queue_id: None,
+                });
+            }
+            if crate::run::triggers::TriggerEvaluator::has_active_triggers(&ws.store) {
+                next_poll = Some(Duration::from_secs(2));
+                if let Some((head_sig, kind)) =
+                    crate::run::triggers::TriggerEvaluator::read_git_head_signature(&self.root)
+                {
+                    let git_fired = self.triggers.on_git_head(&ws.store, &head_sig, kind);
+                    for trig in git_fired {
+                        changed = true;
+                        let _ = runner.start_request(crate::run::StartRequest {
+                            flow_id: trig.flow_id,
+                            flow_version: None,
+                            task: crate::run::RunTaskSource::None {
+                                inputs: trig.inputs,
+                                trigger: trig.meta,
+                            },
+                            thread_target: None,
+                            queue_if_full: true,
+                            from_queue_id: None,
+                        });
                     }
                 }
             }

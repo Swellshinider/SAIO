@@ -80,7 +80,7 @@ fn a_run_needs_git_a_repository_with_a_commit_and_gh_for_source_control() {
 
     for code in ["git_missing", "not_a_git_repo"] {
         *vcs.repo.lock().unwrap() = Err(code);
-        assert_eq!(try_run(&plain_flow), Err(Error::Validation(code)));
+        assert_eq!(try_run(&shipping), Err(Error::Validation(code)));
     }
     *vcs.repo.lock().unwrap() = Ok(Repo {
         head: BASE.into(),
@@ -92,6 +92,18 @@ fn a_run_needs_git_a_repository_with_a_commit_and_gh_for_source_control() {
     assert_eq!(try_run(&shipping), Err(Error::Validation("gh_missing")));
     assert!(store.runs().unwrap().is_empty(), "nothing was created");
     assert_eq!(store.tasks().unwrap()[0].status, TaskStatus::Open);
+    // Flows without Git operations fall back to directory snapshots when Git is unavailable.
+    *vcs.repo.lock().unwrap() = Err("not_a_git_repo");
+    let non_git = try_run(&plain_flow).unwrap();
+    assert_eq!(
+        store.run(&non_git).unwrap().workspace_mode,
+        WorkspaceMode::DirectorySnapshot
+    );
+    store.interrupt_runs().unwrap();
+    *vcs.repo.lock().unwrap() = Ok(Repo {
+        head: BASE.into(),
+        dirty: false,
+    });
     let run = try_run(&plain_flow).unwrap();
     store.interrupt_runs().unwrap();
     assert!(store.run(&run).is_ok());
@@ -111,7 +123,10 @@ fn a_run_records_the_base_commit_and_branch_and_warns_about_uncommitted_changes(
     let run = rig.run(&id);
     assert_eq!(run.base_commit, BASE);
     assert_eq!(run.base_branch, "main");
-    assert_eq!(run.branch, format!("saio/{}-{}", run.task.id, id));
+    assert_eq!(
+        run.branch,
+        format!("saio/{}-{}", run.task_id().unwrap(), id)
+    );
     assert_eq!(
         rig.kinds(&id),
         vec![EventKind::RunCreated, EventKind::Warning]

@@ -209,6 +209,9 @@ pub(super) fn render_stream_column(
         column = column.child(div().text_xs().text_color(s.muted).child(more));
     }
 
+    if let Some(bp_card) = render_breakpoint_card(run, root, locale, cx) {
+        column = column.child(bp_card);
+    }
     for card in approval_cards {
         column = column.child(card);
     }
@@ -296,7 +299,10 @@ pub(super) fn render_stream_column(
                         .icon(theme::icon::PLUS)
                         .label(locale.text("runs.stream.start_another").to_owned())
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_new_workflow(r_another.clone(), cx);
+                            if let Some(i) = app.entry_index(&r_another) {
+                                app.projects[i].screens.runs.open_start_dialog();
+                                cx.notify();
+                            }
                         })),
                 )
                 .into_any_element(),

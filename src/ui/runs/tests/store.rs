@@ -374,7 +374,8 @@ fn hundreds_of_runs_read_only_the_newest_and_show_older_ones_on_request() {
 fn the_run_summary_names_the_outcome_cost_and_steps_and_hides_secrets() {
     let s = seed("runs-summary");
     let mut run = s.ws.store.run("run-seed4").unwrap();
-    run.task.title = "Fix \u{202E}login ghp_1234567890abcdefghij1234567890abcdef".into();
+    run.task.as_mut().unwrap().title =
+        "Fix \u{202E}login ghp_1234567890abcdefghij1234567890abcdef".into();
     run.cause = Some("budget_exceeded".into());
     run.finished_at = Some("2026-05-05T11:00:00Z".into());
 

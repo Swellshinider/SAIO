@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{AgentProfile, ConditionMode, ConditionRule, FlowInput, NodeKind};
+use crate::model::{
+    AgentProfile, ConditionMode, ConditionRule, FileOp, FlowInput, NodeKind, TransformOp,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -33,12 +35,14 @@ pub enum IssueCode {
     InvalidSettings,
     /// A condition step has invalid branches, targets, or criteria.
     InvalidCondition,
+    /// A node configuration field is missing, unsafe, or invalid.
+    InvalidNodeConfig,
     EmptyFlow,
 }
 
 impl IssueCode {
     #[cfg(test)]
-    pub const ALL: [IssueCode; 11] = [
+    pub const ALL: [IssueCode; 12] = [
         Self::Cycle,
         Self::NoTerminal,
         Self::ReworkUnbounded,
@@ -49,6 +53,7 @@ impl IssueCode {
         Self::InvalidSpawn,
         Self::InvalidSettings,
         Self::InvalidCondition,
+        Self::InvalidNodeConfig,
         Self::EmptyFlow,
     ];
 
@@ -64,6 +69,7 @@ impl IssueCode {
             Self::InvalidSpawn => "invalid_spawn",
             Self::InvalidSettings => "invalid_settings",
             Self::InvalidCondition => "invalid_condition",
+            Self::InvalidNodeConfig => "invalid_node_config",
             Self::EmptyFlow => "empty_flow",
         }
     }
@@ -458,6 +464,12 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                     }
                 }
             }
+            if cond.mode == ConditionMode::Rule && cond.rule == ConditionRule::Expression {
+                let expr = cond.expression.trim();
+                if expr.is_empty() || crate::run::expr::validate_expr(expr).is_err() {
+                    condition_invalid = true;
+                }
+            }
             if condition_invalid {
                 add(
                     IssueCode::InvalidCondition,
@@ -466,6 +478,148 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                     vec![],
                 );
             }
+        }
+
+        // Validate new node configurations so invalid paths/expressions fail in the editor,
+        // never silently waiting until runtime.
+        let mut config_error: Option<&str> = None;
+        let check_tpl =
+            |text: &str| !text.contains("{{") || crate::run::expr::validate_template(text).is_ok();
+        match node.kind {
+            NodeKind::Agent => {
+                if !check_tpl(&node.config.prompt_template) {
+                    config_error = Some("prompt_template");
+                }
+            }
+            NodeKind::File => {
+                let path = node.config.file.path.trim();
+                match node.config.file.op {
+                    FileOp::Read | FileOp::Write => {
+                        if path.is_empty() {
+                            config_error = Some("path");
+                        } else if path.contains("{{") {
+                            if !check_tpl(path) {
+                                config_error = Some("path");
+                            }
+                        } else if !crate::run::workspace::is_safe_rel_path(path) {
+                            config_error = Some("path");
+                        }
+                    }
+                    FileOp::List => {
+                        if !path.is_empty() {
+                            if path.contains("{{") {
+                                if !check_tpl(path) {
+                                    config_error = Some("path");
+                                }
+                            } else if !crate::run::workspace::is_safe_rel_path(path) {
+                                config_error = Some("path");
+                            }
+                        }
+                    }
+                }
+                if config_error.is_none()
+                    && node.config.file.op == FileOp::Write
+                    && !check_tpl(&node.config.file.content_template)
+                {
+                    config_error = Some("content_template");
+                }
+            }
+            NodeKind::Transform => {
+                let tr = &node.config.transform;
+                if tr.op == TransformOp::Template {
+                    if !check_tpl(&tr.template) {
+                        config_error = Some("template");
+                    }
+                } else if tr.input_expr.trim().is_empty()
+                    || crate::run::expr::validate_expr(&tr.input_expr).is_err()
+                {
+                    config_error = Some("input_expr");
+                }
+            }
+            NodeKind::Loop => {
+                let lp = &node.config.loop_cfg;
+                if !(1..=500).contains(&lp.max_iterations) {
+                    config_error = Some("max_iterations");
+                } else if lp.items_expr.trim().is_empty()
+                    || crate::run::expr::validate_expr(&lp.items_expr).is_err()
+                {
+                    config_error = Some("items_expr");
+                }
+            }
+            NodeKind::Command => {
+                let cmd = &node.config.command;
+                let program = cmd.program.trim();
+                if program.is_empty()
+                    || program.chars().any(char::is_control)
+                    || !check_tpl(program)
+                {
+                    config_error = Some("program");
+                } else if cmd.args.iter().any(|arg| !check_tpl(arg)) {
+                    config_error = Some("args");
+                } else if !cmd.cwd.trim().is_empty() {
+                    let cwd = cmd.cwd.trim();
+                    if cwd.contains("{{") {
+                        if !check_tpl(cwd) {
+                            config_error = Some("cwd");
+                        }
+                    } else if !crate::run::workspace::is_safe_rel_path(cwd) {
+                        config_error = Some("cwd");
+                    }
+                }
+            }
+            NodeKind::HttpRequest => {
+                let http = &node.config.http;
+                if http.destination_id.trim().is_empty() {
+                    config_error = Some("destination");
+                } else if !check_tpl(&http.path) || !check_tpl(&http.body_template) {
+                    config_error = Some("http");
+                } else if http.headers.values().any(|v| !check_tpl(v)) {
+                    config_error = Some("headers");
+                }
+            }
+            NodeKind::GitHub => {
+                use crate::model::GitHubOp;
+                let gh = &node.config.github;
+                if !check_tpl(&gh.number)
+                    || !check_tpl(&gh.title_template)
+                    || !check_tpl(&gh.body_template)
+                    || !check_tpl(&gh.branch)
+                {
+                    config_error = Some("github");
+                } else if gh.op == GitHubOp::CreateBranch {
+                    let b = gh.branch.trim();
+                    if b.is_empty() || (!b.contains("{{") && !crate::run::git::is_safe_branch(b)) {
+                        config_error = Some("branch");
+                    }
+                } else if matches!(
+                    gh.op,
+                    GitHubOp::GetIssue
+                        | GitHubOp::UpdateIssue
+                        | GitHubOp::AddComment
+                        | GitHubOp::MergePr
+                ) && gh.number.trim().is_empty()
+                {
+                    config_error = Some("number");
+                }
+            }
+            NodeKind::DiscordWebhook => {
+                let dc = &node.config.discord;
+                if dc.destination_id.trim().is_empty() {
+                    config_error = Some("destination");
+                } else if dc.message_template.trim().is_empty() || !check_tpl(&dc.message_template)
+                {
+                    config_error = Some("message_template");
+                }
+            }
+            _ => {}
+        }
+        if let Some(field) = config_error {
+            add(
+                IssueCode::InvalidNodeConfig,
+                Severity::Error,
+                Some(&node.id),
+                vec![("field", field.to_owned())],
+            );
         }
 
         let spawn = &node.spawn;
@@ -723,6 +877,7 @@ mod tests {
             mode,
             rule,
             criteria: String::new(),
+            expression: String::new(),
             branches,
         };
         node
@@ -925,5 +1080,56 @@ mod tests {
         );
         let issues = validate(&flow(vec![a, route], vec![]), &profiles);
         assert!(codes(&issues).contains(&IssueCode::ConcurrencyExceeded));
+    }
+
+    #[test]
+    fn new_nodes_validate_empty_unsafe_paths_and_expressions() {
+        let mut empty_file = FlowNode::new("f1", NodeKind::File);
+        empty_file.config.file = FileNodeConfig {
+            op: FileOp::Read,
+            path: String::new(),
+            format: FileFormat::Text,
+            content_template: String::new(),
+        };
+        assert!(
+            codes(&validate(&flow(vec![empty_file], vec![]), &[]))
+                .contains(&IssueCode::InvalidNodeConfig)
+        );
+
+        let mut escape_file = FlowNode::new("f2", NodeKind::File);
+        escape_file.config.file = FileNodeConfig {
+            op: FileOp::Write,
+            path: "../outside.txt".into(),
+            format: FileFormat::Text,
+            content_template: "hi".into(),
+        };
+        assert!(
+            codes(&validate(&flow(vec![escape_file], vec![]), &[]))
+                .contains(&IssueCode::InvalidNodeConfig)
+        );
+
+        let mut bad_loop = FlowNode::new("lp", NodeKind::Loop);
+        bad_loop.config.loop_cfg.max_iterations = 0;
+        bad_loop.config.loop_cfg.items_expr = "{{a.items}}".into();
+        assert!(
+            codes(&validate(&flow(vec![bad_loop], vec![]), &[]))
+                .contains(&IssueCode::InvalidNodeConfig)
+        );
+
+        let bad_expr = condition(
+            "expr_cond",
+            ConditionMode::Rule,
+            ConditionRule::Expression,
+            None,
+            &[],
+            vec![
+                branch("Yes", "true", "", None),
+                branch("No", "false", "", None),
+            ],
+        );
+        assert!(
+            codes(&validate(&flow(vec![bad_expr], vec![]), &[]))
+                .contains(&IssueCode::InvalidCondition)
+        );
     }
 }

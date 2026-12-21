@@ -6,7 +6,7 @@
 //! and the running agents agreeing. The stored run is the truth, so a crash
 //! loses nothing but the agents that were running.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,9 +28,12 @@ use crate::error::{Error, Result};
 use crate::model::*;
 use crate::store::{Store, actor};
 
+mod actions;
 mod denylist;
+mod files;
 mod graph;
 mod launch;
+mod queue;
 mod results;
 mod revision;
 mod schedule;
@@ -96,6 +99,7 @@ enum JobKind {
     CiWait,
     Merge,
     BaseSync,
+    Action,
 }
 
 impl JobKind {
@@ -111,6 +115,7 @@ impl JobKind {
             Self::CiWait => Outcome::CiWait(Err(code)),
             Self::Merge => Outcome::Merge(Err(code)),
             Self::BaseSync => Outcome::BaseSync(Err(code)),
+            Self::Action => Outcome::Action(Err((String::new(), code))),
         }
     }
 }
@@ -170,9 +175,12 @@ pub struct Engine {
     closing: Arc<AtomicBool>,
     late_agents: HashSet<Dispatch>,
     staged: Vec<Staged>,
-    /// The run that is running or waiting for the operator.
-    active: Option<String>,
-    last_clock: u64,
+    /// Live runs mapped to each run's own last monotonic clock second.
+    active_runs: BTreeMap<String, u64>,
+    /// Whether draining `run_queue` is currently paused (set on reopen with pending entries).
+    queue_paused: bool,
+    /// Path to `<config_dir>/saio.db` for admitting queued runs with pinned versions.
+    app_db: Option<PathBuf>,
     /// Bumped each time a run goes live again, so a clean up that was already
     /// under way for its earlier stop knows it must leave the new worktrees alone.
     epochs: Arc<Mutex<HashMap<String, u64>>>,
@@ -184,6 +192,8 @@ pub struct Engine {
     pub(super) remove_wait: Duration,
     /// Agents started now get the project memory tool. The runner switches it.
     pub(super) memory: Arc<AtomicBool>,
+    /// Shared ledger of files written by this runner so `FileWatch` ignores self-writes.
+    pub(super) self_writes: super::triggers::SelfWriteLedger,
 }
 
 impl Engine {
@@ -193,7 +203,7 @@ impl Engine {
         inbox: Sender<Msg>,
         notices: Sender<Notice>,
     ) -> Self {
-        let last_clock = backend.seconds();
+        let queue_paused = store.queue_state().map(|s| s.paused).unwrap_or(false);
         Self {
             store,
             backend,
@@ -204,15 +214,21 @@ impl Engine {
             closing: Arc::default(),
             late_agents: HashSet::new(),
             staged: Vec::new(),
-            active: None,
-            last_clock,
+            active_runs: BTreeMap::new(),
+            queue_paused,
+            app_db: None,
             epochs: Arc::default(),
             cleanup_pause: CLEANUP_PAUSE,
             cleanups_done: Arc::default(),
             stop_grace: STOP_GRACE,
             remove_wait: REMOVE_WAIT,
             memory: Arc::new(AtomicBool::new(true)),
+            self_writes: super::triggers::SelfWriteLedger::default(),
         }
+    }
+
+    pub fn set_app_db(&mut self, path: PathBuf) {
+        self.app_db = Some(path);
     }
 
     /// Handles messages until shutdown. A quiet second counts as a tick, which
@@ -250,7 +266,22 @@ impl Engine {
         let result = match msg {
             Msg::Command(command) => self.command(command),
             Msg::Resume(id, _pending) => self.command(Command::Resume(id)),
-            Msg::Finished(finished) => self.finished(finished),
+            Msg::Finished(finished) => {
+                let run_id = finished.run_id.clone();
+                let res = self.finished(finished);
+                if !self.closing.load(Ordering::SeqCst) {
+                    let others: Vec<String> = self
+                        .active_runs
+                        .keys()
+                        .filter(|id| id.as_str() != run_id)
+                        .cloned()
+                        .collect();
+                    for other in others {
+                        let _ = self.update(&other, |_, _| Ok(()));
+                    }
+                }
+                res
+            }
             Msg::Tick => self.tick(),
         };
         self.workers.retain(|worker| !worker.is_finished());
@@ -286,6 +317,11 @@ impl Engine {
                     let map = shared.lock().unwrap_or_else(|e| e.into_inner());
                     map.get(&run.id).copied().unwrap_or(0) == epoch
                 };
+                if let Some(root) = backend.project_root()
+                    && current()
+                {
+                    crate::run::workspace::remove_run_workspaces(root, &run.id, &keep);
+                }
                 backend
                     .vcs()
                     .remove_worktrees_except(&run.id, &keep, &current);
@@ -308,7 +344,7 @@ impl Engine {
             flight.cancel.store(true, Ordering::SeqCst);
         }
         self.staged.clear();
-        self.active = None;
+        self.active_runs.clear();
         if let Some(inbox) = inbox {
             let deadline = Instant::now() + self.stop_grace;
             while !running.is_empty() {
@@ -346,6 +382,9 @@ impl Engine {
             let (done, finished) = std::sync::mpsc::channel();
             self.workers.push(thread::spawn(move || {
                 for (id, keep) in &list {
+                    if let Some(root) = backend.project_root() {
+                        crate::run::workspace::remove_run_workspaces(root, id, keep);
+                    }
                     backend.vcs().remove_worktrees_except(id, keep, &|| true);
                 }
                 let _ = done.send(());
@@ -379,7 +418,14 @@ impl Engine {
                 if attempt > 0 {
                     thread::sleep(pause);
                 }
-                if !current() || backend.vcs().remove_worktrees(&run_id, &current) {
+                if !current() {
+                    break;
+                }
+                let ws_clean = backend.project_root().is_none_or(|root| {
+                    crate::run::workspace::remove_run_workspaces(root, &run_id, &[])
+                });
+                let vcs_clean = backend.vcs().remove_worktrees(&run_id, &current);
+                if ws_clean && vcs_clean {
                     break;
                 }
             }
@@ -414,17 +460,113 @@ impl Engine {
                 if run.status != RunStatus::Interrupted {
                     return Err(invalid());
                 }
-                // Inside the transaction: a start on another connection may have committed a
-                // queued run since the command was sent.
-                if me
-                    .store
-                    .active_run()?
-                    .is_some_and(|other| other.id != run.id)
-                {
+                // Inside the transaction: enforce both project and per-workflow concurrency limits.
+                if !me.store.can_admit_run(&run.flow.id, Some(&run.id))? {
                     return Err(Error::Validation("run_active"));
                 }
                 run.status = RunStatus::Running;
                 me.event(run, Actor::Operator, EventKind::RunResumed, None, None)
+            }),
+            Command::CancelQueued(queue_id) => {
+                self.store.remove_queued_run(&queue_id)?;
+                let _ = self.notices.send(Notice::QueueChanged);
+                Ok(())
+            }
+            Command::ResumeQueue => {
+                self.queue_paused = false;
+                self.store.set_queue_state(&QueueState {
+                    paused: false,
+                    paused_reason: None,
+                })?;
+                let _ = self.notices.send(Notice::QueueChanged);
+                self.try_drain_queue();
+                Ok(())
+            }
+            #[cfg(test)]
+            Command::PauseQueue => {
+                self.queue_paused = true;
+                self.store.set_queue_state(&QueueState {
+                    paused: true,
+                    paused_reason: Some("operator".into()),
+                })?;
+                let _ = self.notices.send(Notice::QueueChanged);
+                Ok(())
+            }
+            #[cfg(test)]
+            Command::DrainQueue => {
+                self.try_drain_queue();
+                Ok(())
+            }
+            Command::ResolveFileConflict {
+                approval_id,
+                resolution,
+            } => self.resolve_file_conflict(&approval_id, resolution),
+            #[cfg(test)]
+            Command::DebugToggleBreakpoint { run, node } => self.update(&run, |_, r| {
+                r.debug.enabled = true;
+                if let Some(pos) = r.debug.breakpoints.iter().position(|b| b == &node) {
+                    r.debug.breakpoints.remove(pos);
+                } else {
+                    r.debug.breakpoints.push(node);
+                }
+                Ok(())
+            }),
+            #[cfg(test)]
+            Command::DebugSetSimulate { run, simulate } => self.update(&run, |_, r| {
+                r.debug.enabled = true;
+                r.debug.simulate_external = simulate;
+                Ok(())
+            }),
+            Command::DebugSendRealOnce { run, node } => self.update(&run, |_, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
+                r.debug.enabled = true;
+                r.debug.real_once_node = Some(node);
+                Ok(())
+            }),
+            Command::DebugStepOver(run_id) => self.update(&run_id, |me, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
+                r.debug.enabled = true;
+                r.debug.step_mode = true;
+                if let Some(paused) = r.debug.paused_at_node.take()
+                    && let Some(i) = r.node_index(&paused)
+                {
+                    r.debug.resume_node = Some(paused.clone());
+                    r.nodes[i].status = NodeStatus::Ready;
+                    r.nodes[i].failure = None;
+                    let _ = me.event(
+                        r,
+                        Actor::Operator,
+                        EventKind::NodeRetried,
+                        Some(&paused),
+                        None,
+                    );
+                }
+                Ok(())
+            }),
+            Command::DebugContinue(run_id) => self.update(&run_id, |me, r| {
+                if !live(r) {
+                    return Err(invalid());
+                }
+                r.debug.step_mode = false;
+                if let Some(paused) = r.debug.paused_at_node.take()
+                    && let Some(i) = r.node_index(&paused)
+                {
+                    r.debug.resume_node = Some(paused.clone());
+                    r.nodes[i].status = NodeStatus::Ready;
+                    r.nodes[i].failure = None;
+                    let _ = me.event(
+                        r,
+                        Actor::Operator,
+                        EventKind::NodeRetried,
+                        Some(&paused),
+                        None,
+                    );
+                }
+                Ok(())
             }),
             Command::Cancel(id) => self.update(&id, |me, run| {
                 if !run.status.is_active() && run.status != RunStatus::Interrupted {
@@ -637,15 +779,21 @@ impl Engine {
         })
     }
 
-    /// Once a second: look at the active run (expiry, runtime budget), then
-    /// give up on jobs the backend never ended.
+    /// Once a second: look at every active run independently (expiry, runtime budget),
+    /// give up on lost jobs, and admit the oldest eligible queued run if a slot is free.
     fn tick(&mut self) -> Result<()> {
-        let looked = match self.active.clone() {
-            Some(id) => self.update(&id, |_, _| Ok(())),
-            None => Ok(()),
-        };
+        let mut first_err = Ok(());
+        let ids: Vec<String> = self.active_runs.keys().cloned().collect();
+        for id in ids {
+            if let Err(err) = self.update(&id, |_, _| Ok(()))
+                && first_err.is_ok()
+            {
+                first_err = Err(err);
+            }
+        }
         let reaped = self.reap();
-        looked.and(reaped)
+        self.try_drain_queue();
+        first_err.and(reaped)
     }
 
     /// The backend is meant to enforce timeouts and honor a stop. When it does
@@ -782,11 +930,12 @@ impl Engine {
         let mut run = self.store.run(run_id)?;
         let before = run.clone();
         let now = self.backend.seconds();
-        // A late result of another run must not touch the active run's clock.
-        let ours = self.active.as_deref().is_none_or(|id| id == run.id);
+        // Each active run tracks its own clock, counting seconds only while its own jobs run.
         let ran = self.flights.iter().any(|f| f.run_id == run.id);
-        let elapsed = if ours && ran {
-            now.saturating_sub(self.last_clock)
+        let elapsed = if ran {
+            self.active_runs
+                .get(&run.id)
+                .map_or(0, |last| now.saturating_sub(*last))
         } else {
             0
         };
@@ -818,19 +967,17 @@ impl Engine {
             self.renew(&run.id);
         }
         self.start_staged();
-        if ours {
-            self.last_clock = now;
-        }
         if live(&run) {
-            self.active = Some(run.id.clone());
-        } else if self.active.as_deref() == Some(run.id.as_str()) {
-            self.active = None;
+            self.active_runs.insert(run.id.clone(), now);
+        } else {
+            self.active_runs.remove(&run.id);
         }
         if run != before {
             let _ = self.notices.send(Notice::Changed(run.id.clone()));
         }
         if over(run.status) && !over(before.status) {
             self.clean_up(&run.id);
+            self.try_drain_queue();
         }
         Ok(())
     }
@@ -851,10 +998,8 @@ impl Engine {
             !ours
         });
         self.staged.clear();
-        if self.active.as_deref() == Some(run_id) {
-            self.active = None;
-        }
-        let _ = self.store.interrupt_runs();
+        self.active_runs.remove(run_id);
+        let _ = self.store.interrupt_run(run_id);
         if let Ok(run) = self.store.run(run_id) {
             let keep = checkpoint_worktrees(&run);
             if keep.is_empty() {
@@ -902,6 +1047,12 @@ impl Engine {
 
     fn agent_jobs(&self) -> usize {
         self.jobs().filter(|f| f.kind == JobKind::Agent).count()
+    }
+
+    fn run_agent_jobs(&self, run_id: &str) -> usize {
+        self.jobs()
+            .filter(|f| f.kind == JobKind::Agent && f.run_id == run_id)
+            .count()
     }
 
     fn stage(&mut self, flight: Flight, launch: Launch) {

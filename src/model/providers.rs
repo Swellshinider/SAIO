@@ -115,6 +115,9 @@ pub struct Budget {
     /// Most agents a run of this project runs at once.
     #[serde(default = "default_max_concurrency")]
     pub max_concurrency: u32,
+    /// Most workflows that may execute simultaneously in this project (`1..=16`).
+    #[serde(default = "default_max_concurrent_runs")]
+    pub max_concurrent_runs: u32,
     /// Most items a dynamic node accepts from an agent's plan.
     #[serde(default = "default_max_plan_items")]
     pub max_plan_items: u32,
@@ -122,6 +125,10 @@ pub struct Budget {
 
 fn default_max_concurrency() -> u32 {
     8
+}
+
+fn default_max_concurrent_runs() -> u32 {
+    1
 }
 
 fn default_max_plan_items() -> u32 {
@@ -138,6 +145,7 @@ impl Default for Budget {
             warning_threshold_percent: 80,
             on_threshold: BudgetAction::Warn,
             max_concurrency: default_max_concurrency(),
+            max_concurrent_runs: default_max_concurrent_runs(),
             max_plan_items: default_max_plan_items(),
         }
     }

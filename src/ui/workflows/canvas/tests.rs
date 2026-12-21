@@ -258,6 +258,7 @@ fn tab_cycling_walks_nodes_forward_and_backward() {
             version: 1,
             nodes: vec![node("a", &[]), node("b", &["a"]), node("c", &["b"])],
             rework_edges: vec![],
+            data_edges: vec![],
             settings: FlowSettings::default(),
             updated_at: String::new(),
             versions: vec![],
@@ -285,6 +286,7 @@ fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
         mode: crate::model::ConditionMode::Rule,
         rule: crate::model::ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             crate::model::ConditionBranch {
                 label: "Approved".into(),
@@ -310,12 +312,88 @@ fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
 #[test]
 fn add_groups_categorizes_steps_and_excludes_orchestrator_decision() {
     let groups = add_groups(&[], Locale::English);
-    assert_eq!(groups.len(), 3);
+    assert_eq!(groups.len(), 4);
     let all_kinds: Vec<NodeKind> = groups
         .iter()
         .flat_map(|g| g.items.iter().map(|i| i.kind))
         .collect();
     assert!(all_kinds.contains(&NodeKind::Condition));
     assert!(all_kinds.contains(&NodeKind::DynamicFanout));
+    assert!(all_kinds.contains(&NodeKind::Loop));
+    assert!(all_kinds.contains(&NodeKind::File));
+    assert!(all_kinds.contains(&NodeKind::Transform));
+    assert!(all_kinds.contains(&NodeKind::Command));
+    assert!(all_kinds.contains(&NodeKind::HttpRequest));
+    assert!(all_kinds.contains(&NodeKind::GitHub));
+    assert!(all_kinds.contains(&NodeKind::DiscordWebhook));
     assert!(!all_kinds.contains(&NodeKind::OrchestratorDecision));
+}
+
+#[test]
+fn edge_badges_never_overlap_cards_or_each_other_at_any_zoom() {
+    let ids = [
+        "plan",
+        "approve_plan",
+        "fanout",
+        "build",
+        "integrate",
+        "review",
+    ];
+    let labels = ["Plano", "", "1 por item", "", "Ramo"];
+    for zoom in [0.53_f32, 0.55, 0.75, 1.0] {
+        let cards: Vec<Rect2> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let min = Pt::new(i as f32 * COLUMN * zoom, 0.0);
+                Rect2::from_min_size(min, CARD.scale(zoom))
+            })
+            .collect();
+        let mut placed: Vec<Rect2> = Vec::new();
+        for (i, label) in labels.iter().enumerate() {
+            if label.is_empty() {
+                continue;
+            }
+            let from = cards[i].right_center();
+            let to = cards[i + 1].left_center();
+            let anchor = Pt::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+            let (pill_size, _, _, _) = pill_metrics(label, zoom);
+            let center = place_badge_screen(anchor, pill_size, &cards, &placed);
+            let half = pill_size.scale(0.5);
+            let pill = Rect2 {
+                min: Pt::new(center.x - half.x, center.y - half.y),
+                max: Pt::new(center.x + half.x, center.y + half.y),
+            };
+            for card in &cards {
+                assert!(
+                    !rects_overlap(pill, *card),
+                    "pill '{label}' overlapped card at zoom {zoom}: pill={pill:?} card={card:?}"
+                );
+            }
+            for other in &placed {
+                assert!(
+                    !rects_overlap(pill, *other),
+                    "pill '{label}' overlapped another pill at zoom {zoom}"
+                );
+            }
+            placed.push(pill);
+        }
+    }
+}
+
+#[test]
+fn rework_badge_sits_strictly_above_curve_apex_at_51_percent() {
+    let zoom = 0.51_f32;
+    let from = Pt::new(1000.0, 40.0);
+    let to = Pt::new(400.0, 40.0);
+    let apex_scene = sample(&arc(from, to), 2)[1];
+    let anchor_screen = Pt::new(apex_scene.x * zoom, apex_scene.y * zoom);
+    let (pill_size, _, _, _) = pill_metrics("\u{d7}2", zoom);
+    let center = place_rework_badge_screen(anchor_screen, pill_size);
+    let pill_bottom = center.y + pill_size.y * 0.5;
+    assert!(
+        pill_bottom < anchor_screen.y - 5.0,
+        "rework badge bottom ({pill_bottom}) must sit strictly above curve apex ({})",
+        anchor_screen.y
+    );
 }

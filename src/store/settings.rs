@@ -18,6 +18,7 @@ impl Store {
             && budget.max_runtime_minutes > 0
             && (1..=100).contains(&budget.warning_threshold_percent)
             && budget.max_concurrency > 0
+            && (1..=16).contains(&budget.max_concurrent_runs)
             && budget.max_plan_items > 0;
         if !valid {
             return Err(Error::Validation("budget_invalid"));

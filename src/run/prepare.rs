@@ -1,0 +1,500 @@
+//! Run preparation: checks that a workflow can run, resolves its active project version,
+//! determines whether Git is required, and either admits the run or enqueues it atomically.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// Request to start (or enqueue when at capacity) a workflow run.
+#[derive(Clone, Debug)]
+pub struct StartRequest {
+    pub flow_id: String,
+    /// Explicit version override (used when draining a pinned queue entry).
+    pub flow_version: Option<u32>,
+    pub task: RunTaskSource,
+    pub thread_target: Option<RunThreadTarget>,
+    /// When `true`, requests that exceed project or workflow concurrency limits are persisted
+    /// into `run_queue` instead of failing with `run_active`.
+    pub queue_if_full: bool,
+    /// Existing queue entry id to delete in the same transaction once this run is admitted.
+    pub from_queue_id: Option<String>,
+}
+
+/// Outcome of `prepare_or_enqueue`.
+#[derive(Clone, Debug)]
+pub enum Admission {
+    Started(Box<Run>, Option<String>),
+    Queued(Box<RunQueueEntry>),
+}
+
+/// Whether executing `flow` with `agents` requires a Git repository with at least one commit.
+///
+/// Only operations that depend on version control (`Integration`, `SourceControl`, or an agent
+/// profile granted `git.commit`, `git.push`, or `git.pull_request`) require Git.
+pub fn flow_requires_git(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> bool {
+    for node in &flow.nodes {
+        if matches!(node.kind, NodeKind::Integration | NodeKind::SourceControl) {
+            return true;
+        }
+        if node.kind == NodeKind::GitHub && node.config.github.op.requires_git() {
+            return true;
+        }
+        if node.kind == NodeKind::Agent
+            && let Some(profile) = agents
+                .iter()
+                .find(|p| Some(&p.id) == node.profile_id.as_ref())
+        {
+            let g = &profile.permissions.git;
+            if g.commit || g.push || g.pull_request {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Checks that `flow_id` can run on `task_id` and creates the run, queued.
+#[cfg(test)]
+pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Result<Run> {
+    let (run, _) = prepare_with(
+        store,
+        vcs,
+        &fake::ready_providers(),
+        RunTaskSource::Existing(task_id.to_owned()),
+        flow_id,
+        None,
+    )?;
+    Ok(run)
+}
+
+#[cfg(test)]
+pub fn prepare_with(
+    store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
+    prepare_with_skills(
+        store,
+        vcs,
+        provider_list,
+        &[],
+        task_source,
+        flow_id,
+        thread_target,
+    )
+}
+
+#[cfg(test)]
+pub fn prepare_with_skills(
+    store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    global_skills: &[Skill],
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
+    prepare_with_guidance(
+        store,
+        store,
+        vcs,
+        provider_list,
+        global_skills,
+        &[],
+        task_source,
+        flow_id,
+        thread_target,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_with_guidance(
+    store: &Store,
+    app_store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    global_skills: &[Skill],
+    global_instructions: &[AgentInstruction],
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
+    let req = StartRequest {
+        flow_id: flow_id.to_owned(),
+        flow_version: None,
+        task: task_source,
+        thread_target,
+        queue_if_full: false,
+        from_queue_id: None,
+    };
+    match prepare_or_enqueue(
+        store,
+        app_store,
+        vcs,
+        provider_list,
+        global_skills,
+        global_instructions,
+        req,
+    )? {
+        Admission::Started(run, thread_id) => Ok((*run, thread_id)),
+        Admission::Queued(_) => Err(Error::Validation("run_active")),
+    }
+}
+
+/// Validates a start request outside any transaction for Git checks, then atomically admits the
+/// run or persists it in `run_queue` when `req.queue_if_full` is enabled and limits are full.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_or_enqueue(
+    store: &Store,
+    app_store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    global_skills: &[Skill],
+    global_instructions: &[AgentInstruction],
+    req: StartRequest,
+) -> Result<Admission> {
+    let (flow, agents) = app_store.snapshot(|app| {
+        let flow = match req.flow_version {
+            Some(version) => app.flow_at_version(&req.flow_id, version)?,
+            None => store.resolve_project_flow(app, &req.flow_id)?,
+        };
+        Ok((flow, app.agents()?))
+    })?;
+
+    let requires_git = flow_requires_git(&flow, &agents);
+    let (repo, workspace_mode) = if requires_git {
+        let repo = vcs.inspect().map_err(Error::Validation)?;
+        (Some(repo), WorkspaceMode::GitWorktree)
+    } else {
+        match vcs.inspect() {
+            Ok(repo) => (Some(repo), WorkspaceMode::GitWorktree),
+            Err(_) => (None, WorkspaceMode::DirectorySnapshot),
+        }
+    };
+    let gh = vcs.gh_available();
+    let base_branch = if repo.is_some() {
+        vcs.current_branch()
+            .ok()
+            .flatten()
+            .filter(|b| git::is_safe_branch(b))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    store.atomic(|store| {
+        let policy = store.tool_policy()?;
+        if flow::has_errors(&flow::validate(&FlowInput::from_definition(&flow), &agents)) {
+            return Err(Error::Validation("flow_invalid"));
+        }
+        dynamic::check(&flow.nodes, &agents).map_err(|_| Error::Validation("node_not_runnable"))?;
+
+        let mut profiles: Vec<AgentProfile> = Vec::new();
+        for node in &flow.nodes {
+            let is_condition_agent = node.kind == NodeKind::Condition
+                && node.config.condition.mode == ConditionMode::AgentDecision
+                && node.profile_id.is_some();
+            let makes_tree = matches!(
+                node.kind,
+                NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
+            ) || is_condition_agent;
+            let last = node.spawn.min_instances.max(node.spawn.max_instances);
+            let names_fit =
+                git::is_safe_name(&node.id) && git::is_safe_name(&git::tree_name(&node.id, last));
+            if makes_tree && !names_fit {
+                return Err(Error::Validation("node_not_runnable"));
+            }
+            if node.kind == NodeKind::GitHub
+                && node.config.github.op != GitHubOp::CreateBranch
+                && !gh
+            {
+                return Err(Error::Validation("gh_missing"));
+            }
+            if node.kind == NodeKind::SourceControl {
+                if !gh {
+                    return Err(Error::Validation("gh_missing"));
+                }
+                if !git::is_safe_remote(&policy.remote) {
+                    return Err(Error::Validation("remote_invalid"));
+                }
+                let integrated = engine::upstream(&flow.nodes, &node.id)
+                    .iter()
+                    .any(|n| n.id != node.id && n.kind == NodeKind::Integration);
+                if !integrated {
+                    return Err(Error::Validation("flow_invalid"));
+                }
+                if node.config.ci_poll_seconds > 3600 || node.config.ci_timeout_minutes > 1440 {
+                    return Err(Error::Validation("node_not_runnable"));
+                }
+            }
+            if node.kind != NodeKind::Agent && !is_condition_agent {
+                continue;
+            }
+            let profile = agents
+                .iter()
+                .find(|p| Some(&p.id) == node.profile_id.as_ref())
+                .ok_or(Error::Validation("flow_invalid"))?;
+            if !profile.enabled {
+                return Err(Error::Validation("agent_disabled"));
+            }
+            if let Some(code) = providers::not_ready(provider_list, &profile.model_policy.provider)
+            {
+                return Err(Error::Validation(code));
+            }
+            let client = agent::Client::for_provider(&profile.model_policy.provider)
+                .ok_or(Error::Validation("provider_not_runnable"))?;
+            let (effective, effective_policy) = if is_condition_agent {
+                (
+                    condition_router_profile(profile),
+                    condition_router_policy(&policy),
+                )
+            } else {
+                (profile.clone(), policy.clone())
+            };
+            agent::runnable(client, &effective, &effective_policy).map_err(Error::Validation)?;
+            if !profiles.iter().any(|p| p.id == profile.id) {
+                profiles.push(profile.clone());
+            }
+        }
+
+        // Validate target existing thread before creating a task, queue entry, or run.
+        let existing_thread = match &req.thread_target {
+            Some(RunThreadTarget::Existing { thread_id }) => {
+                let thread = store.thread(thread_id)?;
+                if thread.archived {
+                    return Err(Error::Validation("thread_archived"));
+                }
+                if thread.status.is_active() {
+                    return Err(Error::Validation("thread_active"));
+                }
+                Some(thread)
+            }
+            _ => None,
+        };
+
+        // Check concurrency limits inside the same transaction.
+        let can_start = store.can_admit_run(&flow.id, None)?;
+        if !can_start {
+            if !req.queue_if_full {
+                return Err(Error::Validation("run_active"));
+            }
+            let (task_q, run_inputs, trigger) = match req.task {
+                RunTaskSource::Existing(task_id) => {
+                    let _: Task = store.get(store::TASK, &task_id)?;
+                    (
+                        QueuedTaskSource::Existing { task_id },
+                        BTreeMap::new(),
+                        RunTriggerMeta::default(),
+                    )
+                }
+                RunTaskSource::Create(input) => {
+                    let created = store.create_task(input)?;
+                    (
+                        QueuedTaskSource::Existing {
+                            task_id: created.id,
+                        },
+                        BTreeMap::new(),
+                        RunTriggerMeta::default(),
+                    )
+                }
+                RunTaskSource::None { inputs, trigger } => {
+                    (QueuedTaskSource::None, inputs, trigger)
+                }
+            };
+            let thread_target = req.thread_target.map(|t| match t {
+                RunThreadTarget::Existing { thread_id } => {
+                    QueuedThreadTarget::Existing { thread_id }
+                }
+                RunThreadTarget::New {
+                    profile_id,
+                    title,
+                    location,
+                } => QueuedThreadTarget::New {
+                    profile_id,
+                    title,
+                    location,
+                },
+            });
+            let entry = store.enqueue_run(RunQueueEntry {
+                id: String::new(),
+                seq: 0,
+                flow_id: flow.id.clone(),
+                flow_version: flow.version,
+                task: task_q,
+                run_inputs,
+                trigger,
+                thread_target,
+                resume_run_id: None,
+                enqueued_at: String::new(),
+            })?;
+            return Ok(Admission::Queued(Box::new(entry)));
+        }
+
+        let (task, run_inputs, trigger) = match req.task {
+            RunTaskSource::Existing(task_id) => (
+                Some(store.get::<Task>(store::TASK, &task_id)?),
+                BTreeMap::new(),
+                RunTriggerMeta::default(),
+            ),
+            RunTaskSource::Create(input) => (
+                Some(store.create_task(input)?),
+                BTreeMap::new(),
+                RunTriggerMeta::default(),
+            ),
+            RunTaskSource::None { inputs, trigger } => (None, inputs, trigger),
+        };
+
+        let now = store.now()?;
+        let id = store.new_id("run")?;
+        let branch = if workspace_mode == WorkspaceMode::GitWorktree {
+            match &task {
+                Some(t) => git::run_branch(&t.id, &id).ok_or(Error::Validation("invalid_state"))?,
+                None => git::ad_hoc_run_branch(&id).ok_or(Error::Validation("invalid_state"))?,
+            }
+        } else {
+            String::new()
+        };
+        let skills = crate::skills::snapshot_for_run(global_skills, &profiles);
+        let instructions = crate::instructions::snapshot_for_run(global_instructions, &profiles);
+        let endpoints = provider_list
+            .iter()
+            .filter(|p| providers::is_local(&p.id))
+            .filter(|p| profiles.iter().any(|a| a.model_policy.provider == p.id))
+            .filter_map(|p| Some((p.id.clone(), p.endpoint.clone()?)))
+            .collect();
+        let binding_debug = store.workflow_binding(&flow.id)?.and_then(|b| {
+            if b.breakpoints.is_empty() {
+                None
+            } else {
+                Some(DebugState {
+                    enabled: true,
+                    breakpoints: b.breakpoints,
+                    simulate_external: b.debug_simulate_external,
+                    ..DebugState::default()
+                })
+            }
+        });
+        let run = Run {
+            id,
+            branch,
+            run_branch_created: false,
+            base_commit: repo.as_ref().map(|r| r.head.clone()).unwrap_or_default(),
+            base_branch: base_branch.clone(),
+            task,
+            run_inputs,
+            trigger,
+            workspace_mode,
+            file_changes: Vec::new(),
+            nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
+            rework_loops: vec![0; flow.rework_edges.len()],
+            condition_loops: Default::default(),
+            rework_notes: Vec::new(),
+            plan_revisions: Vec::new(),
+            flow,
+            profiles,
+            skills,
+            instructions,
+            budget: store.budget()?,
+            tool_policy: policy,
+            endpoints,
+            status: RunStatus::Queued,
+            totals: RunTotals::default(),
+            budget_noticed: false,
+            budget_approval: None,
+            effects: Vec::new(),
+            debug: binding_debug.unwrap_or_default(),
+            cause: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            finished_at: None,
+        };
+        store.save_run(&run)?;
+        if let Some(qid) = req.from_queue_id.as_deref() {
+            let _ = store.remove_queued_run(qid);
+        }
+        if let Some(task_id) = run.task_id() {
+            store.set_task_status(task_id, TaskStatus::InProgress)?;
+        }
+        store.add_event(&run.id, Actor::Operator, EventKind::RunCreated, None, None)?;
+        if repo.as_ref().is_some_and(|r| r.dirty) {
+            let detail = Some("uncommitted_changes");
+            store.add_event(&run.id, Actor::System, EventKind::Warning, None, detail)?;
+        }
+
+        let attached_thread = match (req.thread_target, existing_thread) {
+            (Some(RunThreadTarget::Existing { .. }), Some(mut thread)) => {
+                if let Some(run_task_id) = run.task_id() {
+                    let needs_link = match thread.task_id.as_deref() {
+                        None => true,
+                        Some(tid) => store.find::<Task>(store::TASK, tid)?.is_none(),
+                    };
+                    if needs_link {
+                        thread.task_id = Some(run_task_id.to_owned());
+                    }
+                }
+                thread.updated_at = now.clone();
+                store.save_thread(&thread)?;
+                let seq = store.next_thread_seq(&thread.id)?;
+                let item = ThreadItem {
+                    id: store.new_id("ti")?,
+                    thread_id: thread.id.clone(),
+                    turn: thread.active_turn,
+                    seq,
+                    created_at: now,
+                    kind: ThreadItemKind::RunCard {
+                        run_id: run.id.clone(),
+                    },
+                };
+                store.save_thread_item(&item)?;
+                Some(thread.id)
+            }
+            (
+                Some(RunThreadTarget::New {
+                    profile_id,
+                    title,
+                    location,
+                }),
+                _,
+            ) => {
+                let thread_profile = agents
+                    .iter()
+                    .find(|a| a.id == profile_id)
+                    .ok_or(Error::NotFound)?;
+                let thread_id = store.new_id("th")?;
+                let thread = store.build_thread_with_profile(
+                    thread_id,
+                    ThreadCreate {
+                        profile_id,
+                        title: title.or_else(|| Some(run.display_title())),
+                        model_override: None,
+                        location,
+                        task_id: run.task_id().map(str::to_owned),
+                        skill_overrides: ThreadSkillOverrides::default(),
+                        instruction_overrides: Default::default(),
+                        permission_mode: None,
+                    },
+                    thread_profile,
+                )?;
+                store.save_thread(&thread)?;
+                let item = ThreadItem {
+                    id: store.new_id("ti")?,
+                    thread_id: thread.id.clone(),
+                    turn: 0,
+                    seq: 1,
+                    created_at: now,
+                    kind: ThreadItemKind::RunCard {
+                        run_id: run.id.clone(),
+                    },
+                };
+                store.save_thread_item(&item)?;
+                Some(thread.id)
+            }
+            _ => None,
+        };
+
+        Ok(Admission::Started(Box::new(run), attached_thread))
+    })
+}

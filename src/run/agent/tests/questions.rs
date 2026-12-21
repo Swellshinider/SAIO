@@ -123,10 +123,10 @@ fn an_agent_that_may_ask_can_still_just_report() {
 #[test]
 fn the_prompt_offers_a_question_only_to_an_agent_that_may_ask() {
     let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
-    let plain = prompt(&task(), &known, &[], &[], &Dynamic::default());
+    let plain = prompt(Some(&task()), &known, &[], &[], &Dynamic::default());
     assert!(!plain.contains("question"));
     let asking = prompt(
-        &task(),
+        Some(&task()),
         &known,
         &[],
         &[],
@@ -161,7 +161,7 @@ fn prompt_includes_resolved_global_skills_with_nonce_delimiters() {
         skills,
         ..Dynamic::default()
     };
-    let text = prompt(&task(), &p, &[], &[], &dynamic);
+    let text = prompt(Some(&task()), &p, &[], &[], &dynamic);
     assert!(text.contains("# Agent skills"));
     assert!(text.contains("-----BEGIN AGENT SKILLS abc123-----"));
     assert!(text.contains("Always minimize diff footprint."));
@@ -186,7 +186,7 @@ fn prompt_places_library_instructions_before_skills_and_explains_precedence() {
         omitted_count: 0,
     };
     let text = prompt(
-        &task(),
+        Some(&task()),
         &p,
         &[],
         &[],

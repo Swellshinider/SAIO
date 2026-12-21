@@ -75,7 +75,31 @@ impl Engine {
                 if result.verdict == Some(Verdict::ChangesRequested) || state.verdict.is_none() {
                     state.verdict = result.verdict.or(state.verdict);
                 }
-                state.reports.extend(result.report);
+                if let Some(report_text) = result.report.as_deref() {
+                    self.record_agent_outputs(run, i, report_text);
+                }
+                run.nodes[i].reports.extend(result.report);
+                let has_pending_files = !result.file_changes.is_empty()
+                    || run.file_changes.iter().any(|c| {
+                        c.node_id == done.node_id
+                            && matches!(
+                                c.status,
+                                FileWriteStatus::Conflict | FileWriteStatus::AwaitingReview
+                            )
+                    });
+                if has_pending_files {
+                    let node_id = done.node_id.clone();
+                    let pending = result.file_changes;
+                    let all_finished = run.nodes[i].finished + 1 >= run.nodes[i].instances;
+                    if self.record_file_changes(run, i, &node_id, pending, all_finished)? {
+                        let state = &mut run.nodes[i];
+                        if let Some(inst) = state.agent_instances.get_mut(index) {
+                            inst.status = InstanceStatus::Finished;
+                        }
+                        state.finished += 1;
+                        return Ok(());
+                    }
+                }
                 return self.finish_instance(run, i, index, None);
             }
             Outcome::Agent(Err(failure)) => {
@@ -87,10 +111,46 @@ impl Engine {
                 return self.finish_instance(run, i, index, Some(failure.code));
             }
             Outcome::Tests(Ok(result)) if result.passed => {
+                run.nodes[i].outputs.insert(
+                    "passed".into(),
+                    TypedValue::new(
+                        ValueType::Boolean,
+                        serde_json::Value::Bool(true),
+                        Taint::Trusted,
+                    ),
+                );
+                if let Some(ref r) = result.report {
+                    run.nodes[i].outputs.insert(
+                        "report".into(),
+                        TypedValue::new(
+                            ValueType::Text,
+                            serde_json::Value::String(r.clone()),
+                            Taint::UntrustedExternal,
+                        ),
+                    );
+                }
                 run.nodes[i].reports.extend(result.report);
                 run.nodes[i].finished += 1;
             }
             Outcome::Tests(Ok(result)) => {
+                run.nodes[i].outputs.insert(
+                    "passed".into(),
+                    TypedValue::new(
+                        ValueType::Boolean,
+                        serde_json::Value::Bool(false),
+                        Taint::Trusted,
+                    ),
+                );
+                if let Some(ref r) = result.report {
+                    run.nodes[i].outputs.insert(
+                        "report".into(),
+                        TypedValue::new(
+                            ValueType::Text,
+                            serde_json::Value::String(r.clone()),
+                            Taint::UntrustedExternal,
+                        ),
+                    );
+                }
                 run.nodes[i].reports.extend(result.report);
                 if has_downstream_checks_condition(run, &done.node_id) {
                     run.nodes[i].finished += 1;
@@ -118,6 +178,9 @@ impl Engine {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
                 state.finished += 1;
+            }
+            Outcome::Action(result) => {
+                return self.finish_action(run, i, &done.node_id, result);
             }
             Outcome::Integration(Ok(drift)) => {
                 if drift {
@@ -561,11 +624,15 @@ impl Engine {
                 method: node.config.merge_method,
             },
             _ => {
-                let description: String = run.task.description.chars().take(4000).collect();
+                let description: String = run
+                    .task
+                    .as_ref()
+                    .map(|t| t.description.chars().take(4000).collect())
+                    .unwrap_or_default();
                 Launch::PullRequest {
                     branch: run.branch.clone(),
                     base: run.base_branch.clone(),
-                    title: run.task.title.clone(),
+                    title: run.display_title(),
                     body: format!("{description}\n\nSAIO run {}", run.id),
                 }
             }
@@ -758,6 +825,76 @@ impl Engine {
         } else {
             "approval_rejected"
         };
+        if matches!(
+            approval.action,
+            ApprovalAction::ApplyFiles | ApprovalAction::ResolveFileConflict
+        ) {
+            let Some(i) = approval
+                .node_id
+                .as_deref()
+                .and_then(|id| run.node_index(id))
+            else {
+                return Ok(());
+            };
+            let node_id = run.nodes[i].node_id.clone();
+            run.nodes[i].approval_id = None;
+            if !approved {
+                crate::run::workspace::reject_file_writes(&node_id, &mut run.file_changes);
+                self.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::FileRejected,
+                    Some(&node_id),
+                    None,
+                )?;
+                return self.block(run, i, reason);
+            }
+            let Some(root) = self.backend.project_root() else {
+                return self.block(run, i, "worktree_failed");
+            };
+            let (applied, conflicts) = match crate::run::workspace::resolve_file_writes(
+                root,
+                &run.id,
+                &node_id,
+                &mut run.file_changes,
+                None,
+            ) {
+                Ok(counts) => counts,
+                Err(code) => return self.block(run, i, code),
+            };
+            if conflicts > 0 {
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::FileConflict,
+                    Some(&node_id),
+                    Some(&conflicts.to_string()),
+                )?;
+                return self.request_node_approval(
+                    run,
+                    i,
+                    ApprovalAction::ResolveFileConflict,
+                    None,
+                );
+            }
+            if applied > 0 {
+                self.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::FileApplied,
+                    Some(&node_id),
+                    Some(&applied.to_string()),
+                )?;
+            }
+            run.nodes[i].status = NodeStatus::Succeeded;
+            return self.event(
+                run,
+                Actor::Operator,
+                EventKind::NodeSucceeded,
+                Some(&node_id),
+                None,
+            );
+        }
         if approval.action == ApprovalAction::Budget {
             run.budget_approval = None;
             if !approved {
@@ -922,6 +1059,8 @@ impl Engine {
     ) -> Result<()> {
         self.cancel_flights(&run.id, None);
         self.withdraw_approvals(run, None)?;
+        run.debug.paused_at_node = None;
+        run.debug.resume_node = None;
         for node in &mut run.nodes {
             node.status = match node.status {
                 NodeStatus::Running if status == RunStatus::Failed => NodeStatus::Failed,
@@ -944,10 +1083,10 @@ impl Engine {
             EventKind::RunCancelled
         };
         self.event(run, by, kind, None, cause)?;
-        if status == RunStatus::Failed {
-            let _ = self
-                .store
-                .set_task_status(&run.task.id, TaskStatus::Blocked);
+        if status == RunStatus::Failed
+            && let Some(task_id) = run.task_id()
+        {
+            let _ = self.store.set_task_status(task_id, TaskStatus::Blocked);
         }
         Ok(())
     }

@@ -391,6 +391,19 @@ impl Backend for Scripted {
         self.git.clone()
     }
 
+    fn project_root(&self) -> Option<&Path> {
+        // Return a static path only when explicitly configured via leak-free Box? Better: None here;
+        // dedicated non-Git tests use a small wrapper backend returning `Some(&self.root)`.
+        None
+    }
+
+    fn execute_action(
+        &self,
+        job: &crate::run::nodes::ActionJob,
+    ) -> Result<crate::run::nodes::ActionResult, Failure> {
+        Ok(crate::run::nodes::simulate_action(job))
+    }
+
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
         self.launched.lock().unwrap().push(job.node_id.clone());
         let until = Instant::now() + Duration::from_secs(30);

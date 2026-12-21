@@ -144,7 +144,7 @@ pub(crate) fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Option<Any
                 Tab::Threads => super::threads::render_confirm(app, index, cx),
                 Tab::Tasks => super::tasks::render_confirm(app, index, cx),
                 Tab::Runs => super::runs::render_confirm(app, index, cx),
-                Tab::Settings => None,
+                Tab::Settings => super::policies::render_confirm(app, index, cx),
             }
         }
         _ => None,

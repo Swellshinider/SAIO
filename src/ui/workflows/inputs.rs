@@ -583,6 +583,7 @@ pub(super) fn ensure_step_inputs(
             },
         ));
     }
+    let node_cfg = node_inspector::create_node_config_inputs(&nf, window, &mut subs, cx);
     if let Some(ed) = app.workflows_ui.editing.as_mut() {
         ed.step_inputs = Some(StepInputs {
             node_id: nf.node.id,
@@ -600,6 +601,7 @@ pub(super) fn ensure_step_inputs(
             options,
             criteria,
             branch_inputs,
+            node_cfg,
             _subs: subs,
         });
     }

@@ -657,6 +657,13 @@ pub(super) fn render_step_inspector(
                 .into_any_element(),
             )
         }
+        NodeKind::Loop
+        | NodeKind::File
+        | NodeKind::Transform
+        | NodeKind::Command
+        | NodeKind::HttpRequest
+        | NodeKind::GitHub
+        | NodeKind::DiscordWebhook => node_inspector::render_node_kind_config(app, ed, pos, si, cx),
     };
 
     // Collapsible Advanced section (timeout, failure policy, retries, pre-step approval, depends_on).
@@ -932,7 +939,20 @@ pub(super) fn render_step_inspector(
             kind_select,
             cx,
         ))
-        .when_some(agent_section, |col, el| col.child(el))
+        .when_some(agent_section, |col, el| {
+            col.child(el)
+                .child(widgets::field(
+                    loc.text("workflows.node.prompt_template").to_owned(),
+                    None,
+                    Textarea::new(&si.node_cfg.prompt_template).h(px(68.0)),
+                    cx,
+                ))
+                .child(node_inspector::render_file_output_policy(
+                    loc,
+                    node.config.file_output,
+                    cx,
+                ))
+        })
         .when_some(kind_primary, |col, el| col.child(el))
         .child(advanced_section);
 

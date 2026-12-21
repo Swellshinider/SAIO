@@ -74,11 +74,20 @@ trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
 - **Decidir hasta dónde llegan los agentes:** el permiso de push se define por agente, y cada
   paso del flujo de trabajo define si hace push, abre un pull request, espera las comprobaciones
   de CI, hace merge y sincroniza la rama base local con o sin tu aprobación.
-- **Encargar una tarea a un equipo de agentes** con ramificación visual **Condición (IF)** y
-  bucles de retrabajo, y seguir la ejecución: pasos, registros, costo y preguntas.
-- **Ejecutar automatización de tareas local por proyecto:** elige tareas abiertas por prioridad
-  o con un Selector de tareas por IA de solo lectura y ejecuta tu flujo de PR/CI automáticamente
-  (se mantiene en pausa al reabrir hasta que haces clic en Reanudar).
+- **Encargar una tarea o una entrada ad hoc a flujos de trabajo** con ramificación visual
+  **Condición (IF)**, bucles acotados, expresiones tipadas `{{step.field}}`, catálogo de nodos con
+  búsqueda, edición en línea de pasos y un panel plegable **Datos y depuración** con pruebas
+  simuladas aisladas y puntos de interrupción.
+- **Automatizar con o sin Git:** los flujos de trabajo que no tocan el control de versiones se
+  ejecutan en instantáneas aisladas en `.saio/workspaces/`, con políticas de salida de archivos por
+  nodo (`RunOnly`, `AutoWrite`, `AwaitDiffReview`) y preservación de conflictos. Combina agentes,
+  archivos (JSON, CSV/TSV, TXT, MD), transformaciones de datos, comandos, solicitudes HTTP
+  autorizadas, GitHub (`gh`) y webhooks de Discord.
+- **Fijar versiones y ejecutar varios flujos por proyecto:** los flujos globales guardan
+  instantáneas completas de versión que cada proyecto activa de forma independiente, con límites de
+  concurrencia por proyecto, una cola FIFO persistente y disparadores locales unificados
+  (programación, vigilancia de archivos, eventos de tareas, eventos de Git y encadenamiento de
+  flujos) — todo queda en pausa al reabrir el proyecto hasta que haces clic en **Reanudar**.
 - **Trabajar en varios proyectos** en una sola ventana, cada uno con sus propias tareas.
 - **Reutilizar agentes, roles, flujos de trabajo, habilidades e instrucciones** entre proyectos,
   con estimaciones de tokens y límites y herramientas por proyecto.

@@ -252,14 +252,18 @@ impl Store {
         // 3. Recent runs.
         let mut runs = Vec::new();
         for run in self.recent_runs(MAX_SEARCH_RUN_SCAN)?.runs {
-            let haystack = format!("{} {} {}", run.task.title, run.flow.name, run.branch);
+            let display_title = run.display_title();
+            let haystack = format!(
+                "{} {} {} {} {}",
+                display_title, run.flow.name, run.id, run.branch, run.trigger.label
+            );
             if matches_all_terms(&haystack, &terms) {
                 runs.push(RunSearchHit {
                     blocked: run.is_blocked(),
                     cost_unreported: run.cost_unreported(),
                     cost_usd: run.totals.cost_usd,
                     id: run.id,
-                    task_title: run.task.title,
+                    task_title: display_title,
                     workflow_name: run.flow.name,
                     status: run.status,
                     created_at: run.created_at,

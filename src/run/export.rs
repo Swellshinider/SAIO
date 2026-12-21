@@ -279,7 +279,7 @@ pub fn format_run_markdown(run: &Run, locale: Locale) -> String {
     };
     let seconds = run.totals.runtime_seconds;
 
-    let mut out = format!("# {}\n\n", line(&run.task.title));
+    let mut out = format!("# {}\n\n", line(&run.display_title()));
     let mut fact = |label: &str, value: String| {
         let _ = writeln!(out, "- {}: {value}", locale.text(label));
     };

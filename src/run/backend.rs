@@ -356,10 +356,13 @@ impl RunFiles {
             .workdir
             .parent()
             .and_then(|run| {
-                let worktrees = run.parent()?;
-                let dir = worktrees.parent()?;
+                let container = run.parent()?;
+                let dir = container.parent()?;
                 let named = run.file_name()? == job.run_id.as_str()
-                    && worktrees.file_name()? == "worktrees"
+                    && matches!(
+                        container.file_name().and_then(|n| n.to_str()),
+                        Some("worktrees" | "workspaces")
+                    )
                     && normal(dir) == normal(&saio);
                 named.then_some(())
             })
@@ -455,6 +458,10 @@ impl Backend for RealBackend {
 
     fn vcs_with_policy(&self, policy: &crate::model::ToolPolicy) -> Arc<dyn Vcs> {
         Arc::new(self.git.with_policy(policy))
+    }
+
+    fn project_root(&self) -> Option<&Path> {
+        Some(&self.root)
     }
 
     fn sessions_supported(&self) -> bool {

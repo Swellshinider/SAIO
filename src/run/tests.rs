@@ -12,8 +12,10 @@ use super::*;
 use crate::project::{self, tests::Scratch};
 use crate::store::tests::{agent_input, memory, task_input};
 
+mod acceptance_v1;
 mod approvals;
 mod autonomous_pr;
+mod bloco_a;
 mod conditions;
 mod dynamic_nodes;
 mod instructions;
@@ -90,6 +92,11 @@ struct Fake {
     limits: Mutex<Vec<JobLimits>>,
     /// Test jobs that ran, as (node id, commands).
     tested: Mutex<Vec<(String, Vec<String>)>>,
+    /// External action jobs executed (recorded without calling real HTTP/GitHub/Discord).
+    actions: Mutex<Vec<nodes::ActionJob>>,
+    /// Scripted outcomes per node id for `execute_action`.
+    scripted_actions:
+        Mutex<HashMap<String, VecDeque<std::result::Result<nodes::ActionResult, Failure>>>>,
     cancels: Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>,
     running: AtomicUsize,
     most_running: AtomicUsize,
@@ -109,6 +116,17 @@ impl Fake {
 
     fn script_tests(&self, node: &str, results: Vec<std::result::Result<bool, Failure>>) {
         self.tests
+            .lock()
+            .unwrap()
+            .insert(node.into(), results.into());
+    }
+
+    fn script_actions(
+        &self,
+        node: &str,
+        results: Vec<std::result::Result<nodes::ActionResult, Failure>>,
+    ) {
+        self.scripted_actions
             .lock()
             .unwrap()
             .insert(node.into(), results.into());
@@ -281,6 +299,23 @@ impl Backend for Fake {
                 passed,
                 report: Some(format!("tests of {}", job.node_id)),
             })
+    }
+
+    fn execute_action(
+        &self,
+        job: &nodes::ActionJob,
+    ) -> std::result::Result<nodes::ActionResult, Failure> {
+        self.actions.lock().unwrap().push(job.clone());
+        if let Some(res) = self
+            .scripted_actions
+            .lock()
+            .unwrap()
+            .get_mut(job.node_id())
+            .and_then(VecDeque::pop_front)
+        {
+            return res;
+        }
+        Ok(nodes::simulate_action(job))
     }
 
     fn seconds(&self) -> u64 {
@@ -705,7 +740,7 @@ impl Rig {
                 Error::Validation(code) => code,
                 _ => "other",
             }),
-            Notice::Changed(_) | Notice::ThreadRunStarted { .. } => None,
+            Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
         })
     }
 

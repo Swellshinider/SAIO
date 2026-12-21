@@ -44,6 +44,7 @@ fn condition(
         mode,
         rule,
         criteria: String::new(),
+        expression: String::new(),
         branches,
     };
     node

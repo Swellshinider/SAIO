@@ -101,7 +101,14 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Integration | Builds the run branch from the base commit (or resumes the existing run branch on rework rounds) and merges the worker branches into it. |
 | SourceControl | Pushes the run branch, opens a pull request with `gh`, optionally waits for GitHub CI checks, merges the pull request and fast-forwards the local base branch. Supports `full`, `publish_pr` and `wait_ci_and_merge` actions. Each mutating step asks for its own approval unless the step skips approvals. |
 | DynamicFanout | Split plan: reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
-| Condition | Condition (IF): evaluates a rule (`ReviewApproved`, `ChecksPassed`, `DecisionChoice`) or runs an inline read-only router agent (`AgentDecision`), activates the matching branch (or bounded ancestor rework loop), and skips unchosen branches. |
+| Condition | Condition (IF): evaluates a rule (`ReviewApproved`, `ChecksPassed`, `DecisionChoice`, `Expression`) or runs an inline read-only router agent (`AgentDecision`), activates the matching branch (or bounded ancestor rework loop), and skips unchosen branches. |
+| Loop | Evaluates a list expression up to `max_iterations` (`1..=500`) and exposes `items` and `count`. |
+| File | Reads, writes, or lists JSON, CSV/TSV, TXT, and MD files inside the project/workspace subject to `denied_paths` and `FileOutputPolicy`. |
+| Transform | Runs pure structured data operations (`ParseJson`, `ParseCsv`, `FormatJson`, `FormatCsv`, `Filter`, `MapFields`, `Template`, `Aggregate`). |
+| Command | Runs an argv command inside the workspace against `ToolPolicy::denied_commands` and taint-checked arguments. |
+| HttpRequest | Sends an HTTP request through `ureq` to an authorized `ProjectDestination` with no redirects, a 2 MiB response bound, and redacted headers/body. |
+| GitHub | Runs GitHub CLI (`gh`) operations for issues, comments, branches, pull requests, CI checks, and merges. |
+| DiscordWebhook | Formats a redacted message (up to 2000 characters) and posts it to a project-scoped `https://discord.com/api/webhooks/` URL resolved from `SecretStore`. |
 | OrchestratorDecision | Reads the decision of the orchestrator before it, checks it against its options and records the choice (and a count). It starts no agent and ends at once. |
 
 A node with the `Fixed` policy runs exactly `min_instances` instances (at least one).

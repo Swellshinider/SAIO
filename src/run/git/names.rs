@@ -36,6 +36,12 @@ pub fn run_branch(task_id: &str, run_id: &str) -> Option<String> {
         .then(|| format!("saio/{name}"))
 }
 
+/// `saio/run-<run>`, used when a Git run has no linked task.
+pub fn ad_hoc_run_branch(run_id: &str) -> Option<String> {
+    let name = format!("ad-hoc-{run_id}");
+    (is_safe_name(run_id) && is_safe_name(&name)).then(|| format!("saio/{name}"))
+}
+
 /// The worktree folder of instance `instance` of `node`.
 pub fn tree_name(node_id: &str, instance: u32) -> String {
     format!("{node_id}-{instance}")

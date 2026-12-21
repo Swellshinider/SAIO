@@ -344,10 +344,17 @@ pub fn render(
         return page.into_any_element();
     }
 
-    let (skipped, runs_empty, run_opt) = {
+    let (skipped, runs_empty, run_opt, queue_strip) = {
         let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-        (data.skipped, data.runs.is_empty(), data.run().cloned())
+        (
+            data.skipped,
+            data.runs.is_empty(),
+            data.run().cloned(),
+            queue::render_queue_strip(data, &root, locale, cx),
+        )
     };
+    triggers::ensure_trigger_inputs(app, index, window, cx);
+    let triggers_strip = triggers::render_triggers_strip(app, index, &root, locale, cx);
 
     if let Some(run) = run_opt.filter(|_| !runs_empty) {
         let (active_id, tab, inspector_tab) = {
@@ -420,12 +427,17 @@ pub fn render(
 
         page = page
             .child(top_bar)
+            .when_some(queue_strip, |p, strip| p.child(strip))
+            .when_some(triggers_strip, |p, strip| p.child(strip))
             .child(auto_card)
             .child(div().flex_1().min_h_0().w_full().child(workspace));
     } else {
         let auto_card = automation::render_card(app, index, &root, locale, cx);
-        page = page.child(auto_card);
-        let root_home = root.to_path_buf();
+        page = page
+            .when_some(queue_strip, |p, strip| p.child(strip))
+            .when_some(triggers_strip, |p, strip| p.child(strip))
+            .child(auto_card);
+        let root_start = root.to_path_buf();
         let cta = has_runner.then(|| {
             Button::new("runs-empty-start")
                 .primary()
@@ -433,7 +445,10 @@ pub fn render(
                 .icon(theme::icon::PLAY)
                 .label(locale.text("runs.start.button").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.open_new_workflow(root_home.clone(), cx);
+                    if let Some(i) = app.entry_index(&root_start) {
+                        app.projects[i].screens.runs.open_start_dialog();
+                        cx.notify();
+                    }
                 }))
                 .into_any_element()
         });
@@ -561,7 +576,7 @@ fn render_run_top_bar(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(s.text)
                 .truncate()
-                .child(run.task.title.clone()),
+                .child(run.display_title()),
         )
         .child(
             div()
@@ -649,8 +664,22 @@ fn render_run_top_bar(
         "runs.inspector.show"
     });
 
+    let root_start_top = root.to_path_buf();
     let root_copy = root.to_path_buf();
     actions = actions
+        .child(
+            Button::new("runs-start-btn")
+                .primary()
+                .xsmall()
+                .icon(theme::icon::PLAY)
+                .label(locale.text("runs.start.button").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&root_start_top) {
+                        app.projects[i].screens.runs.open_start_dialog();
+                        cx.notify();
+                    }
+                })),
+        )
         .child(
             Button::new("runs-copy-summary")
                 .ghost()

@@ -11,6 +11,7 @@ mod model;
 mod project;
 mod providers;
 mod run;
+mod secrets;
 mod skills;
 mod store;
 mod theme;

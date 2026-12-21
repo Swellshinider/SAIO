@@ -205,6 +205,9 @@ pub struct NodeState {
     /// Outcome of CI checks for a `SourceControl` node (`Some(true)` passed, `Some(false)` failed).
     #[serde(default)]
     pub ci_passed: Option<bool>,
+    /// Typed runtime outputs produced by this node, keyed by port name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub outputs: std::collections::BTreeMap<String, TypedValue>,
 }
 
 impl NodeState {
@@ -232,6 +235,7 @@ impl NodeState {
             dispatch: 0,
             agent_log_round: 0,
             ci_passed: None,
+            outputs: std::collections::BTreeMap::new(),
         }
     }
 
@@ -337,12 +341,154 @@ pub struct PlanRevision {
     pub previous_reports: Vec<String>,
 }
 
-/// One execution of a workflow on a task. It carries a snapshot of everything
+/// How a run isolates agent and test working directories.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    GitWorktree,
+    DirectorySnapshot,
+}
+
+/// What started a workflow run.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTriggerKind {
+    #[default]
+    Manual,
+    Schedule,
+    FileWatch,
+    TaskEvent,
+    GitEvent,
+    FlowCompleted,
+}
+
+/// Provenance recorded on a run when it starts (manual, schedule, file watch, etc.).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RunTriggerMeta {
+    pub kind: RunTriggerKind,
+    pub label: String,
+    pub source_run_id: Option<String>,
+    /// Workflow ids already visited in a chain of `FlowCompleted` triggers.
+    pub chain: Vec<String>,
+}
+
+/// State of a file produced or modified by a node outside Git integration.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileWriteStatus {
+    #[default]
+    RunOnly,
+    Applied,
+    AwaitingReview,
+    Conflict,
+    KeptOriginal,
+    KeptBoth,
+    Rejected,
+}
+
+/// One file produced by a step (stored in `.saio/runs/<run_id>/` artifacts/conflicts).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingFileWrite {
+    pub node_id: String,
+    pub rel_path: String,
+    /// SHA-256 of the project file at snapshot time (`None` when the file did not exist).
+    #[serde(default)]
+    pub baseline_sha256: Option<String>,
+    pub proposed_sha256: String,
+    /// Relative path under `.saio/runs/<run_id>/` holding the proposed output.
+    pub artifact_rel_path: String,
+    /// Relative path under `.saio/runs/<run_id>/` preserved when a conflict occurred.
+    #[serde(default)]
+    pub conflict_rel_path: Option<String>,
+    /// Bounded, sanitized, redacted unified diff.
+    #[serde(default)]
+    pub diff: String,
+    pub status: FileWriteStatus,
+}
+
+/// Operator decision when resolving a file write conflict.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileConflictResolution {
+    Replace,
+    KeepCurrent,
+    KeepBoth,
+}
+
+/// Serializable task target stored inside a persistent queue entry.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QueuedTaskSource {
+    #[default]
+    None,
+    Existing {
+        task_id: String,
+    },
+}
+
+/// Serializable thread target stored inside a persistent queue entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QueuedThreadTarget {
+    Existing {
+        thread_id: String,
+    },
+    New {
+        profile_id: String,
+        title: Option<String>,
+        location: ExecutionLocation,
+    },
+}
+
+/// One persisted run request waiting for a project or workflow concurrency slot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RunQueueEntry {
+    pub id: String,
+    pub seq: u64,
+    pub flow_id: String,
+    /// Pinned workflow version resolved when the request was enqueued.
+    pub flow_version: u32,
+    #[serde(default)]
+    pub task: QueuedTaskSource,
+    #[serde(default)]
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub trigger: RunTriggerMeta,
+    #[serde(default)]
+    pub thread_target: Option<QueuedThreadTarget>,
+    /// When set, this queue entry resumes an interrupted run instead of creating a new one.
+    #[serde(default)]
+    pub resume_run_id: Option<String>,
+    pub enqueued_at: Iso8601,
+}
+
+/// Persisted pause state of the project's run queue (starts paused when reopening with items).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct QueueState {
+    pub paused: bool,
+    pub paused_reason: Option<String>,
+}
+
+/// One execution of a workflow, optionally linked to a task. It carries a snapshot of everything
 /// it reads, so editing the project later never changes a run or its history.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub id: String,
-    pub task: Task,
+    #[serde(default)]
+    pub task: Option<Task>,
+    /// Optional structured inputs supplied for an ad-hoc or triggered run.
+    #[serde(default)]
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub trigger: RunTriggerMeta,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    /// Files produced or modified by steps under `DirectorySnapshot` / file output policies.
+    #[serde(default)]
+    pub file_changes: Vec<PendingFileWrite>,
     pub flow: WorkflowDefinition,
     pub profiles: Vec<AgentProfile>,
     /// Immutable snapshot of active global skills resolved when this run started.
@@ -388,6 +534,12 @@ pub struct Run {
     pub budget_noticed: bool,
     /// New nodes wait for this approval, raised by the budget threshold.
     pub budget_approval: Option<String>,
+    /// External effect ledger (HTTP, GitHub, Discord, Command) for uncertainty tracking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectRecord>,
+    /// Per-run interactive debugger state (breakpoints, step mode, simulation default).
+    #[serde(default)]
+    pub debug: DebugState,
     /// Why the run failed, as a code.
     pub cause: Option<String>,
     pub created_at: Iso8601,
@@ -395,7 +547,107 @@ pub struct Run {
     pub finished_at: Option<Iso8601>,
 }
 
+/// Lifecycle of one external side effect invoked by a workflow node.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectStatus {
+    #[default]
+    Planned,
+    Simulated,
+    Uncertain,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct EffectRecord {
+    pub id: String,
+    pub node_id: String,
+    pub kind: String,
+    pub summary: String,
+    pub status: EffectStatus,
+    pub external_ref: Option<String>,
+    pub recorded_at: Iso8601,
+}
+
+/// Interactive debugging configuration and pause state scoped to a single run.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DebugState {
+    pub enabled: bool,
+    pub breakpoints: Vec<String>,
+    pub paused_at_node: Option<String>,
+    /// Node allowed to proceed once after `DebugStepOver` or `DebugContinue`.
+    pub resume_node: Option<String>,
+    pub step_mode: bool,
+    /// Simulate external actions by default during debugging so no unintended messages/PRs fire.
+    pub simulate_external: bool,
+    /// One-shot override permitting a single real external send on this node id.
+    pub real_once_node: Option<String>,
+}
+
+impl Default for DebugState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            breakpoints: Vec::new(),
+            paused_at_node: None,
+            resume_node: None,
+            step_mode: false,
+            simulate_external: true,
+            real_once_node: None,
+        }
+    }
+}
+
+/// Request to execute one node in isolation with editable or replayed upstream outputs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NodeTestRequest {
+    pub node_id: String,
+    pub inputs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, TypedValue>>,
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    pub simulate_external: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NodeTestResult {
+    pub node_id: String,
+    pub ok: bool,
+    pub simulated: bool,
+    pub error_code: Option<String>,
+    pub outputs: std::collections::BTreeMap<String, TypedValue>,
+    pub effect: Option<EffectRecord>,
+    pub file_changes: Vec<PendingFileWrite>,
+    pub preview: String,
+}
+
 impl Run {
+    /// Human-readable identification: linked task title, or `<flow> · <YYYY-MM-DD HH:MM>` for
+    /// ad-hoc runs without a task.
+    pub fn display_title(&self) -> String {
+        if let Some(task) = &self.task {
+            return task.title.clone();
+        }
+        let stamp: String = self
+            .created_at
+            .chars()
+            .take(16)
+            .collect::<String>()
+            .replace('T', " ");
+        if stamp.is_empty() {
+            self.flow.name.clone()
+        } else {
+            format!("{} \u{b7} {stamp}", self.flow.name)
+        }
+    }
+
+    pub fn task_id(&self) -> Option<&str> {
+        self.task.as_ref().map(|t| t.id.as_str())
+    }
+
     /// Only Claude Code reports cost. A run that uses another client has unreported cost.
     pub fn cost_unreported(&self) -> bool {
         self.flow
@@ -494,6 +746,10 @@ pub enum EventKind {
     QuestionDeclined,
     /// The operator let the agents stopped at their limit continue. The detail is by how much.
     LimitExtended,
+    FileApplied,
+    FileConflict,
+    FileKeptBoth,
+    FileRejected,
 }
 
 impl EventKind {
@@ -536,6 +792,10 @@ impl EventKind {
             Self::QuestionAnswered => "question_answered",
             Self::QuestionDeclined => "question_declined",
             Self::LimitExtended => "limit_extended",
+            Self::FileApplied => "file_applied",
+            Self::FileConflict => "file_conflict",
+            Self::FileKeptBoth => "file_kept_both",
+            Self::FileRejected => "file_rejected",
         }
     }
 }
@@ -568,6 +828,10 @@ pub enum ApprovalAction {
     OpenPullRequest,
     /// Merge the pull request. Asked unless the step skips approvals, apart from the others.
     MergePullRequest,
+    /// Write files held under `FileOutputPolicy::AwaitDiffReview` to the project folder.
+    ApplyFiles,
+    /// Resolve a conflict where an original file changed on disk during the run.
+    ResolveFileConflict,
 }
 
 impl ApprovalAction {
@@ -580,6 +844,8 @@ impl ApprovalAction {
             Self::Push => "push",
             Self::OpenPullRequest => "open_pull_request",
             Self::MergePullRequest => "merge_pull_request",
+            Self::ApplyFiles => "apply_files",
+            Self::ResolveFileConflict => "resolve_file_conflict",
         }
     }
 }

@@ -14,6 +14,71 @@ pub fn auto_layout(nodes: &[FlowNode]) -> BTreeMap<String, [f32; 2]> {
     layout
 }
 
+/// Returns `true` when two axis-aligned rectangles overlap with positive area.
+pub(super) fn rects_overlap(a: Rect2, b: Rect2) -> bool {
+    a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
+}
+
+/// Estimated screen-space pill size and typography for an edge badge at `zoom`.
+pub(super) fn pill_metrics(text: &str, zoom: f32) -> (Pt, f32, f32, f32) {
+    let font = (10.5 * zoom).clamp(8.5, 11.5);
+    let px_h = (7.0 * zoom).clamp(4.0, 8.0);
+    let py_v = (1.5 * zoom).clamp(1.0, 2.0);
+    let char_w = font * 0.56;
+    let width = (text.chars().count() as f32 * char_w + px_h * 2.0 + 4.0).clamp(28.0, 200.0);
+    let height = font * 1.35 + py_v * 2.0 + 2.0;
+    (Pt::new(width, height), font, px_h, py_v)
+}
+
+/// Places a rework arc label pill strictly above the Bezier apex so the dashed curve never
+/// crosses through the badge text at any zoom level.
+pub(super) fn place_rework_badge_screen(anchor_screen: Pt, pill_size: Pt) -> Pt {
+    Pt::new(anchor_screen.x, anchor_screen.y - pill_size.y * 0.5 - 6.0)
+}
+
+/// Places an edge label pill at `anchor_screen` if it clears all cards and previously placed
+/// pills; otherwise moves it cleanly below the colliding cards (away from rework arcs above).
+pub(super) fn place_badge_screen(
+    anchor_screen: Pt,
+    pill_size: Pt,
+    card_screens: &[Rect2],
+    placed: &[Rect2],
+) -> Pt {
+    let rect_at = |center: Pt| {
+        let half = pill_size.scale(0.5);
+        Rect2 {
+            min: Pt::new(center.x - half.x, center.y - half.y),
+            max: Pt::new(center.x + half.x, center.y + half.y),
+        }
+    };
+    let collides = |cand: Rect2| {
+        card_screens
+            .iter()
+            .any(|c| rects_overlap(cand, c.expand(4.0)))
+            || placed.iter().any(|p| rects_overlap(cand, p.expand(3.0)))
+    };
+
+    if !collides(rect_at(anchor_screen)) {
+        return anchor_screen;
+    }
+
+    let mut max_card_bottom = anchor_screen.y;
+    for card in card_screens {
+        if rects_overlap(rect_at(anchor_screen), card.expand(4.0)) {
+            max_card_bottom = max_card_bottom.max(card.max.y);
+        }
+    }
+    let start_y = max_card_bottom + pill_size.y * 0.5 + 6.0;
+    let step_y = pill_size.y + 4.0;
+    for row in 0..8 {
+        let cand = Pt::new(anchor_screen.x, start_y + row as f32 * step_y);
+        if !collides(rect_at(cand)) {
+            return cand;
+        }
+    }
+    Pt::new(anchor_screen.x, start_y)
+}
+
 pub fn fill_missing(layout: &mut BTreeMap<String, [f32; 2]>, nodes: &[FlowNode]) {
     layout.retain(|id, at| match clamp_position(*at) {
         Some(clamped) => {
@@ -360,6 +425,11 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             profile: None,
         },
         AddItem {
+            label: loc.text("workflows.kind.loop").to_owned(),
+            kind: NodeKind::Loop,
+            profile: None,
+        },
+        AddItem {
             label: loc.text("workflows.kind.human_approval").to_owned(),
             kind: NodeKind::HumanApproval,
             profile: None,
@@ -376,10 +446,43 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
         },
     ];
 
+    let data_items = vec![
+        AddItem {
+            label: loc.text("workflows.kind.file").to_owned(),
+            kind: NodeKind::File,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.transform").to_owned(),
+            kind: NodeKind::Transform,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.command").to_owned(),
+            kind: NodeKind::Command,
+            profile: None,
+        },
+    ];
+
     let git_test_items = vec![
         AddItem {
             label: loc.text("workflows.kind.test_pipeline").to_owned(),
             kind: NodeKind::TestPipeline,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.http_request").to_owned(),
+            kind: NodeKind::HttpRequest,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.github").to_owned(),
+            kind: NodeKind::GitHub,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.discord_webhook").to_owned(),
+            kind: NodeKind::DiscordWebhook,
             profile: None,
         },
         AddItem {
@@ -404,6 +507,10 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             items: flow_items,
         },
         AddGroup {
+            title: loc.text("workflows.catalog.data").to_owned(),
+            items: data_items,
+        },
+        AddGroup {
             title: loc.text("workflows.add_group.git_tests").to_owned(),
             items: git_test_items,
         },
@@ -424,7 +531,13 @@ pub(super) fn kind_accent(kind: NodeKind, cx: &App) -> Hsla {
         NodeKind::HumanApproval => theme::tone_colors(Tone::Warning, cx).fg,
         NodeKind::TestPipeline => theme::tone_colors(Tone::Success, cx).fg,
         NodeKind::OrchestratorDecision => s.running,
-        NodeKind::Integration | NodeKind::SourceControl => theme::tone_colors(Tone::Info, cx).fg,
+        NodeKind::Integration | NodeKind::SourceControl | NodeKind::GitHub => {
+            theme::tone_colors(Tone::Info, cx).fg
+        }
+        NodeKind::Loop => rgb(0xA78BFA).into(),
+        NodeKind::File | NodeKind::Transform => theme::tone_colors(Tone::Success, cx).fg,
+        NodeKind::Command => theme::tone_colors(Tone::Warning, cx).fg,
+        NodeKind::HttpRequest | NodeKind::DiscordWebhook => s.accent,
         NodeKind::DynamicFanout | NodeKind::Join => theme::tone_colors(Tone::Neutral, cx).fg,
     }
 }

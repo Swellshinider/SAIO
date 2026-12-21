@@ -381,6 +381,7 @@ pub(crate) struct ProjectEntry {
     pub automation: Option<AutomationHandle>,
     pub runner: Option<Runner>,
     pub threads: Option<ThreadSupervisor>,
+    pub triggers: crate::run::triggers::TriggerEvaluator,
     pub mode: Mode,
     pub tab: Tab,
     pub settings_tab: SettingsTab,

@@ -48,6 +48,7 @@ pub fn condition_source<'a>(
         (ConditionMode::Rule, ConditionRule::DecisionChoice) => {
             decision_source(nodes, profiles, &node.id)
         }
+        (ConditionMode::Rule, ConditionRule::Expression) => None,
         (ConditionMode::AgentDecision, _) if node.profile_id.is_none() => {
             decision_source(nodes, profiles, &node.id)
         }
@@ -103,6 +104,11 @@ pub(super) fn check_condition(
         (ConditionMode::Rule, ConditionRule::DecisionChoice) => {
             if decision_source(nodes, profiles, &node.id).is_none() {
                 return refuse("condition_source");
+            }
+        }
+        (ConditionMode::Rule, ConditionRule::Expression) => {
+            if crate::run::expr::validate_expr(&cond.expression).is_err() {
+                return refuse("condition_expression");
             }
         }
         (ConditionMode::AgentDecision, _) if node.profile_id.is_none() => {
@@ -226,6 +232,15 @@ pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static
                 } else {
                     WHEN_FAILED.to_owned()
                 }
+            }
+        }
+        (ConditionMode::Rule, ConditionRule::Expression) => {
+            let ctx = crate::run::expr::ExprContext::from_run(run);
+            let (matched, _) = crate::run::expr::eval_bool(&cond.expression, &ctx)?;
+            if matched {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
             }
         }
         (ConditionMode::Rule, ConditionRule::DecisionChoice)
@@ -399,6 +414,7 @@ mod tests {
             mode,
             rule,
             criteria: String::new(),
+            expression: String::new(),
             branches,
         };
         n
@@ -408,7 +424,7 @@ mod tests {
         let states = nodes.iter().map(|n| NodeState::new(&n.id)).collect();
         Run {
             id: "run-1".into(),
-            task: Task {
+            task: Some(Task {
                 id: "task-1".into(),
                 title: "Do it".into(),
                 description: String::new(),
@@ -418,7 +434,11 @@ mod tests {
                 labels: vec![],
                 created_at: String::new(),
                 updated_at: String::new(),
-            },
+            }),
+            run_inputs: Default::default(),
+            trigger: RunTriggerMeta::default(),
+            workspace_mode: WorkspaceMode::default(),
+            file_changes: Vec::new(),
             flow: WorkflowDefinition {
                 id: "flow-1".into(),
                 name: "Flow".into(),
@@ -426,6 +446,7 @@ mod tests {
                 version: 1,
                 nodes,
                 rework_edges: vec![],
+                data_edges: vec![],
                 settings: FlowSettings::default(),
                 updated_at: String::new(),
                 versions: vec![],
@@ -450,6 +471,8 @@ mod tests {
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,
+            effects: vec![],
+            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

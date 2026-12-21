@@ -126,6 +126,7 @@ pub fn template_plan_build_review(agents: &[AgentProfile]) -> FlowInput {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: "Approved".into(),
@@ -198,6 +199,7 @@ pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
         mode: ConditionMode::AgentDecision,
         rule: ConditionRule::DecisionChoice,
         criteria: "Inspect the task and pick the branch that best fits the work.".into(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: "Path A".into(),
@@ -276,6 +278,7 @@ pub fn template_autonomous_pr_ci(agents: &[AgentProfile]) -> FlowInput {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: "Approved".into(),
@@ -304,6 +307,7 @@ pub fn template_autonomous_pr_ci(agents: &[AgentProfile]) -> FlowInput {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ChecksPassed,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: "Passed".into(),

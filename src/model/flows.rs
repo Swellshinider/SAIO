@@ -14,6 +14,13 @@ pub enum NodeKind {
     TestPipeline,
     OrchestratorDecision,
     Condition,
+    Loop,
+    File,
+    Transform,
+    Command,
+    HttpRequest,
+    GitHub,
+    DiscordWebhook,
     Integration,
     SourceControl,
     DynamicFanout,
@@ -21,12 +28,19 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 9] = [
+    pub const ALL: [NodeKind; 16] = [
         Self::Agent,
         Self::HumanApproval,
         Self::TestPipeline,
         Self::OrchestratorDecision,
         Self::Condition,
+        Self::Loop,
+        Self::File,
+        Self::Transform,
+        Self::Command,
+        Self::HttpRequest,
+        Self::GitHub,
+        Self::DiscordWebhook,
         Self::Integration,
         Self::SourceControl,
         Self::DynamicFanout,
@@ -40,6 +54,13 @@ impl NodeKind {
             Self::TestPipeline => "test_pipeline",
             Self::OrchestratorDecision => "orchestrator_decision",
             Self::Condition => "condition",
+            Self::Loop => "loop",
+            Self::File => "file",
+            Self::Transform => "transform",
+            Self::Command => "command",
+            Self::HttpRequest => "http_request",
+            Self::GitHub => "github",
+            Self::DiscordWebhook => "discord_webhook",
             Self::Integration => "integration",
             Self::SourceControl => "source_control",
             Self::DynamicFanout => "dynamic_fanout",
@@ -79,13 +100,16 @@ pub enum ConditionRule {
     ChecksPassed,
     /// Nearest upstream DecisionReport.v1 choice matches branch `when`.
     DecisionChoice,
+    /// Evaluates `ConditionConfig::expression` against typed upstream outputs (`true`/`false`).
+    Expression,
 }
 
 impl ConditionRule {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::ReviewApproved,
         Self::ChecksPassed,
         Self::DecisionChoice,
+        Self::Expression,
     ];
 
     pub fn key(self) -> &'static str {
@@ -93,6 +117,7 @@ impl ConditionRule {
             Self::ReviewApproved => "review_approved",
             Self::ChecksPassed => "checks_passed",
             Self::DecisionChoice => "decision_choice",
+            Self::Expression => "expression",
         }
     }
 }
@@ -118,6 +143,9 @@ pub struct ConditionConfig {
     pub rule: ConditionRule,
     /// Natural-language routing criteria (used when `mode == AgentDecision` with this node's own `profile_id`).
     pub criteria: String,
+    /// Boolean expression evaluated when `mode == Rule` and `rule == ConditionRule::Expression`.
+    #[serde(default)]
+    pub expression: String,
     pub branches: Vec<ConditionBranch>,
 }
 
@@ -239,6 +267,31 @@ impl SourceControlAction {
     }
 }
 
+/// How a step handles files it creates or modifies relative to the project folder.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOutputPolicy {
+    /// Keep produced files only inside the run's isolated artifact storage.
+    #[default]
+    RunOnly,
+    /// Write produced files automatically into the project folder when unchanged on disk.
+    AutoWrite,
+    /// Hold produced files for operator diff review before writing to the project folder.
+    AwaitDiffReview,
+}
+
+impl FileOutputPolicy {
+    pub const ALL: [Self; 3] = [Self::RunOnly, Self::AutoWrite, Self::AwaitDiffReview];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::RunOnly => "run_only",
+            Self::AutoWrite => "auto_write",
+            Self::AwaitDiffReview => "await_diff_review",
+        }
+    }
+}
+
 /// Kind-specific fields: approval expiry, test commands, decision options.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeConfig {
@@ -275,6 +328,26 @@ pub struct NodeConfig {
     /// Condition routing configuration for `NodeKind::Condition`.
     #[serde(default)]
     pub condition: ConditionConfig,
+    /// File output policy for nodes that produce or edit files.
+    #[serde(default)]
+    pub file_output: FileOutputPolicy,
+    /// Extra instruction template appended to agent prompts (supports `{{step.field}}`).
+    #[serde(default)]
+    pub prompt_template: String,
+    #[serde(default)]
+    pub loop_cfg: LoopConfig,
+    #[serde(default)]
+    pub file: FileNodeConfig,
+    #[serde(default)]
+    pub transform: TransformNodeConfig,
+    #[serde(default)]
+    pub command: CommandNodeConfig,
+    #[serde(default)]
+    pub http: HttpNodeConfig,
+    #[serde(default)]
+    pub github: GitHubNodeConfig,
+    #[serde(default)]
+    pub discord: DiscordNodeConfig,
 }
 
 impl Default for NodeConfig {
@@ -293,6 +366,15 @@ impl Default for NodeConfig {
             ci_timeout_minutes: default_ci_timeout_minutes(),
             update_base_branch: false,
             condition: ConditionConfig::default(),
+            file_output: FileOutputPolicy::default(),
+            prompt_template: String::new(),
+            loop_cfg: LoopConfig::default(),
+            file: FileNodeConfig::default(),
+            transform: TransformNodeConfig::default(),
+            command: CommandNodeConfig::default(),
+            http: HttpNodeConfig::default(),
+            github: GitHubNodeConfig::default(),
+            discord: DiscordNodeConfig::default(),
         }
     }
 }
@@ -397,6 +479,116 @@ pub struct FlowVersion {
     pub actor: String,
 }
 
+/// Immutable full snapshot of one global workflow version, stored in the app database under
+/// `kind = "flow_version"` so projects can pin and execute older versions independently.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WorkflowVersionSnapshot {
+    pub flow_id: String,
+    pub version: u32,
+    pub created_at: Iso8601,
+    pub actor: String,
+    pub name: String,
+    pub description: String,
+    pub nodes: Vec<FlowNode>,
+    pub rework_edges: Vec<ReworkEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_edges: Vec<DataEdge>,
+    pub settings: FlowSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout: BTreeMap<String, [f32; 2]>,
+}
+
+impl WorkflowVersionSnapshot {
+    pub fn from_definition(def: &WorkflowDefinition) -> Self {
+        let meta = def.versions.iter().find(|v| v.version == def.version);
+        Self {
+            flow_id: def.id.clone(),
+            version: def.version,
+            created_at: meta
+                .map(|m| m.created_at.clone())
+                .unwrap_or_else(|| def.updated_at.clone()),
+            actor: meta.map(|m| m.actor.clone()).unwrap_or_default(),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            nodes: def.nodes.clone(),
+            rework_edges: def.rework_edges.clone(),
+            data_edges: def.data_edges.clone(),
+            settings: def.settings.clone(),
+            layout: def.layout.clone(),
+        }
+    }
+
+    pub fn to_definition(&self, versions: Vec<FlowVersion>) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: self.flow_id.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            version: self.version,
+            nodes: self.nodes.clone(),
+            rework_edges: self.rework_edges.clone(),
+            data_edges: self.data_edges.clone(),
+            settings: self.settings.clone(),
+            updated_at: self.created_at.clone(),
+            versions,
+            layout: self.layout.clone(),
+        }
+    }
+}
+
+/// Version metadata paired with whether its full snapshot content is available to activate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowVersionStatus {
+    pub version: FlowVersion,
+    pub has_content: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn de_opt_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    let v = Option::<u32>::deserialize(deserializer)?;
+    Ok(v.filter(|n| *n >= 1))
+}
+
+/// Per-project activation and runtime limits for a global workflow definition.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectWorkflowBinding {
+    pub flow_id: String,
+    /// Global version pinned for this project (`None` follows the latest global version).
+    /// Saving a newer global version never changes a pinned version.
+    #[serde(deserialize_with = "de_opt_version")]
+    pub active_version: Option<u32>,
+    /// Optional per-workflow concurrent run limit in this project (`1..=16`).
+    pub max_concurrency: Option<u32>,
+    /// Mapping from logical aliases inside the workflow to local project destination ids.
+    /// Never copied by project `copy-from`.
+    pub destination_bindings: BTreeMap<String, String>,
+    /// Editor breakpoints persisted per project for this workflow (seeded into new runs).
+    pub breakpoints: Vec<String>,
+    /// Whether new runs of this workflow simulate external actions by default while debugging.
+    #[serde(default = "default_true")]
+    pub debug_simulate_external: bool,
+    pub updated_at: Iso8601,
+}
+
+impl Default for ProjectWorkflowBinding {
+    fn default() -> Self {
+        Self {
+            flow_id: String::new(),
+            active_version: None,
+            max_concurrency: None,
+            destination_bindings: BTreeMap::new(),
+            breakpoints: Vec::new(),
+            debug_simulate_external: true,
+            updated_at: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowDefinition {
     pub id: String,
@@ -405,6 +597,8 @@ pub struct WorkflowDefinition {
     pub version: u32,
     pub nodes: Vec<FlowNode>,
     pub rework_edges: Vec<ReworkEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_edges: Vec<DataEdge>,
     pub settings: FlowSettings,
     pub updated_at: Iso8601,
     pub versions: Vec<FlowVersion>,

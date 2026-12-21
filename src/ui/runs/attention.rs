@@ -318,7 +318,73 @@ pub(super) fn render_approvals(
         let ap_ok = approval.id.clone();
         let ap_no = approval.id.clone();
 
-        if !rejected {
+        if !rejected && approval.action == ApprovalAction::ResolveFileConflict {
+            let r_rep = root.to_path_buf();
+            let r_keep = root.to_path_buf();
+            let r_both = root.to_path_buf();
+            let ap_rep = approval.id.clone();
+            let ap_keep = approval.id.clone();
+            let ap_both = approval.id.clone();
+            card = card.child(
+                h_flex()
+                    .pt(px(4.0))
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(ElementId::Name(format!("replace-{}", approval.id).into()))
+                            .danger()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.replace").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_rep,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_rep.clone(),
+                                        resolution: FileConflictResolution::Replace,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("keep-both-{}", approval.id).into()))
+                            .primary()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.keep_both").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_both,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_both.clone(),
+                                        resolution: FileConflictResolution::KeepBoth,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("keep-cur-{}", approval.id).into()))
+                            .outline()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.file.keep_current").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &r_keep,
+                                    Act::Send(Command::ResolveFileConflict {
+                                        approval_id: ap_keep.clone(),
+                                        resolution: FileConflictResolution::KeepCurrent,
+                                    }),
+                                    cx,
+                                );
+                            })),
+                    ),
+            );
+        } else if !rejected {
             card = card.child(
                 h_flex()
                     .pt(px(4.0))
@@ -572,4 +638,118 @@ pub(super) fn render_questions(
     }
 
     cards
+}
+
+/// Renders Step Over, Continue, and optional Send real once controls when a run is paused at a breakpoint.
+pub(super) fn render_breakpoint_card(
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    if !is_live(run) {
+        return None;
+    }
+    let paused_node = run.debug.paused_at_node.clone()?;
+    let s = theme::surfaces(cx);
+    let warn = theme::tone_colors(Tone::Warning, cx);
+    let run_id_step = run.id.clone();
+    let run_id_cont = run.id.clone();
+    let run_id_real = run.id.clone();
+    let node_real = paused_node.clone();
+    let root_step = root.to_path_buf();
+    let root_cont = root.to_path_buf();
+    let root_real = root.to_path_buf();
+    let simulate_on = run.debug.simulate_external;
+    let real_armed = run.debug.real_once_node.as_deref() == Some(paused_node.as_str());
+
+    Some(
+        v_flex()
+            .w_full()
+            .p(px(14.0))
+            .gap(px(10.0))
+            .rounded(px(theme::CARD_RADIUS))
+            .bg(s.surface)
+            .border_1()
+            .border_color(warn.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(warn.fg)
+                            .child(
+                                locale.format("runs.debug.paused_title", &[("node", &paused_node)]),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(s.secondary)
+                    .child(locale.text("runs.debug.paused_body").to_owned()),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("runs-debug-step-over")
+                            .primary()
+                            .small()
+                            .label(locale.text("runs.debug.step_over").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &root_step,
+                                    Act::Send(Command::DebugStepOver(run_id_step.clone())),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("runs-debug-continue")
+                            .secondary()
+                            .small()
+                            .label(locale.text("runs.debug.continue").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &root_cont,
+                                    Act::Send(Command::DebugContinue(run_id_cont.clone())),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .when(simulate_on, |row| {
+                        row.child(
+                            Button::new("runs-debug-send-real-once")
+                                .ghost()
+                                .small()
+                                .disabled(real_armed)
+                                .label(if real_armed {
+                                    locale.text("runs.debug.real_once_armed").to_owned()
+                                } else {
+                                    locale.text("runs.debug.send_real_once").to_owned()
+                                })
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    dispatch_act(
+                                        app,
+                                        &root_real,
+                                        Act::Send(Command::DebugSendRealOnce {
+                                            run: run_id_real.clone(),
+                                            node: node_real.clone(),
+                                        }),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
+            )
+            .into_any_element(),
+    )
 }

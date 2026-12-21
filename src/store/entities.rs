@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flow;
 
+use super::bindings::flow_version_key;
 use super::validate::{clean_agent, clean_role, clean_skill, clean_skill_budget, clean_task, slug};
 use super::*;
 
@@ -391,25 +392,34 @@ impl Store {
 
     pub fn create_flow(&self, input: FlowInput) -> Result<WorkflowDefinition> {
         let input = self.checked_flow(input)?;
-        let now = self.now()?;
-        let definition = WorkflowDefinition {
-            id: self.new_id(&format!("wf-{}", slug(&input.name, "flow")))?,
-            name: input.name,
-            description: input.description,
-            version: 1,
-            nodes: input.nodes,
-            rework_edges: input.rework_edges,
-            settings: input.settings,
-            updated_at: now.clone(),
-            versions: vec![FlowVersion {
+        self.atomic_or_join(|store| {
+            let now = store.now()?;
+            let definition = WorkflowDefinition {
+                id: store.new_id(&format!("wf-{}", slug(&input.name, "flow")))?,
+                name: input.name,
+                description: input.description,
                 version: 1,
-                created_at: now,
-                actor: actor(),
-            }],
-            layout: Default::default(),
-        };
-        self.put(FLOW, &definition.id, &definition)?;
-        Ok(definition)
+                nodes: input.nodes,
+                rework_edges: input.rework_edges,
+                data_edges: Vec::new(),
+                settings: input.settings,
+                updated_at: now.clone(),
+                versions: vec![FlowVersion {
+                    version: 1,
+                    created_at: now,
+                    actor: actor(),
+                }],
+                layout: Default::default(),
+            };
+            store.put(FLOW, &definition.id, &definition)?;
+            let snapshot = WorkflowVersionSnapshot::from_definition(&definition);
+            store.put(
+                FLOW_VERSION,
+                &flow_version_key(&definition.id, definition.version),
+                &snapshot,
+            )?;
+            Ok(definition)
+        })
     }
 
     /// Stores where the canvas draws the nodes. Unknown node ids and non-finite numbers are
@@ -428,32 +438,100 @@ impl Store {
             .collect();
         if definition.layout != layout {
             definition.layout = layout;
-            self.put(FLOW, id, &definition)?;
+            self.atomic_or_join(|store| {
+                store.put(FLOW, id, &definition)?;
+                let key = flow_version_key(&definition.id, definition.version);
+                if let Some(mut snapshot) =
+                    store.find::<WorkflowVersionSnapshot>(FLOW_VERSION, &key)?
+                {
+                    snapshot.layout.clone_from(&definition.layout);
+                    store.put(FLOW_VERSION, &key, &snapshot)?;
+                }
+                Ok(())
+            })?;
         }
         Ok(definition)
     }
 
     pub fn save_flow(&self, id: &str, input: FlowInput) -> Result<WorkflowDefinition> {
         let input = self.checked_flow(input)?;
-        let mut definition = self.flow(id)?;
-        if FlowInput::from_definition(&definition) == input {
-            return Ok(definition);
+        self.atomic_or_join(|store| {
+            let mut definition = store.flow(id)?;
+            if FlowInput::from_definition(&definition) == input {
+                return Ok(definition);
+            }
+            let now = store.now()?;
+            definition.name = input.name;
+            definition.description = input.description;
+            definition.nodes = input.nodes;
+            definition.rework_edges = input.rework_edges;
+            definition.settings = input.settings;
+            definition.version += 1;
+            definition.updated_at = now.clone();
+            definition.versions.push(FlowVersion {
+                version: definition.version,
+                created_at: now,
+                actor: actor(),
+            });
+            store.put(FLOW, id, &definition)?;
+            let snapshot = WorkflowVersionSnapshot::from_definition(&definition);
+            store.put(
+                FLOW_VERSION,
+                &flow_version_key(&definition.id, definition.version),
+                &snapshot,
+            )?;
+            Ok(definition)
+        })
+    }
+
+    /// Returns the stored snapshot for `flow_id@v{version}`. For a pre-snapshot database,
+    /// the current version falls back to the live `FLOW` record without rewriting it.
+    pub fn flow_version(
+        &self,
+        flow_id: &str,
+        version: u32,
+    ) -> Result<Option<WorkflowVersionSnapshot>> {
+        if let Some(snapshot) =
+            self.find::<WorkflowVersionSnapshot>(FLOW_VERSION, &flow_version_key(flow_id, version))?
+        {
+            return Ok(Some(snapshot));
         }
-        let now = self.now()?;
-        definition.name = input.name;
-        definition.description = input.description;
-        definition.nodes = input.nodes;
-        definition.rework_edges = input.rework_edges;
-        definition.settings = input.settings;
-        definition.version += 1;
-        definition.updated_at = now.clone();
-        definition.versions.push(FlowVersion {
-            version: definition.version,
-            created_at: now,
-            actor: actor(),
-        });
-        self.put(FLOW, id, &definition)?;
-        Ok(definition)
+        if let Some(def) = self.find::<WorkflowDefinition>(FLOW, flow_id)?
+            && def.version == version
+        {
+            return Ok(Some(WorkflowVersionSnapshot::from_definition(&def)));
+        }
+        Ok(None)
+    }
+
+    /// Reconstructs `flow_id` at `version`, failing with `version_content_unavailable` if only
+    /// metadata exists for that historical version.
+    pub fn flow_at_version(&self, flow_id: &str, version: u32) -> Result<WorkflowDefinition> {
+        let current = self.flow(flow_id)?;
+        let Some(snapshot) = self.flow_version(flow_id, version)? else {
+            return Err(Error::Validation("version_content_unavailable"));
+        };
+        Ok(snapshot.to_definition(current.versions))
+    }
+
+    /// Lists every recorded version of `flow_id` with whether its full snapshot content exists.
+    pub fn flow_version_statuses(&self, flow_id: &str) -> Result<Vec<FlowVersionStatus>> {
+        let def = self.flow(flow_id)?;
+        let mut out = Vec::with_capacity(def.versions.len());
+        for ver in &def.versions {
+            let has_content = ver.version == def.version
+                || self
+                    .find::<WorkflowVersionSnapshot>(
+                        FLOW_VERSION,
+                        &flow_version_key(flow_id, ver.version),
+                    )?
+                    .is_some();
+            out.push(FlowVersionStatus {
+                version: ver.clone(),
+                has_content,
+            });
+        }
+        Ok(out)
     }
 
     /// Removes a workflow. Runs keep their own snapshot of it.

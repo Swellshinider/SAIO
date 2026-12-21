@@ -133,6 +133,15 @@ impl FlowForm {
                         NodeConfig::default().ci_timeout_minutes
                     },
                     update_base_branch: publishes && node.config.update_base_branch,
+                    file_output: node.config.file_output,
+                    prompt_template: node.config.prompt_template.clone(),
+                    loop_cfg: node.config.loop_cfg.clone(),
+                    file: node.config.file.clone(),
+                    transform: node.config.transform.clone(),
+                    command: node.config.command.clone(),
+                    http: node.config.http.clone(),
+                    github: node.config.github.clone(),
+                    discord: node.config.discord.clone(),
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
@@ -512,6 +521,12 @@ impl FlowForm {
                 "workflows.cond.branch.failed",
             )),
             ConditionRule::DecisionChoice => None,
+            ConditionRule::Expression => Some((
+                "true",
+                "workflows.cond.branch.passed",
+                "false",
+                "workflows.cond.branch.failed",
+            )),
         };
         let Some((k1, l1, k2, l2)) = expected else {
             return;
@@ -661,6 +676,7 @@ pub(super) fn default_condition_config(loc: Option<Locale>) -> ConditionConfig {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: approved,

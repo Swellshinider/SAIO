@@ -18,17 +18,31 @@ fake client. One local operator controls each instance (see the
 ## Local access
 
 The app opens no network port and makes no calls to hosted providers, so there is no listener to
-protect. The only direct outbound HTTPS requests SAIO itself makes are opt-out auto-update checks
-and downloads against allowlisted GitHub Releases hosts (see [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
-The one other request is **Test** on a local server provider: `GET /v1/models` to the loopback
-address the operator saved ([local servers](security/agent-processes.md#local-servers)), with no
-proxy, no redirect, a 5 second timeout and a body of at most 1 MiB, of which at most 200 model
-ids that pass the model name check are kept. A process may own several projects, each with an exclusive lock on its data
-directory. A locked entry starts no workers and opens no store. Closing an owned project
-waits for workers that can write its state before releasing the lock. Project data lives in
-`.saio/` inside the project and stays out of version control through its own
-`.gitignore`. Validate every path at the filesystem boundary before reading or writing
-it. The app binds no socket, so no other process or web page can send it requests.
+protect. Direct outbound HTTPS/HTTP requests are limited to:
+
+- opt-out auto-update checks and downloads against allowlisted GitHub Releases hosts (see
+  [Auto-updates and packaged releases](#auto-updates-and-packaged-releases));
+- **Test** on a local server provider: `GET /v1/models` to the loopback address the operator saved
+  ([local servers](security/agent-processes.md#local-servers)), with no proxy, no redirect, a 5
+  second timeout and a body of at most 1 MiB, of which at most 200 model ids that pass the model
+  name check are kept;
+- workflow `HttpRequest` and `DiscordWebhook` nodes executed through the runner backend against
+  explicitly configured per-project authorized destinations (`ProjectDestination`), with no
+  redirects, a 30 second timeout, a 2 MiB response cap and origin-escape checks. Discord webhooks
+  accept only `https://discord.com/api/webhooks/` and `https://discordapp.com/api/webhooks/`.
+  Secrets referenced by destinations are stored encrypted via OS facilities (Windows DPAPI under
+  `.saio/secrets/`, macOS Keychain via `security -i`, or Linux keyring via `secret-tool`) and are
+  never written to workflow JSON, logs, prompts, or diffs.
+
+A process may own several projects, each with an exclusive lock on its data directory. A locked
+entry starts no workers and opens no store. Closing an owned project waits for workers that can
+write its state (including run-preparation threads) before releasing the lock. Project data lives
+in `.saio/` inside the project and stays out of version control through its own `.gitignore`.
+Validate every path at the filesystem boundary before reading or writing it, rejecting backslashes
+and symlinks at every path component. Non-Git workflows isolate execution inside
+`.saio/workspaces/<run_id>/` respecting `denied_paths` and apply writes according to each node's
+`FileOutputPolicy` (`RunOnly`, `AwaitDiffReview`, or `AutoWrite`). The app binds no socket, so no
+other process or web page can send it requests.
 
 The processes SAIO can start are:
 
@@ -38,6 +52,12 @@ The processes SAIO can start are:
 - a native client asked for its subscription limits, with fixed arguments, no model turn and a
   timeout (see [Subscription usage query](security/agent-processes.md#subscription-usage-query));
 - the runner's `git` and `gh`, listed under [Git and gh](security/git.md#git-and-gh);
+- hardened `Command` and `GitHub` workflow nodes started through `src/run/process.rs` with PATH
+  filtering excluding the project folder, an allowlisted environment, `GIT_TERMINAL_PROMPT=0`
+  and `core.hooksPath` neutralization for `git`/`gh`, command denylist checks, and a bounded
+  timeout;
+- OS secret store commands (`security -i` / `find-generic-password` / `delete-generic-password`
+  on macOS and `secret-tool` on Linux) for per-project secrets;
 - the native clients of runs and [conversations](security/sessions.md#client-adapters), test
   commands and the call that stops them, listed under
   [Agent clients and test commands](security/agent-processes.md#agent-clients-and-test-commands);
@@ -48,7 +68,7 @@ The processes SAIO can start are:
   installer with fixed arguments or the SAIO executable after a portable swap (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
 
-SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `memory` and
+SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `workspaces`, `secrets`, `memory` and
 `sessions`), so project content cannot make it write outside the data directory. A conversation's
 folder under `sessions/` is used only when its id is a plain folder name, and the files SAIO writes
 there replace whatever has their name.

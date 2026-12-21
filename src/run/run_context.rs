@@ -271,7 +271,7 @@ mod tests {
         }
         Run {
             id: "run-1".into(),
-            task: Task {
+            task: Some(Task {
                 id: "task-1".into(),
                 title: "Task".into(),
                 description: String::new(),
@@ -281,7 +281,11 @@ mod tests {
                 labels: vec![],
                 created_at: String::new(),
                 updated_at: String::new(),
-            },
+            }),
+            run_inputs: Default::default(),
+            trigger: Default::default(),
+            workspace_mode: Default::default(),
+            file_changes: vec![],
             flow: WorkflowDefinition {
                 id: "flow-1".into(),
                 name: name.into(),
@@ -289,6 +293,7 @@ mod tests {
                 version: 1,
                 nodes: flow_nodes,
                 rework_edges: vec![],
+                data_edges: vec![],
                 settings: FlowSettings::default(),
                 updated_at: String::new(),
                 versions: vec![],
@@ -313,6 +318,8 @@ mod tests {
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,
+            effects: vec![],
+            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

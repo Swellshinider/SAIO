@@ -17,14 +17,17 @@ use crate::model::*;
 use crate::providers;
 
 mod automation;
+mod bindings;
 mod entities;
 mod instructions;
+mod queue;
 mod runs;
 mod search;
 mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod threads;
+mod triggers;
 mod validate;
 
 pub use automation::{MAX_AUTOMATION_INTERVAL_MINUTES, MIN_AUTOMATION_INTERVAL_MINUTES};
@@ -39,11 +42,14 @@ pub const TASK: &str = "task";
 pub const ROLE: &str = "role";
 pub const AGENT: &str = "agent";
 pub const FLOW: &str = "flow";
+pub const FLOW_VERSION: &str = "flow_version";
+pub const FLOW_BINDING: &str = "flow_binding";
 pub const PROVIDER: &str = "provider";
 pub const SKILL: &str = "skill";
 pub const INSTRUCTION: &str = "instruction";
 pub const SETTINGS: &str = "settings";
 pub const RUN: &str = "run";
+pub const RUN_QUEUE: &str = "run_queue";
 pub const RUN_EVENT: &str = "run_event";
 pub const APPROVAL: &str = "approval";
 pub const THREAD: &str = "thread";
@@ -51,6 +57,7 @@ pub const THREAD_ITEM: &str = "thread_item";
 pub const AUTOMATION: &str = "automation";
 pub const AUTOMATION_LOG: &str = "automation_log";
 const AUTOMATION_ID: &str = "default";
+const QUEUE_STATE_ID: &str = "run_queue_state";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 const SKILL_BUDGET_ID: &str = "skill_budget";
@@ -187,6 +194,28 @@ impl Store {
             Err(error) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 Err(error)
+            }
+        }
+    }
+
+    /// Runs `work` atomically: starts a transaction when idle, or joins the caller's transaction
+    /// with a savepoint so nested calls (such as `create_flow` during `defaults::seed`) succeed.
+    pub(crate) fn atomic_or_join<T>(&self, work: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        if self.conn.is_autocommit() {
+            self.atomic(work)
+        } else {
+            self.conn.execute_batch("SAVEPOINT saio_nested")?;
+            match work(self) {
+                Ok(value) => {
+                    self.conn.execute_batch("RELEASE SAVEPOINT saio_nested")?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    let _ = self.conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT saio_nested; RELEASE SAVEPOINT saio_nested",
+                    );
+                    Err(error)
+                }
             }
         }
     }

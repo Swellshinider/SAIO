@@ -13,18 +13,18 @@ fn inbox_search_shows_the_cost_of_runs_outside_the_sidebar_cache(cx: &mut TestAp
     let mut run = seed.prepare(&ScriptedGit::default()).unwrap();
     run.status = RunStatus::Succeeded;
     run.id = "run-unreported".into();
-    run.task.title = "Searchable run with unreported cost".into();
+    run.task.as_mut().unwrap().title = "Searchable run with unreported cost".into();
     run.profiles[0].model_policy.provider = "codex".into();
     seed.ws.store.save_run(&run).unwrap();
 
     run.id = "run-paid".into();
-    run.task.title = "Searchable run with a recorded cost".into();
+    run.task.as_mut().unwrap().title = "Searchable run with a recorded cost".into();
     run.profiles[0].model_policy.provider = "claude-code".into();
     run.totals.cost_usd = 1.25;
     seed.ws.store.save_run(&run).unwrap();
 
     run.id = "run-recent".into();
-    run.task.title = "Recent run".into();
+    run.task.as_mut().unwrap().title = "Recent run".into();
     seed.ws.store.save_run(&run).unwrap();
 
     cx.update(|cx| {
