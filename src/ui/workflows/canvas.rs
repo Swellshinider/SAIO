@@ -182,10 +182,14 @@ pub fn render(
         .collect();
     let mut placed_pills: Vec<Rect2> = Vec::new();
 
-    let mut pill_badge = |at: Pt, text: String, tone: Tone| -> AnyElement {
+    let mut pill_badge = |at: Pt, text: String, tone: Tone, above_apex: bool| -> AnyElement {
         let anchor = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
         let (pill_size, pill_font, pill_px, pill_py) = pill_metrics(&text, zoom);
-        let center = place_badge_screen(anchor, pill_size, &card_screens, &placed_pills);
+        let center = if above_apex {
+            place_rework_badge_screen(anchor, pill_size)
+        } else {
+            place_badge_screen(anchor, pill_size, &card_screens, &placed_pills)
+        };
         let half = pill_size.scale(0.5);
         placed_pills.push(Rect2 {
             min: Pt::new(center.x - half.x, center.y - half.y),
@@ -201,31 +205,36 @@ pub fn render(
             .absolute()
             .left(px(center.x - half.x))
             .top(px(center.y - half.y))
-            .px(px(pill_px))
-            .py(px(pill_py))
             .rounded_full()
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .text_size(px(pill_font))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
-            .whitespace_nowrap()
-            .child(text)
+            .bg(s.surface)
+            .child(
+                div()
+                    .px(px(pill_px))
+                    .py(px(pill_py))
+                    .rounded_full()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(pill_font))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .whitespace_nowrap()
+                    .child(text),
+            )
             .into_any_element()
     };
 
-    // Build rework apex labels and forward branch/handoff midpoint badges.
+    // Build rework apex labels (strictly above the dashed curve apex) and forward edge badges.
     let rework_badges: Vec<AnyElement> = rework_arcs
         .iter()
         .map(|rw| {
             let mid = sample(&arc(rw.from, rw.to), 2)[1];
-            pill_badge(mid, rw.label.clone(), rw.tone)
+            pill_badge(mid, rw.label.clone(), rw.tone, true)
         })
         .collect();
     let forward_badges: Vec<AnyElement> = edge_badges
         .iter()
-        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone))
+        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone, false))
         .collect();
 
     // Proportional zoom metrics + 3-tier LOD so cards, ports, and typography stay crisp at <100%.

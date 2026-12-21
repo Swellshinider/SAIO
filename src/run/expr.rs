@@ -328,7 +328,6 @@ pub fn render_template(
 }
 
 /// Validates every `{{...}}` expression inside `template`.
-#[allow(dead_code)]
 pub fn validate_template(template: &str) -> Result<(), &'static str> {
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
@@ -944,16 +943,32 @@ pub fn output_ports(node: &FlowNode, profiles: &[AgentProfile]) -> Vec<PortSpec>
     }
 }
 
-/// Returns `{{node.port}}` suggestions from all upstream nodes compatible with `expected`.
+/// Returns `{{node.port}}` suggestions from strict upstream ancestors compatible with `expected`.
 pub fn compatible_suggestions(
     nodes: &[FlowNode],
     profiles: &[AgentProfile],
     expected: ValueType,
     exclude_node: &str,
 ) -> Vec<(String, String, ValueType)> {
+    let by_id: std::collections::HashMap<&str, &FlowNode> =
+        nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut ancestors = std::collections::HashSet::new();
+    let mut stack: Vec<&str> = by_id
+        .get(exclude_node)
+        .map(|n| n.depends_on.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    while let Some(dep) = stack.pop() {
+        if dep == exclude_node || !by_id.contains_key(dep) || !ancestors.insert(dep) {
+            continue;
+        }
+        if let Some(node) = by_id.get(dep) {
+            stack.extend(node.depends_on.iter().map(String::as_str));
+        }
+    }
+
     let mut out = Vec::new();
     for node in nodes {
-        if node.id == exclude_node {
+        if !ancestors.contains(node.id.as_str()) {
             continue;
         }
         for port in output_ports(node, profiles) {
@@ -1082,5 +1097,18 @@ mod tests {
         assert_eq!(outputs["verdict"].value_type, ValueType::Text);
         assert_eq!(outputs["findings"].value_type, ValueType::List);
         assert_eq!(outputs["verdict"].taint, Taint::UntrustedAgent);
+    }
+
+    #[test]
+    fn compatible_suggestions_only_returns_strict_ancestors() {
+        let mut a = FlowNode::new("a", NodeKind::File);
+        a.depends_on = vec![];
+        let mut b = FlowNode::new("b", NodeKind::Transform);
+        b.depends_on = vec!["a".into()];
+        let mut c = FlowNode::new("c", NodeKind::Transform);
+        c.depends_on = vec!["b".into()];
+        let suggestions = compatible_suggestions(&[a, b, c], &[], ValueType::Any, "b");
+        assert!(!suggestions.is_empty());
+        assert!(suggestions.iter().all(|(id, _, _)| id == "a"));
     }
 }

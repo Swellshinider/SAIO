@@ -194,7 +194,11 @@ fn upstream_input_line(
         | NodeKind::Command
         | NodeKind::HttpRequest
         | NodeKind::GitHub
-        | NodeKind::DiscordWebhook => format!("{} ({})", dep.id, dep.kind.key()),
+        | NodeKind::DiscordWebhook => format!(
+            "{} ({})",
+            dep.id,
+            loc.text(&format!("workflows.kind.{}", dep.kind.key()))
+        ),
         NodeKind::Join => loc.format("workflows.handoff.from_join", &[("from", &dep.id)]),
         NodeKind::SourceControl => {
             let feeds_ci_condition = receiver.kind == NodeKind::Condition
@@ -325,17 +329,33 @@ pub(super) fn describe_step(
         NodeKind::OrchestratorDecision => {
             loc.text("workflows.handoff.produces_decision").to_owned()
         }
-        NodeKind::Loop => format!("loop ({})", node.config.loop_cfg.max_iterations),
-        NodeKind::File => format!("file ({})", node.config.file.op.key()),
-        NodeKind::Transform => format!("transform ({})", node.config.transform.op.key()),
+        NodeKind::Loop => format!(
+            "{} ({})",
+            loc.text("workflows.kind.loop"),
+            node.config.loop_cfg.max_iterations
+        ),
+        NodeKind::File => format!(
+            "{} ({})",
+            loc.text("workflows.kind.file"),
+            node.config.file.op.key()
+        ),
+        NodeKind::Transform => format!(
+            "{} ({})",
+            loc.text("workflows.kind.transform"),
+            node.config.transform.op.key()
+        ),
         NodeKind::Command => node.config.command.program.clone(),
         NodeKind::HttpRequest => format!(
             "{} {}",
             node.config.http.method.as_str(),
             node.config.http.path
         ),
-        NodeKind::GitHub => format!("github ({})", node.config.github.op.key()),
-        NodeKind::DiscordWebhook => "discord webhook".to_owned(),
+        NodeKind::GitHub => format!(
+            "{} ({})",
+            loc.text("workflows.kind.github"),
+            node.config.github.op.key()
+        ),
+        NodeKind::DiscordWebhook => loc.text("workflows.kind.discord_webhook").to_owned(),
     };
 
     let card_hint = match node.kind {

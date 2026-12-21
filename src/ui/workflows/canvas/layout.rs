@@ -30,6 +30,12 @@ pub(super) fn pill_metrics(text: &str, zoom: f32) -> (Pt, f32, f32, f32) {
     (Pt::new(width, height), font, px_h, py_v)
 }
 
+/// Places a rework arc label pill strictly above the Bezier apex so the dashed curve never
+/// crosses through the badge text at any zoom level.
+pub(super) fn place_rework_badge_screen(anchor_screen: Pt, pill_size: Pt) -> Pt {
+    Pt::new(anchor_screen.x, anchor_screen.y - pill_size.y * 0.5 - 6.0)
+}
+
 /// Places an edge label pill at `anchor_screen` if it clears all cards and previously placed
 /// pills; otherwise moves it cleanly below the colliding cards (away from rework arcs above).
 pub(super) fn place_badge_screen(

@@ -578,6 +578,8 @@ pub struct DebugState {
     pub enabled: bool,
     pub breakpoints: Vec<String>,
     pub paused_at_node: Option<String>,
+    /// Node allowed to proceed once after `DebugStepOver` or `DebugContinue`.
+    pub resume_node: Option<String>,
     pub step_mode: bool,
     /// Simulate external actions by default during debugging so no unintended messages/PRs fire.
     pub simulate_external: bool,
@@ -591,6 +593,7 @@ impl Default for DebugState {
             enabled: false,
             breakpoints: Vec::new(),
             paused_at_node: None,
+            resume_node: None,
             step_mode: false,
             simulate_external: true,
             real_once_node: None,

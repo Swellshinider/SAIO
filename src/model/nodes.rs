@@ -150,6 +150,8 @@ pub enum FileOp {
 }
 
 impl FileOp {
+    pub const ALL: [Self; 3] = [Self::Read, Self::Write, Self::List];
+
     pub fn key(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -169,6 +171,28 @@ pub enum FileFormat {
     Tsv,
     Text,
     Markdown,
+}
+
+impl FileFormat {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Json,
+        Self::Csv,
+        Self::Tsv,
+        Self::Text,
+        Self::Markdown,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Json => "json",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Text => "text",
+            Self::Markdown => "markdown",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -197,6 +221,17 @@ pub enum TransformOp {
 }
 
 impl TransformOp {
+    pub const ALL: [Self; 8] = [
+        Self::ParseJson,
+        Self::ParseCsv,
+        Self::FormatJson,
+        Self::FormatCsv,
+        Self::Filter,
+        Self::MapFields,
+        Self::Template,
+        Self::Aggregate,
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             Self::ParseJson => "parse_json",
@@ -247,6 +282,8 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
+    pub const ALL: [Self; 5] = [Self::Get, Self::Post, Self::Put, Self::Patch, Self::Delete];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
@@ -285,6 +322,17 @@ pub enum GitHubOp {
 }
 
 impl GitHubOp {
+    pub const ALL: [Self; 8] = [
+        Self::GetIssue,
+        Self::CreateIssue,
+        Self::UpdateIssue,
+        Self::AddComment,
+        Self::CreateBranch,
+        Self::OpenPr,
+        Self::GetPrChecks,
+        Self::MergePr,
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             Self::GetIssue => "get_issue",

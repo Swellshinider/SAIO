@@ -514,19 +514,18 @@ impl Engine {
                 r.debug.simulate_external = simulate;
                 Ok(())
             }),
-            #[cfg(test)]
             Command::DebugSendRealOnce { run, node } => self.update(&run, |_, r| {
                 r.debug.enabled = true;
                 r.debug.real_once_node = Some(node);
                 Ok(())
             }),
-            #[cfg(test)]
             Command::DebugStepOver(run_id) => self.update(&run_id, |me, r| {
                 r.debug.enabled = true;
                 r.debug.step_mode = true;
-                if let Some(paused) = r.debug.paused_at_node.clone()
+                if let Some(paused) = r.debug.paused_at_node.take()
                     && let Some(i) = r.node_index(&paused)
                 {
+                    r.debug.resume_node = Some(paused.clone());
                     r.nodes[i].status = NodeStatus::Ready;
                     r.nodes[i].failure = None;
                     let _ = me.event(
@@ -539,12 +538,12 @@ impl Engine {
                 }
                 Ok(())
             }),
-            #[cfg(test)]
             Command::DebugContinue(run_id) => self.update(&run_id, |me, r| {
                 r.debug.step_mode = false;
-                if let Some(paused) = r.debug.paused_at_node.clone()
+                if let Some(paused) = r.debug.paused_at_node.take()
                     && let Some(i) = r.node_index(&paused)
                 {
+                    r.debug.resume_node = Some(paused.clone());
                     r.nodes[i].status = NodeStatus::Ready;
                     r.nodes[i].failure = None;
                     let _ = me.event(

@@ -17,13 +17,14 @@ impl Engine {
         if !run.debug.enabled {
             return Ok(false);
         }
+        if run.debug.resume_node.as_deref() == Some(node_id) {
+            // One-shot bypass granted by DebugStepOver / DebugContinue.
+            run.debug.resume_node = None;
+            return Ok(false);
+        }
         let hit_bp = run.debug.breakpoints.iter().any(|b| b == node_id);
         let step_pause = run.debug.step_mode;
         if !(hit_bp || step_pause) {
-            return Ok(false);
-        }
-        if run.debug.paused_at_node.as_deref() == Some(node_id) {
-            // Already cleared by DebugStepOver / DebugContinue.
             return Ok(false);
         }
         run.debug.paused_at_node = Some(node_id.to_owned());

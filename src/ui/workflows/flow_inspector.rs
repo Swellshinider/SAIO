@@ -690,6 +690,7 @@ fn save_project_binding_limit(app: &mut SaioApp, flow_id: &str, limit: Option<u3
             max_concurrency: limit,
             destination_bindings: Default::default(),
             updated_at: String::new(),
+            ..Default::default()
         });
     binding.max_concurrency = limit;
     if let Err(err) = ws.store.save_workflow_binding(&binding) {

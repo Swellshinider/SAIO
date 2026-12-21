@@ -18,10 +18,8 @@ pub const SECRET_META_KIND: &str = "secret_meta";
 
 /// Abstraction over secret value persistence so tests run without touching the OS keyring.
 pub trait SecretBackend: Send + Sync {
-    #[cfg_attr(not(test), allow(dead_code))]
     fn put(&self, project_root: &Path, secret_id: &str, value: &str) -> Result<()>;
     fn get(&self, project_root: &Path, secret_id: &str) -> Result<String>;
-    #[cfg_attr(not(test), allow(dead_code))]
     fn delete(&self, project_root: &Path, secret_id: &str) -> Result<()>;
 }
 
@@ -39,7 +37,6 @@ impl Store {
         self.list(SECRET_META_KIND)
     }
 
-    #[cfg(test)]
     pub fn save_secret_meta(&self, meta: &SecretMeta) -> Result<SecretMeta> {
         let name = meta.name.trim();
         if name.is_empty() {
@@ -74,7 +71,6 @@ impl Store {
         Ok(saved)
     }
 
-    #[allow(dead_code)]
     pub fn delete_secret_meta(&self, id: &str) -> Result<()> {
         self.remove(SECRET_META_KIND, id)
     }

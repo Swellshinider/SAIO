@@ -1,14 +1,17 @@
 //! Collapsible bottom inspector & step debug drawer inside the workflow editor.
 //!
-//! Displays compatible `{{step.field}}` suggestions, isolated node test controls (defaulting
-//! to `simulate_external = true`), breakpoint toggles, and the latest test output preview.
+//! Displays compatible `{{step.field}}` suggestions (strict upstream ancestors only), isolated
+//! node test controls scoped strictly to the currently selected project (defaulting to
+//! `simulate_external = true`), per-project persisted breakpoint toggles, and per-node test
+//! output previews.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use super::*;
-use crate::model::{NodeTestRequest, NodeTestResult, ToolPolicy, ValueType};
+use crate::model::{NodeTestRequest, NodeTestResult, ValueType};
 use crate::run::{debug, expr};
-use crate::secrets::InMemorySecrets;
+use crate::secrets::{InMemorySecrets, OsSecrets, SecretBackend};
 use crate::theme::px;
 
 #[derive(Default)]
@@ -16,7 +19,10 @@ pub(super) struct DebugPanelState {
     pub(super) open: bool,
     pub(super) simulate_external: bool,
     pub(super) breakpoints: Vec<String>,
-    pub(super) last_result: Option<NodeTestResult>,
+    /// Per-node test results so switching selected steps never displays stale output.
+    pub(super) results: HashMap<String, NodeTestResult>,
+    /// `(project_root, flow_id)` that `breakpoints` and `simulate_external` were loaded from.
+    pub(super) hydrated_for: Option<(PathBuf, String)>,
 }
 
 impl DebugPanelState {
@@ -25,9 +31,37 @@ impl DebugPanelState {
             open: false,
             simulate_external: true,
             breakpoints: Vec::new(),
-            last_result: None,
+            results: HashMap::new(),
+            hydrated_for: None,
         }
     }
+}
+
+/// Resolves the active project index strictly from `selected` (never falling back to index `0`).
+#[cfg(test)]
+fn select_project_root<'a>(
+    selected: Option<&std::path::Path>,
+    roots: &'a [PathBuf],
+) -> Option<&'a PathBuf> {
+    let sel = selected?;
+    roots.iter().find(|r| r.as_path() == sel)
+}
+
+/// Resolves the currently selected open project strictly from `app.selected` (never `.first()`).
+fn active_project(app: &SaioApp) -> Option<(PathBuf, String, &Store)> {
+    let root = app.selected.as_deref()?;
+    let idx = app.entry_index(root)?;
+    let entry = app.projects.get(idx)?;
+    let Mode::Project(ws) = &entry.mode else {
+        return None;
+    };
+    let label = entry
+        .root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| entry.root.display().to_string());
+    Some((entry.root.clone(), label, &ws.store))
 }
 
 pub(super) fn render_debug_panel(
@@ -37,6 +71,43 @@ pub(super) fn render_debug_panel(
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
+
+    // Hydrate breakpoints and simulation mode from the active project's binding once per
+    // `(project_root, flow_id)` pair so they persist across editor and app sessions.
+    let active_info = active_project(app).map(|(root, label, store)| {
+        let flow_id = app.workflows_ui.editing.as_ref().and_then(|e| e.id.clone());
+        let needs_hydrate = flow_id.as_ref().is_some_and(|fid| {
+            app.workflows_ui.editing.as_ref().is_some_and(|e| {
+                e.debug.hydrated_for.as_ref() != Some(&(root.clone(), fid.clone()))
+            })
+        });
+        let binding = if needs_hydrate {
+            flow_id
+                .as_deref()
+                .and_then(|fid| store.workflow_binding(fid).ok().flatten())
+        } else {
+            None
+        };
+        (root, label, flow_id, needs_hydrate, binding)
+    });
+
+    if let Some((root, _, Some(fid), true, binding)) = &active_info
+        && let Some(ed) = app.workflows_ui.editing.as_mut()
+    {
+        if let Some(b) = binding {
+            ed.debug.breakpoints = b.breakpoints.clone();
+            ed.debug.simulate_external = b.debug_simulate_external;
+        } else {
+            ed.debug.breakpoints.clear();
+            ed.debug.simulate_external = true;
+        }
+        ed.debug.hydrated_for = Some((root.clone(), fid.clone()));
+    }
+
+    let project_label = active_info
+        .as_ref()
+        .map(|(_, label, _, _, _)| label.clone());
+
     let (open, simulate, selected, suggestions, is_bp, last_result) = {
         let Some(ed) = app.workflows_ui.editing.as_ref() else {
             return div().into_any_element();
@@ -50,13 +121,16 @@ pub(super) fn render_debug_panel(
         let is_bp = selected
             .as_deref()
             .is_some_and(|sid| ed.debug.breakpoints.iter().any(|b| b == sid));
+        let res = selected
+            .as_deref()
+            .and_then(|sid| ed.debug.results.get(sid).cloned());
         (
             ed.debug.open,
             ed.debug.simulate_external,
             selected,
             suggestions,
             is_bp,
-            ed.debug.last_result.clone(),
+            res,
         )
     };
 
@@ -89,7 +163,10 @@ pub(super) fn render_debug_panel(
                             }
                         })),
                 )
-                .when_some(selected.clone(), |row, sid| row.child(theme::chip(sid, cx))),
+                .when_some(selected.clone(), |row, sid| row.child(theme::chip(sid, cx)))
+                .when_some(project_label, |row, pname| {
+                    row.child(theme::chip(pname, cx))
+                }),
         )
         .child(
             h_flex()
@@ -105,10 +182,23 @@ pub(super) fn render_debug_panel(
                             loc.text("workflows.debug.simulate_off").to_owned()
                         })
                         .on_click(cx.listener(|app, _, _, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                ed.debug.simulate_external = !ed.debug.simulate_external;
-                                cx.notify();
+                            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                                return;
+                            };
+                            ed.debug.simulate_external = !ed.debug.simulate_external;
+                            let persist = ed.id.clone().map(|fid| {
+                                (
+                                    fid,
+                                    ed.debug.breakpoints.clone(),
+                                    ed.debug.simulate_external,
+                                )
+                            });
+                            if let Some((fid, bps, sim)) = persist
+                                && let Some((_, _, store)) = active_project(app)
+                            {
+                                let _ = store.save_workflow_debug(&fid, bps, sim);
                             }
+                            cx.notify();
                         })),
                 )
                 .when_some(selected.clone(), |row, sid| {
@@ -123,16 +213,29 @@ pub(super) fn render_debug_panel(
                                 loc.text("workflows.debug.breakpoint_off").to_owned()
                             })
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                    if let Some(pos) =
-                                        ed.debug.breakpoints.iter().position(|b| b == &bp_id)
-                                    {
-                                        ed.debug.breakpoints.remove(pos);
-                                    } else {
-                                        ed.debug.breakpoints.push(bp_id.clone());
-                                    }
-                                    cx.notify();
+                                let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                                    return;
+                                };
+                                if let Some(pos) =
+                                    ed.debug.breakpoints.iter().position(|b| b == &bp_id)
+                                {
+                                    ed.debug.breakpoints.remove(pos);
+                                } else {
+                                    ed.debug.breakpoints.push(bp_id.clone());
                                 }
+                                let persist = ed.id.clone().map(|fid| {
+                                    (
+                                        fid,
+                                        ed.debug.breakpoints.clone(),
+                                        ed.debug.simulate_external,
+                                    )
+                                });
+                                if let Some((fid, bps, sim)) = persist
+                                    && let Some((_, _, store)) = active_project(app)
+                                {
+                                    let _ = store.save_workflow_debug(&fid, bps, sim);
+                                }
+                                cx.notify();
                             })),
                     )
                     .child(
@@ -141,6 +244,19 @@ pub(super) fn render_debug_panel(
                             .xsmall()
                             .label(loc.text("workflows.debug.test_step").to_owned())
                             .on_click(cx.listener(move |app, _, _, cx| {
+                                let Some((root, _, store)) = active_project(app) else {
+                                    app.toasts.push(
+                                        error_text(
+                                            app.locale,
+                                            &Error::Validation("not_initialized"),
+                                        ),
+                                        Tone::Danger,
+                                    );
+                                    cx.notify();
+                                    return;
+                                };
+                                let policy = store.tool_policy().unwrap_or_default();
+                                let destinations = store.destinations().unwrap_or_default();
                                 let Some(ed) = app.workflows_ui.editing.as_mut() else {
                                     return;
                                 };
@@ -153,11 +269,13 @@ pub(super) fn render_debug_panel(
                                 else {
                                     return;
                                 };
-                                let root = app
-                                    .projects
-                                    .first()
-                                    .map(|p| p.root.clone())
-                                    .unwrap_or_default();
+                                let mem = InMemorySecrets::default();
+                                let os = OsSecrets;
+                                let secrets: &dyn SecretBackend = if ed.debug.simulate_external {
+                                    &mem
+                                } else {
+                                    &os
+                                };
                                 let res = debug::run_isolated_node_test(
                                     &node,
                                     &NodeTestRequest {
@@ -167,12 +285,12 @@ pub(super) fn render_debug_panel(
                                         simulate_external: ed.debug.simulate_external,
                                     },
                                     &root,
-                                    &ToolPolicy::default(),
-                                    &[],
-                                    &InMemorySecrets::default(),
+                                    &policy,
+                                    &destinations,
+                                    secrets,
                                 );
                                 ed.debug.open = true;
-                                ed.debug.last_result = Some(res);
+                                ed.debug.results.insert(sid.clone(), res);
                                 cx.notify();
                             })),
                     )
@@ -230,22 +348,52 @@ pub(super) fn render_debug_panel(
                 .text_color(s.muted)
                 .child(loc.text("workflows.debug.no_result").to_owned())
                 .into_any_element(),
-            Some(res) => v_flex()
-                .gap(px(4.0))
-                .child(theme::chip(
-                    if res.ok {
-                        if res.simulated {
-                            format!("{} (simulated)", res.node_id)
-                        } else {
-                            format!("{} (ok)", res.node_id)
-                        }
+            Some(res) => {
+                let badge_text = if res.ok {
+                    if res.simulated {
+                        format!(
+                            "{} ({})",
+                            res.node_id,
+                            loc.text("workflows.debug.badge_simulated")
+                        )
                     } else {
-                        format!("{} ({})", res.node_id, res.error_code.unwrap_or_default())
-                    },
-                    cx,
-                ))
-                .child(div().text_xs().text_color(s.muted).child(res.preview))
-                .into_any_element(),
+                        format!("{} ({})", res.node_id, loc.text("workflows.debug.badge_ok"))
+                    }
+                } else {
+                    let err_msg = res
+                        .error_code
+                        .as_deref()
+                        .map(|c| {
+                            let key = format!("error.{c}");
+                            let t = loc.text(&key);
+                            if t == key { c.to_owned() } else { t.to_owned() }
+                        })
+                        .unwrap_or_default();
+                    format!("{} ({err_msg})", res.node_id)
+                };
+                let preview_text = match res.preview.as_str() {
+                    "file_step_completed" => loc.text("workflows.debug.file_completed").to_owned(),
+                    "condition_preview" => loc.text("workflows.debug.condition_preview").to_owned(),
+                    other => {
+                        if !res.ok {
+                            let key = format!("error.{other}");
+                            let t = loc.text(&key);
+                            if t == key {
+                                other.to_owned()
+                            } else {
+                                t.to_owned()
+                            }
+                        } else {
+                            other.to_owned()
+                        }
+                    }
+                };
+                v_flex()
+                    .gap(px(4.0))
+                    .child(theme::chip(badge_text, cx))
+                    .child(div().text_xs().text_color(s.muted).child(preview_text))
+                    .into_any_element()
+            }
         });
 
     v_flex()
@@ -265,4 +413,57 @@ pub(super) fn render_debug_panel(
                 .child(result_el),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FileFormat, FileNodeConfig, FileOp, FileOutputPolicy, ToolPolicy};
+    use crate::project::tests::Scratch;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn test_step_targets_selected_project_b_and_leaves_a_untouched() {
+        let dir_a = Scratch::new("dbg-proj-a");
+        let dir_b = Scratch::new("dbg-proj-b");
+        std::fs::write(dir_a.0.join("note.txt"), "ORIGINAL_A").unwrap();
+        std::fs::write(dir_b.0.join("note.txt"), "ORIGINAL_B").unwrap();
+
+        let roots = vec![dir_a.0.clone(), dir_b.0.clone()];
+        assert_eq!(select_project_root(None, &roots), None);
+        let picked = select_project_root(Some(&dir_b.0), &roots).unwrap();
+        assert_eq!(picked, &dir_b.0);
+
+        let mut node = FlowNode::new("write_note", NodeKind::File);
+        node.config.file = FileNodeConfig {
+            op: FileOp::Write,
+            path: "note.txt".into(),
+            format: FileFormat::Text,
+            content_template: "UPDATED_B".into(),
+        };
+        node.config.file_output = FileOutputPolicy::AutoWrite;
+
+        let res = debug::run_isolated_node_test(
+            &node,
+            &NodeTestRequest {
+                node_id: "write_note".into(),
+                inputs: BTreeMap::new(),
+                run_inputs: BTreeMap::new(),
+                simulate_external: false,
+            },
+            picked,
+            &ToolPolicy::default(),
+            &[],
+            &InMemorySecrets::default(),
+        );
+        assert!(res.ok);
+        assert_eq!(
+            std::fs::read_to_string(dir_a.0.join("note.txt")).unwrap(),
+            "ORIGINAL_A"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir_b.0.join("note.txt")).unwrap(),
+            "UPDATED_B"
+        );
+    }
 }

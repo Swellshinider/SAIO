@@ -280,6 +280,18 @@ pub enum FileOutputPolicy {
     AwaitDiffReview,
 }
 
+impl FileOutputPolicy {
+    pub const ALL: [Self; 3] = [Self::RunOnly, Self::AutoWrite, Self::AwaitDiffReview];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::RunOnly => "run_only",
+            Self::AutoWrite => "auto_write",
+            Self::AwaitDiffReview => "await_diff_review",
+        }
+    }
+}
+
 /// Kind-specific fields: approval expiry, test commands, decision options.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeConfig {
@@ -530,8 +542,12 @@ pub struct FlowVersionStatus {
     pub has_content: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Per-project activation and runtime limits for a global workflow definition.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectWorkflowBinding {
     pub flow_id: String,
@@ -542,7 +558,26 @@ pub struct ProjectWorkflowBinding {
     /// Mapping from logical aliases inside the workflow to local project destination ids.
     /// Never copied by project `copy-from`.
     pub destination_bindings: BTreeMap<String, String>,
+    /// Editor breakpoints persisted per project for this workflow (seeded into new runs).
+    pub breakpoints: Vec<String>,
+    /// Whether new runs of this workflow simulate external actions by default while debugging.
+    #[serde(default = "default_true")]
+    pub debug_simulate_external: bool,
     pub updated_at: Iso8601,
+}
+
+impl Default for ProjectWorkflowBinding {
+    fn default() -> Self {
+        Self {
+            flow_id: String::new(),
+            active_version: 0,
+            max_concurrency: None,
+            destination_bindings: BTreeMap::new(),
+            breakpoints: Vec::new(),
+            debug_simulate_external: true,
+            updated_at: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

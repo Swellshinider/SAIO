@@ -454,6 +454,7 @@ fn multi_run_queue_avoids_head_of_line_blocking_and_isolates_cancellation() {
             max_concurrency: Some(1),
             destination_bindings: BTreeMap::new(),
             updated_at: String::new(),
+            ..Default::default()
         })
         .unwrap();
 

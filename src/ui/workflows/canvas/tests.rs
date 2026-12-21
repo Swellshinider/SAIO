@@ -380,3 +380,20 @@ fn edge_badges_never_overlap_cards_or_each_other_at_any_zoom() {
         }
     }
 }
+
+#[test]
+fn rework_badge_sits_strictly_above_curve_apex_at_51_percent() {
+    let zoom = 0.51_f32;
+    let from = Pt::new(1000.0, 40.0);
+    let to = Pt::new(400.0, 40.0);
+    let apex_scene = sample(&arc(from, to), 2)[1];
+    let anchor_screen = Pt::new(apex_scene.x * zoom, apex_scene.y * zoom);
+    let (pill_size, _, _, _) = pill_metrics("\u{d7}2", zoom);
+    let center = place_rework_badge_screen(anchor_screen, pill_size);
+    let pill_bottom = center.y + pill_size.y * 0.5;
+    assert!(
+        pill_bottom < anchor_screen.y - 5.0,
+        "rework badge bottom ({pill_bottom}) must sit strictly above curve apex ({})",
+        anchor_screen.y
+    );
+}

@@ -176,7 +176,7 @@ pub fn run_isolated_node_test(
                     outputs,
                     effect: None,
                     file_changes,
-                    preview: "file step completed".into(),
+                    preview: "file_step_completed".into(),
                 },
                 Err(code) => fail(code),
             }
@@ -267,7 +267,7 @@ pub fn run_isolated_node_test(
                     outputs: BTreeMap::new(),
                     effect: None,
                     file_changes: Vec::new(),
-                    preview: "condition preview".into(),
+                    preview: "condition_preview".into(),
                 }
             }
         }

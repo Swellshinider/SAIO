@@ -359,6 +359,18 @@ pub fn prepare_or_enqueue(
             .filter(|p| profiles.iter().any(|a| a.model_policy.provider == p.id))
             .filter_map(|p| Some((p.id.clone(), p.endpoint.clone()?)))
             .collect();
+        let binding_debug = store.workflow_binding(&flow.id)?.and_then(|b| {
+            if b.breakpoints.is_empty() {
+                None
+            } else {
+                Some(DebugState {
+                    enabled: true,
+                    breakpoints: b.breakpoints,
+                    simulate_external: b.debug_simulate_external,
+                    ..DebugState::default()
+                })
+            }
+        });
         let run = Run {
             id,
             branch,
@@ -387,7 +399,7 @@ pub fn prepare_or_enqueue(
             budget_noticed: false,
             budget_approval: None,
             effects: Vec::new(),
-            debug: DebugState::default(),
+            debug: binding_debug.unwrap_or_default(),
             cause: None,
             created_at: now.clone(),
             updated_at: now.clone(),

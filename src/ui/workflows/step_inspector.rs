@@ -657,72 +657,13 @@ pub(super) fn render_step_inspector(
                 .into_any_element(),
             )
         }
-        NodeKind::Loop => Some(
-            kind_note_box(
-                format!(
-                    "loop: {} (max {})",
-                    node.config.loop_cfg.items_expr, node.config.loop_cfg.max_iterations
-                ),
-                cx,
-            )
-            .into_any_element(),
-        ),
-        NodeKind::File => Some(
-            kind_note_box(
-                format!(
-                    "file ({}): {} [{:?}]",
-                    node.config.file.op.key(),
-                    node.config.file.path,
-                    node.config.file_output
-                ),
-                cx,
-            )
-            .into_any_element(),
-        ),
-        NodeKind::Transform => Some(
-            kind_note_box(
-                format!(
-                    "transform ({}): {}",
-                    node.config.transform.op.key(),
-                    node.config.transform.input_expr
-                ),
-                cx,
-            )
-            .into_any_element(),
-        ),
-        NodeKind::Command => Some(
-            kind_note_box(
-                format!(
-                    "command: {} {}",
-                    node.config.command.program,
-                    node.config.command.args.join(" ")
-                ),
-                cx,
-            )
-            .into_any_element(),
-        ),
-        NodeKind::HttpRequest => Some(
-            kind_note_box(
-                format!(
-                    "http: {} {}",
-                    node.config.http.method.as_str(),
-                    node.config.http.path
-                ),
-                cx,
-            )
-            .into_any_element(),
-        ),
-        NodeKind::GitHub => Some(
-            kind_note_box(format!("github: {}", node.config.github.op.key()), cx)
-                .into_any_element(),
-        ),
-        NodeKind::DiscordWebhook => Some(
-            kind_note_box(
-                format!("discord: {}", node.config.discord.message_template),
-                cx,
-            )
-            .into_any_element(),
-        ),
+        NodeKind::Loop
+        | NodeKind::File
+        | NodeKind::Transform
+        | NodeKind::Command
+        | NodeKind::HttpRequest
+        | NodeKind::GitHub
+        | NodeKind::DiscordWebhook => node_inspector::render_node_kind_config(app, ed, pos, si, cx),
     };
 
     // Collapsible Advanced section (timeout, failure policy, retries, pre-step approval, depends_on).
@@ -998,7 +939,20 @@ pub(super) fn render_step_inspector(
             kind_select,
             cx,
         ))
-        .when_some(agent_section, |col, el| col.child(el))
+        .when_some(agent_section, |col, el| {
+            col.child(el)
+                .child(widgets::field(
+                    loc.text("workflows.node.prompt_template").to_owned(),
+                    None,
+                    Textarea::new(&si.node_cfg.prompt_template).h(px(68.0)),
+                    cx,
+                ))
+                .child(node_inspector::render_file_output_policy(
+                    loc,
+                    node.config.file_output,
+                    cx,
+                ))
+        })
         .when_some(kind_primary, |col, el| col.child(el))
         .child(advanced_section);
 

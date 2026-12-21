@@ -58,11 +58,28 @@ impl Store {
                 .unwrap_or_else(|| ProjectWorkflowBinding {
                     flow_id: flow_id.to_owned(),
                     active_version: version,
-                    max_concurrency: None,
-                    destination_bindings: Default::default(),
-                    updated_at: String::new(),
+                    ..ProjectWorkflowBinding::default()
                 });
         binding.active_version = version;
+        self.save_workflow_binding(&binding)
+    }
+
+    /// Persists editor breakpoints and default simulation mode for `flow_id` in this project.
+    pub fn save_workflow_debug(
+        &self,
+        flow_id: &str,
+        breakpoints: Vec<String>,
+        simulate_external: bool,
+    ) -> Result<ProjectWorkflowBinding> {
+        let mut binding =
+            self.workflow_binding(flow_id)?
+                .unwrap_or_else(|| ProjectWorkflowBinding {
+                    flow_id: flow_id.to_owned(),
+                    active_version: 1,
+                    ..ProjectWorkflowBinding::default()
+                });
+        binding.breakpoints = breakpoints;
+        binding.debug_simulate_external = simulate_external;
         self.save_workflow_binding(&binding)
     }
 

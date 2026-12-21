@@ -11,6 +11,7 @@ mod form;
 mod handoff;
 mod inputs;
 mod list;
+mod node_inspector;
 mod step_inspector;
 
 use std::collections::BTreeMap;
@@ -85,6 +86,7 @@ pub(super) struct StepInputs {
     pub(super) options: Entity<TextareaState>,
     pub(super) criteria: Entity<TextareaState>,
     pub(super) branch_inputs: Vec<BranchInputs>,
+    node_cfg: node_inspector::NodeConfigInputs,
     _subs: Vec<Subscription>,
 }
 

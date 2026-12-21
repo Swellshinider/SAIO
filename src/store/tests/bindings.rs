@@ -134,6 +134,7 @@ fn copy_from_excludes_destination_bindings_and_workflow_activations() {
             max_concurrency: Some(3),
             destination_bindings: dests,
             updated_at: String::new(),
+            ..Default::default()
         })
         .unwrap();
     let src_budget = src.store.budget().unwrap();

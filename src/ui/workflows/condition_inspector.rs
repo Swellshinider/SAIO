@@ -109,6 +109,17 @@ pub(super) fn render_condition_section(
         )
     });
 
+    // Expression input (when ConditionMode::Rule && ConditionRule::Expression).
+    let expr_field = (cur_mode == ConditionMode::Rule && cur_rule == ConditionRule::Expression)
+        .then(|| {
+            widgets::field(
+                loc.text("workflows.cond.expression").to_owned(),
+                None,
+                Input::new(&si.node_cfg.cond_expression).small(),
+                cx,
+            )
+        });
+
     // AI decision profile selector + criteria textarea (when ConditionMode::AgentDecision).
     let router_fields = (cur_mode == ConditionMode::AgentDecision).then(|| {
         let cur_prof = node.profile_id.clone().unwrap_or_default();
@@ -467,6 +478,7 @@ pub(super) fn render_condition_section(
             cx,
         ))
         .when_some(rule_field, |col, el| col.child(el))
+        .when_some(expr_field, |col, el| col.child(el))
         .when_some(router_fields, |col, el| col.child(el))
         .child(branches_col)
 }

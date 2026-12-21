@@ -462,18 +462,13 @@ pub enum Command {
         simulate: bool,
     },
     /// Allow one real external send for `node` while debugging.
-    #[cfg(test)]
-    #[allow(dead_code)]
     DebugSendRealOnce {
         run: String,
         node: String,
     },
     /// Execute the paused step and pause before the next node.
-    #[cfg(test)]
     DebugStepOver(String),
     /// Resume execution until the next breakpoint or completion.
-    #[cfg(test)]
-    #[allow(dead_code)]
     DebugContinue(String),
     Cancel(String),
     Approve(String),

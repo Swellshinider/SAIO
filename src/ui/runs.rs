@@ -112,6 +112,7 @@ type ExtendKey = (String, String);
 pub struct State {
     pub(crate) revisions: super::plan_revision::State,
     pub(crate) automation: automation::UiState,
+    triggers: triggers::TriggerUiState,
     data: Option<Data>,
     /// A change was announced, or the screen must read again.
     stale: bool,
@@ -165,6 +166,7 @@ impl Default for State {
         Self {
             revisions: super::plan_revision::State::default(),
             automation: automation::UiState::default(),
+            triggers: triggers::TriggerUiState::default(),
             data: None,
             stale: false,
             read_at: None,
@@ -799,12 +801,15 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
     }
 }
 
-/// Asks before cancelling the run on screen.
+/// Asks before cancelling the run on screen or deleting a trigger.
 pub(crate) fn render_confirm(
     app: &SaioApp,
     index: usize,
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
+    if let Some(dialog) = triggers::render_delete_confirm(app, index, cx) {
+        return Some(dialog);
+    }
     let state = &app.projects[index].screens.runs;
     if !state.confirm_cancel {
         return None;

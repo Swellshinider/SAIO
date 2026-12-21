@@ -420,6 +420,10 @@ fn scenario_3_versions_and_destinations_isolate_across_projects() {
 
     let mut d = FlowNode::new("discord", NodeKind::DiscordWebhook);
     d.depends_on = vec!["a".into()];
+    d.config.discord = DiscordNodeConfig {
+        destination_id: "dst-discord".into(),
+        message_template: "Run completed".into(),
+    };
     let v2 = app
         .save_flow(
             &v1.id,
@@ -495,6 +499,7 @@ fn scenario_4_concurrency_reopen_queue_and_isolated_cancel() {
             max_concurrency: Some(1),
             destination_bindings: BTreeMap::new(),
             updated_at: String::new(),
+            ..Default::default()
         })
         .unwrap();
     store
@@ -611,4 +616,81 @@ fn scenario_5_breakpoint_edit_input_simulate_and_step_over() {
     rig.send(Command::DebugStepOver(run.id.clone()));
     assert_eq!(rig.run(&run.id).status, RunStatus::Succeeded);
     assert!(rig.fake.actions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn persisted_breakpoint_pauses_before_step_one_steps_over_and_continues() {
+    let mut rig = Rig::new();
+    let mut step1 = FlowNode::new("step1", NodeKind::Transform);
+    step1.config.transform = TransformNodeConfig {
+        op: TransformOp::Template,
+        template: "hello".into(),
+        ..TransformNodeConfig::default()
+    };
+    let mut step2 = FlowNode::new("step2", NodeKind::Transform);
+    step2.depends_on = vec!["step1".into()];
+    step2.config.transform = TransformNodeConfig {
+        op: TransformOp::Template,
+        template: "world".into(),
+        ..TransformNodeConfig::default()
+    };
+    let flow = rig
+        .store()
+        .create_flow(FlowInput {
+            name: "BP Flow".into(),
+            description: String::new(),
+            nodes: vec![step1, step2],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+
+    // Persist breakpoint on step1 via ProjectWorkflowBinding (no manual run.debug mutation).
+    rig.store()
+        .save_workflow_debug(&flow.id, vec!["step1".into()], true)
+        .unwrap();
+
+    let Admission::Started(run, _) = prepare_or_enqueue(
+        rig.store(),
+        rig.store(),
+        rig.fake.vcs(),
+        &fake::ready_providers(),
+        &[],
+        &[],
+        start_req(
+            &flow.id,
+            RunTaskSource::None {
+                inputs: BTreeMap::new(),
+                trigger: RunTriggerMeta::default(),
+            },
+            false,
+        ),
+    )
+    .unwrap() else {
+        panic!("expected run");
+    };
+    assert!(run.debug.enabled);
+    assert_eq!(run.debug.breakpoints, vec!["step1".to_owned()]);
+
+    rig.send(Command::Begin(run.id.clone()));
+    let p1 = rig.run(&run.id);
+    assert_eq!(p1.debug.paused_at_node.as_deref(), Some("step1"));
+    assert_eq!(
+        p1.node("step1").unwrap().status,
+        NodeStatus::AwaitingApproval
+    );
+
+    // Step Over runs step1 and pauses before step2.
+    rig.send(Command::DebugStepOver(run.id.clone()));
+    let p2 = rig.run(&run.id);
+    assert_eq!(p2.node("step1").unwrap().status, NodeStatus::Succeeded);
+    assert_eq!(p2.debug.paused_at_node.as_deref(), Some("step2"));
+    assert_eq!(
+        p2.node("step2").unwrap().status,
+        NodeStatus::AwaitingApproval
+    );
+
+    // Continue runs step2 and completes the run.
+    rig.send(Command::DebugContinue(run.id.clone()));
+    assert_eq!(rig.run(&run.id).status, RunStatus::Succeeded);
 }

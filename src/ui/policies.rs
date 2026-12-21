@@ -127,6 +127,15 @@ pub struct State {
     pub(super) policy: Option<Edit<ToolPolicy, PolicyForm>>,
     pub(super) budget_inputs: Option<BudgetInputs>,
     pub(super) policy_inputs: Option<PolicyInputs>,
+    destinations: destinations::DestinationsState,
+}
+
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    destinations::render_confirm(app, index, cx)
 }
 
 pub(super) fn save_budget(edit: &mut Edit<Budget, Budget>, cx: &mut Ctx) {
@@ -213,6 +222,7 @@ pub fn render(
 
     budget::ensure_budget_inputs(app, index, window, cx);
     policy::ensure_policy_inputs(app, index, window, cx);
+    destinations::ensure_inputs(app, index, window, cx);
 
     let budget_section = budget::render_budget_section(app, index, &root, cx);
     let policy_section = policy::render_policy_section(app, index, &root, cx);

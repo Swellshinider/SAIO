@@ -20,7 +20,6 @@ impl Store {
         self.find(DESTINATION, id)
     }
 
-    #[cfg(test)]
     pub fn save_destination(&self, dest: &ProjectDestination) -> Result<ProjectDestination> {
         let name = dest.name.trim();
         if name.is_empty() {
@@ -53,7 +52,6 @@ impl Store {
         Ok(saved)
     }
 
-    #[allow(dead_code)]
     pub fn delete_destination(&self, id: &str) -> Result<()> {
         self.remove(DESTINATION, id)
     }
@@ -132,7 +130,6 @@ impl Store {
         Ok(saved)
     }
 
-    #[allow(dead_code)]
     pub fn delete_trigger(&self, id: &str) -> Result<()> {
         self.remove(TRIGGER, id)
     }
