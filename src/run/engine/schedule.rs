@@ -418,6 +418,22 @@ impl Engine {
                 let hidden = dynamic::hidden_from_item(run, &node);
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
+            let step_instructions = if !node.config.prompt_template.trim().is_empty() {
+                let ctx = crate::run::expr::ExprContext::from_run(run);
+                match crate::run::expr::render_template(
+                    &node.config.prompt_template,
+                    &ctx,
+                    crate::run::expr::SinkKind::Prompt,
+                ) {
+                    Ok((extra, _)) => (!extra.trim().is_empty()).then_some(extra),
+                    Err(code) => {
+                        self.block(run, i, code)?;
+                        return Ok(true);
+                    }
+                }
+            } else {
+                None
+            };
             let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
             let memory = self.memory.load(Ordering::SeqCst);
             let mut prompt = agent::prompt(
@@ -445,28 +461,10 @@ impl Engine {
                         &profile,
                     ),
                     memory,
+                    step_instructions: step_instructions.as_deref(),
                     run_inputs: (!run.run_inputs.is_empty()).then_some(&run.run_inputs),
                 },
             );
-            if !node.config.prompt_template.trim().is_empty() {
-                let ctx = crate::run::expr::ExprContext::from_run(run);
-                match crate::run::expr::render_template(
-                    &node.config.prompt_template,
-                    &ctx,
-                    crate::run::expr::SinkKind::Prompt,
-                ) {
-                    Ok((extra, _)) => {
-                        if !extra.trim().is_empty() {
-                            prompt.push_str("\n\n## Additional instructions\n");
-                            prompt.push_str(&extra);
-                        }
-                    }
-                    Err(code) => {
-                        self.block(run, i, code)?;
-                        return Ok(true);
-                    }
-                }
-            }
             agent::append_question_history(&mut prompt, &history);
             if stopped_at_limit {
                 prompt.push_str(agent::LIMIT_NOTE);

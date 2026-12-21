@@ -231,14 +231,19 @@ pub(super) fn describe_step(
     let by_id: HashMap<&str, &FlowNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut receives = Vec::new();
 
-    if node.depends_on.is_empty() {
+    if node.depends_on.is_empty() || node.kind == NodeKind::Agent {
         receives.push(loc.text("workflows.handoff.receives_task").to_owned());
-    } else {
-        for dep_id in &node.depends_on {
-            if let Some(dep) = by_id.get(dep_id.as_str()) {
-                receives.push(upstream_input_line(dep, node, agents, loc));
-            }
+    }
+    for dep_id in &node.depends_on {
+        if let Some(dep) = by_id.get(dep_id.as_str()) {
+            receives.push(upstream_input_line(dep, node, agents, loc));
         }
+    }
+    if node.kind == NodeKind::Agent && !node.config.prompt_template.trim().is_empty() {
+        receives.push(
+            loc.text("workflows.handoff.receives_step_instructions")
+                .to_owned(),
+        );
     }
 
     // Incoming rework feedback from flow-level rework edges.
@@ -641,7 +646,7 @@ mod tests {
         let form = FlowForm::from_input(&input);
         let loc = Locale::English;
 
-        let agent_a = form
+        let mut agent_a = form
             .nodes
             .iter()
             .find(|n| n.node.id == "agent_a")
@@ -649,10 +654,19 @@ mod tests {
             .node
             .clone();
         let h_a = describe_step(&form, &agent_a, &agents, loc);
+        assert!(h_a.receives.iter().any(|r| r.contains("Task prompt")));
         assert!(
             h_a.receives
                 .iter()
                 .any(|r| r.contains("route") && r.contains("Path A"))
+        );
+        agent_a.config.prompt_template = "Implement the backend route.".into();
+        let h_a_instr = describe_step(&form, &agent_a, &agents, loc);
+        assert!(
+            h_a_instr
+                .receives
+                .iter()
+                .any(|r| r.contains("Step development instructions"))
         );
 
         assert_eq!(

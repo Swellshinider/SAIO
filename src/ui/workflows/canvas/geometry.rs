@@ -80,10 +80,12 @@ impl Rect2 {
         )
     }
 
+    #[cfg(test)]
     pub fn left_center(self) -> Pt {
         Pt::new(self.min.x, (self.min.y + self.max.y) * 0.5)
     }
 
+    #[cfg(test)]
     pub fn right_center(self) -> Pt {
         Pt::new(self.max.x, (self.min.y + self.max.y) * 0.5)
     }
@@ -122,11 +124,13 @@ impl Rect2 {
     }
 }
 
-/// Logical size of a step card.
+/// Fallback logical size of a step card when a node kind is not specified.
 pub const CARD: Pt = Pt::new(212.0, 82.0);
-/// Distance between columns and rows in automatic layout.
+/// Spacing between columns and rows in automatic layout.
+pub const COLUMN_GAP: f32 = 96.0;
+pub const ROW_GAP: f32 = 34.0;
+#[cfg(test)]
 pub const COLUMN: f32 = 296.0;
-pub const ROW: f32 = 118.0;
 pub(super) const PORT_RADIUS: f32 = 5.0;
 /// Screen-space snap distance to an input port at 100% zoom.
 pub(super) const SNAP: f32 = 24.0;
@@ -163,6 +167,13 @@ pub struct State {
     pub pointer_scene: Option<Pt>,
     /// Last measured canvas viewport bounds in window pixels.
     pub viewport_bounds: Bounds<Pixels>,
+    /// Node id currently under the pointer for hover glow & border polish.
+    pub hovered_node: Option<String>,
+    /// Whether the searchable "+ Add step" catalog popover is open.
+    pub picker_open: bool,
+    /// Search input state for the "+ Add step" catalog popover.
+    pub picker_query: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(super) picker_sub: Option<Subscription>,
     pub(super) drag: Option<DragMode>,
     pub(super) focus_handle: Option<FocusHandle>,
     pub(super) geometry: Option<Geometry>,
@@ -179,6 +190,10 @@ impl Default for State {
             connecting: None,
             pointer_scene: None,
             viewport_bounds: Bounds::default(),
+            hovered_node: None,
+            picker_open: false,
+            picker_query: None,
+            picker_sub: None,
             drag: None,
             focus_handle: None,
             geometry: None,

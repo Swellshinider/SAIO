@@ -30,12 +30,13 @@ fn form(nodes: &[FlowNode], edges: Vec<ReworkEdge>) -> FlowForm {
 }
 
 #[test]
-fn auto_layout_puts_a_stage_in_a_column() {
+fn auto_layout_puts_a_stage_in_a_centered_column() {
     let chain = [node("a", &[]), node("b", &["a"]), node("c", &["b"])];
+    let join_sz = shapes::node_size(NodeKind::Join);
     let layout = auto_layout(&chain);
     assert_eq!(layout["a"], [0.0, 0.0]);
-    assert_eq!(layout["b"], [COLUMN, 0.0]);
-    assert_eq!(layout["c"], [2.0 * COLUMN, 0.0]);
+    assert_eq!(layout["b"], [join_sz.x + COLUMN_GAP, 0.0]);
+    assert_eq!(layout["c"], [(join_sz.x + COLUMN_GAP) * 2.0, 0.0]);
 
     let diamond = [
         node("plan", &[]),
@@ -44,9 +45,15 @@ fn auto_layout_puts_a_stage_in_a_column() {
         node("gate", &["build", "review"]),
     ];
     let layout = auto_layout(&diamond);
-    assert_eq!(layout["build"], [COLUMN, 0.0]);
-    assert_eq!(layout["review"], [COLUMN, ROW]);
-    assert_eq!(layout["gate"], [2.0 * COLUMN, 0.0]);
+    let col2_h = join_sz.y * 2.0 + ROW_GAP;
+    let center_y = (col2_h - join_sz.y) * 0.5;
+    assert_eq!(layout["plan"], [0.0, center_y]);
+    assert_eq!(layout["build"], [join_sz.x + COLUMN_GAP, 0.0]);
+    assert_eq!(
+        layout["review"],
+        [join_sz.x + COLUMN_GAP, join_sz.y + ROW_GAP]
+    );
+    assert_eq!(layout["gate"], [(join_sz.x + COLUMN_GAP) * 2.0, center_y]);
 
     let cycle = [node("a", &["b"]), node("b", &["a"])];
     assert_eq!(auto_layout(&cycle).len(), 2);
@@ -56,13 +63,14 @@ fn auto_layout_puts_a_stage_in_a_column() {
 #[test]
 fn fill_missing_keeps_saved_positions_and_forgets_gone_steps() {
     let nodes = [node("a", &[]), node("b", &["a"])];
+    let join_sz = shapes::node_size(NodeKind::Join);
     let mut layout = BTreeMap::from([
         ("a".to_owned(), [7.0, 9.0]),
         ("gone".to_owned(), [1.0, 1.0]),
     ]);
     fill_missing(&mut layout, &nodes);
     assert_eq!(layout["a"], [7.0, 9.0]);
-    assert_eq!(layout["b"], [COLUMN, 0.0]);
+    assert_eq!(layout["b"], [join_sz.x + COLUMN_GAP, 0.0]);
     assert!(!layout.contains_key("gone"));
     let before = layout.clone();
     fill_missing(&mut layout, &nodes);
@@ -142,9 +150,9 @@ fn mermaid_lists_steps_dependencies_and_rework_edges() {
     }];
     let text = mermaid(&form(&nodes, rework));
     let expected = "flowchart LR\n\
-        \x20   n0[\"plan \u{b7} join\"]\n\
+        \x20   n0([\"plan \u{b7} join\"])\n\
         \x20   n1[\"say #quot;hi#quot; \u{b7} agent\"]\n\
-        \x20   n2[\"gate \u{b7} join\"]\n\
+        \x20   n2([\"gate \u{b7} join\"])\n\
         \x20   n0 --> n1\n\
         \x20   n0 --> n2\n\
         \x20   n1 --> n2\n\
@@ -184,10 +192,11 @@ fn positions_that_are_far_or_not_numbers_are_made_safe() {
         ("c".to_owned(), [f32::NEG_INFINITY, 5.0]),
     ]);
     fill_missing(&mut layout, &nodes);
+    let join_sz = shapes::node_size(NodeKind::Join);
     let limit = crate::model::LAYOUT_LIMIT;
     assert_eq!(layout["a"], [limit, -limit]);
-    assert_eq!(layout["b"], [COLUMN, 0.0]);
-    assert_eq!(layout["c"], [2.0 * COLUMN, 0.0]);
+    assert_eq!(layout["b"], [join_sz.x + COLUMN_GAP, 0.0]);
+    assert_eq!(layout["c"], [(join_sz.x + COLUMN_GAP) * 2.0, 0.0]);
     let cards = card_rects(&FlowForm {
         layout,
         ..form(&nodes, vec![])
@@ -386,7 +395,7 @@ fn rework_badge_sits_strictly_above_curve_apex_at_51_percent() {
     let zoom = 0.51_f32;
     let from = Pt::new(1000.0, 40.0);
     let to = Pt::new(400.0, 40.0);
-    let apex_scene = sample(&arc(from, to), 2)[1];
+    let apex_scene = sample(&arc_top(from, to), 2)[1];
     let anchor_screen = Pt::new(apex_scene.x * zoom, apex_scene.y * zoom);
     let (pill_size, _, _, _) = pill_metrics("\u{d7}2", zoom);
     let center = place_rework_badge_screen(anchor_screen, pill_size);
@@ -396,4 +405,87 @@ fn rework_badge_sits_strictly_above_curve_apex_at_51_percent() {
         "rework badge bottom ({pill_bottom}) must sit strictly above curve apex ({})",
         anchor_screen.y
     );
+}
+
+#[test]
+fn diamond_and_hexagon_hit_testing_matches_silhouette() {
+    let cond_rect = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::Condition));
+    assert!(shapes::contains_point(
+        NodeKind::Condition,
+        cond_rect,
+        cond_rect.center()
+    ));
+    assert!(
+        !shapes::contains_point(NodeKind::Condition, cond_rect, Pt::new(6.0, 6.0)),
+        "outside top-left corner of diamond must miss"
+    );
+    assert!(
+        !shapes::contains_point(
+            NodeKind::Condition,
+            cond_rect,
+            Pt::new(cond_rect.max.x - 6.0, cond_rect.max.y - 6.0)
+        ),
+        "outside bottom-right corner of diamond must miss"
+    );
+
+    let hex_rect = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::DynamicFanout));
+    assert!(shapes::contains_point(
+        NodeKind::DynamicFanout,
+        hex_rect,
+        hex_rect.center()
+    ));
+    assert!(
+        !shapes::contains_point(NodeKind::DynamicFanout, hex_rect, Pt::new(2.0, 2.0)),
+        "outside top-left corner of hexagon must miss"
+    );
+}
+
+#[test]
+fn mermaid_exports_distinct_shapes_for_special_nodes() {
+    let mut fanout = node("split", &[]);
+    fanout.kind = NodeKind::DynamicFanout;
+    let mut tr = node("parse", &["split"]);
+    tr.kind = NodeKind::Transform;
+    let mut join = node("merge", &["parse"]);
+    join.kind = NodeKind::Join;
+    let text = mermaid(&form(&[fanout, tr, join], vec![]));
+    assert!(
+        text.contains("n0{{\"split \u{b7} dynamic_fanout\"}}"),
+        "{text}"
+    );
+    assert!(text.contains("n1[/\"parse \u{b7} transform\"/]"), "{text}");
+    assert!(text.contains("n2([\"merge \u{b7} join\"])"), "{text}");
+}
+
+#[test]
+fn conditional_routing_auto_layout_centers_diamond_and_join_vertically() {
+    let agents = vec![];
+    let tpl = crate::defaults::template_conditional_routing(&agents);
+    let layout = auto_layout(&tpl.nodes);
+    let rect = |id: &str| {
+        let n = tpl.nodes.iter().find(|n| n.id == id).unwrap();
+        let at = layout[id];
+        Rect2::from_min_size(Pt::new(at[0], at[1]), shapes::node_size(n.kind))
+    };
+    let (route, a, b, join) = (
+        rect("route"),
+        rect("agent_a"),
+        rect("agent_b"),
+        rect("join"),
+    );
+    let expected_mid = (a.center().y + b.center().y) * 0.5;
+    assert!((route.center().y - expected_mid).abs() < 0.01);
+    assert!((join.center().y - expected_mid).abs() < 0.01);
+    assert!(route.max.x < a.min.x);
+    assert!(a.max.x < join.min.x);
+    assert!(a.max.y < b.min.y);
+}
+
+#[test]
+fn all_node_kinds_have_positive_sizes_and_insets_inside_bounds() {
+    for kind in NodeKind::ALL {
+        let sz = shapes::node_size(kind);
+        let (l, r, t, b) = shapes::content_insets(kind);
+        assert!(sz.x > l + r && sz.y > t + b, "{kind:?}: insets exceed size");
+    }
 }

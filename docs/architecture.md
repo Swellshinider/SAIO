@@ -216,18 +216,21 @@ A workflow definition is a graph of nodes with agent profiles, spawn limits, con
 (`Condition`), failure handling, approval gates and bounded rework loops. `src/flow.rs` validates
 it: no cycles, a final step, bounded rework (both flow-level rework edges and ancestor-targeting
 condition branches), valid condition branches and profiles, stage concurrency within the flow's
-limit, known agent profiles and valid spawn settings. A definition with errors cannot be saved. A
-disconnected graph, a disabled profile and a worker without a planner and an approval before it
-are warnings, which do not block saving.
+limit, known agent profiles and valid spawn settings. A definition with errors cannot be saved. A disconnected graph, a disabled profile and a
+`per_item_without_fanout` node (`SpawnPolicy::PerPlanItem` without an upstream `DynamicFanout`,
+which `dynamic::check` refuses at run start) are warnings, which do not block saving. Agents with
+the `worker` role run without requiring a planner or approval gate before them and receive the
+task, any upstream outputs, and their step instructions.
 
 The workflow editor (`src/ui/workflows.rs`, with step communication derivation in
 `src/ui/workflows/handoff.rs` and the condition editor in `src/ui/workflows/condition_inspector.rs`)
 caches what it derives so panning, zooming and dragging stay cheap. It validates the definition
-again only after an edit or a change of the global agents. The canvas (`src/ui/workflows/canvas.rs`)
-rebuilds its scene geometry (cards, edges, midpoint branch and handoff badges, rework arcs and
-cycles) only after an edit, a card move, a change of the global agents or a change of language,
-and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in `paint.rs`) by widening the dot
-spacing when the view is zoomed out.
+again only after an edit or a change of the global agents. The canvas (`src/ui/workflows/canvas.rs`,
+with shape geometry and color palettes in `shapes.rs`, interactive overlays in `nodes.rs`, GPU
+painting in `paint.rs`, and the searchable step catalog popover in `picker.rs`) rebuilds its
+scene geometry only after an edit, a card move, a change of the global agents or a change of
+language, and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in `paint.rs`) by widening the
+dot spacing when the view is zoomed out.
 
 The workflow engine that runs definitions is specified in the
 [workflow runner](agents/runner.md). It runs on its own thread in this process, with

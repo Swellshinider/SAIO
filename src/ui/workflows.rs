@@ -1,7 +1,6 @@
 //! Settings → Workflows: a grid of workflow cards (status, steps, agents) and a resizable
 //! GPU canvas + side inspector editor.
 mod canvas;
-#[cfg(test)]
 mod catalog;
 mod condition_inspector;
 mod debug_panel;
@@ -346,7 +345,6 @@ pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
         .iter()
         .map(|(name, value)| {
             let text = match *name {
-                "missing" => loc.text(&format!("workflows.missing.{value}")).to_owned(),
                 "field" => loc.text(&format!("workflows.field.{value}")).to_owned(),
                 "profile" if value.is_empty() => loc.text("common.none").to_owned(),
                 _ => value.clone(),

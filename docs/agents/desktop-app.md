@@ -249,33 +249,54 @@ definition, so deleting a workflow leaves
 them unchanged, and the starter workflow is seeded only once, so deleting every workflow does not
 bring it back.
 
-The editor draws the workflow on a canvas: each step is a card (its id, kind, communication hint,
-spawn summary when an Agent runs multiple or dynamic instances, and an issue marker) that can be
-dragged, and dependencies are arrows with midpoint pills on **Condition (IF)** branches and key
-data handoffs (`Plan`, `1 per item`, `Branch`). Drag from the dot on a card's right side to
-another card to connect them; dragging from a **Condition (IF)** card binds an unassigned branch
-(or appends a branch in AI decision mode) and creates a bounded rework arc when dropped on an
-earlier step. Click an arrow and press Delete (or use the right-click menu) to remove it. Add a
-step from the toolbar or the right-click menu, grouped under **Agents**, **Flow control**
-(**Condition (IF)**, **Human approval**, **Split plan**, **Join**) and **Tests & Git** (**Test
-pipeline**, **Integrate branches**, **Git & PR**). `Tab` and `Shift+Tab` cycle selection across
-cards on the canvas. The canvas pans, zooms (Ctrl+scroll), fits the view and lays the steps out
-again. The arrows on a cycle are drawn red, and the step the cycle starts at gets the red border.
-Flow-level rework edges and ancestor-targeting **Condition (IF)** branches paint as dashed arcs
+The editor draws the workflow on a canvas where each step kind has a distinct GPU vector shape,
+Lucide icon and semantic color accent:
+
+- **Agent** steps are elevated cards colored by profile role (sky for Planner, emerald for
+  Reviewer, violet for Orchestrator, cyan for Explorer, green for Test agent, cobalt for Worker),
+  displaying spawn summaries when running multiple or dynamic instances and an **Instructions**
+  badge when step instructions are set.
+- **Condition (IF)** and **Orchestrator decision** steps are diamonds (violet / indigo).
+- **Human approval** steps are amber octagonal gates with an inset dashed border.
+- **Split plan** (`DynamicFanout`) and **Loop** steps are hexagons (teal / fuchsia).
+- **Join** and **Integration** steps are compact stadium pills (slate / sky).
+- **File** steps are emerald document shapes with a folded top-right corner.
+- **Transform** steps are teal parallelograms.
+- **Test pipeline**, **Command**, **Source control**, **GitHub**, **HTTP request** and
+  **Discord webhook** steps are technical cards with a top color bar and contextual summary
+  (monospace for commands and tests).
+
+Hit-testing follows each node's geometric silhouette, so clicks outside diamond or hexagon corners
+pass through to the canvas. Dependencies paint as cubic Bézier curves tinted by branch tone or
+source color, with midpoint pills on **Condition (IF)** branches and key data handoffs (`Plan`,
+`1 per item`, `Branch`). Nodes with an active breakpoint display a red indicator dot on the top
+edge. Drag from the dot on a node's right edge to another node to connect them; dragging from a
+**Condition (IF)** diamond binds an unassigned branch (or appends a branch in AI decision mode)
+and creates a bounded rework arc when dropped on an earlier step. Click an arrow and press Delete
+(or use the right-click menu) to remove it. Click **Add step** in the toolbar to open a searchable
+catalog popover covering enabled agents and all step kinds, or use the right-click menu grouped
+under **Agents**, **Flow control**, **Files & data** and **Git & integrations**. `Tab` and
+`Shift+Tab` cycle selection across nodes. Auto layout centers each stage column horizontally and
+vertically using each node's shape dimensions. The canvas pans, zooms (Ctrl+scroll) and fits the
+view. Cycle arrows paint red, and the node starting the cycle receives a red border. Flow-level
+rework edges and ancestor-targeting **Condition (IF)** branches paint as top-anchored dashed arcs
 with loop badges.
 
-Clicking a card opens its form in the side panel; with nothing selected, the panel shows
-validation issues (clickable to focus the affected card), workflow name and description, limits
+Clicking a node opens its form in the side panel; with nothing selected, the panel shows
+validation issues (clickable to focus the affected node), workflow name and description, limits
 and behavior, and rework loops (including read-only click-to-select summaries of rework loops
 configured on **Condition (IF)** branches). Each step form opens with a **How this step
-communicates** card showing what the step **Receives** (upstream outputs, incoming rework
-feedback and worktree isolation) and **Produces**, followed by controls specific to that step's
-kind:
+communicates** card showing what the step **Receives** (the task prompt for agent steps, upstream
+outputs, step development instructions when configured, incoming rework feedback and worktree
+isolation) and **Produces**, followed by controls specific to that step's kind:
 
-- **Agent** steps configure the agent profile and **Execution** mode (**Single agent (1)**,
+- **Agent** steps configure the agent profile, **Execution** mode (**Single agent (1)**,
   **Parallel — one per plan item**, **Multiple fixed instances**, **Orchestrator decides** or
   **Conditional**), revealing **Min instances**, **Max instances** and **Concurrency cap** only
-  when multiple or dynamic instances apply.
+  when multiple or dynamic instances apply, and **Step instructions** (direct development
+  instructions supporting `{{step.field}}`, delivered safely before earlier reports and the
+  output schema whether or not a planner precedes the step). **Parallel — one per plan item**
+  requires an upstream **Split plan** step (`per_item_without_fanout`).
 - **Condition (IF)** steps choose **Rule on previous step** (**Review approved?**, **Tests /
   checks passed?**, **Agent decision**) or **AI decision** (using a previous decision agent or an
   inline router agent profile with **Routing criteria**), and edit branches (**Label**, **When**,
@@ -314,8 +335,10 @@ before this step**.
 
 Issues update as the operator edits. Errors block saving, warnings do not. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
-laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart, drawing
-**Condition (IF)** nodes as `{...}` diamonds with branch labels on edges.
+laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart, matching each node's shape
+(`{...}` diamonds for **Condition (IF)** and **Orchestrator decision**, `([...])` stadium pills
+for **Join** and **Integration**, `{{...}}` hexagons for **Split plan** and **Loop**, and
+`[/.../]` parallelograms for **Transform**) with branch labels on edges.
 
 ### Memory
 

@@ -943,7 +943,11 @@ pub(super) fn render_step_inspector(
             col.child(el)
                 .child(widgets::field(
                     loc.text("workflows.node.prompt_template").to_owned(),
-                    None,
+                    Some(
+                        loc.text("workflows.node.prompt_template_hint")
+                            .to_owned()
+                            .into(),
+                    ),
                     Textarea::new(&si.node_cfg.prompt_template).h(px(68.0)),
                     cx,
                 ))

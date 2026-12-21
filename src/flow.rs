@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    AgentProfile, ConditionMode, ConditionRule, FileOp, FlowInput, NodeKind, TransformOp,
+    AgentProfile, ConditionMode, ConditionRule, FileOp, FlowInput, NodeKind, SpawnPolicy,
+    TransformOp,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +26,8 @@ pub enum IssueCode {
     ConcurrencyExceeded,
     /// The flow has more than one connected component.
     Disconnected,
-    /// A worker is not preceded by a planner and a human approval gate.
-    WorkerWithoutPlan,
+    /// A `per_plan_item` agent has no upstream `DynamicFanout` step.
+    PerItemWithoutFanout,
     /// An agent node has no profile, an unknown profile, or a disabled one (warning).
     MissingProfile,
     /// Spawn counts are inconsistent or above the profile's limit.
@@ -48,7 +49,7 @@ impl IssueCode {
         Self::ReworkUnbounded,
         Self::ConcurrencyExceeded,
         Self::Disconnected,
-        Self::WorkerWithoutPlan,
+        Self::PerItemWithoutFanout,
         Self::MissingProfile,
         Self::InvalidSpawn,
         Self::InvalidSettings,
@@ -64,7 +65,7 @@ impl IssueCode {
             Self::ReworkUnbounded => "rework_unbounded",
             Self::ConcurrencyExceeded => "concurrency_exceeded",
             Self::Disconnected => "disconnected",
-            Self::WorkerWithoutPlan => "worker_without_plan",
+            Self::PerItemWithoutFanout => "per_item_without_fanout",
             Self::MissingProfile => "missing_profile",
             Self::InvalidSpawn => "invalid_spawn",
             Self::InvalidSettings => "invalid_settings",
@@ -358,28 +359,16 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                             vec![("profile", profile.id.clone())],
                         );
                     }
-                    if profile.role.eq_ignore_ascii_case("worker") {
-                        let (mut planner, mut approval) = (false, false);
-                        for ancestor in ancestors_of(&node.id) {
-                            let a = by_id[ancestor];
-                            approval |= a.kind == NodeKind::HumanApproval;
-                            planner |= a.kind == NodeKind::Agent
-                                && a.profile_id
-                                    .as_deref()
-                                    .and_then(|id| profiles_by_id.get(id))
-                                    .is_some_and(|p| p.role.eq_ignore_ascii_case("planner"));
-                        }
-                        if !planner || !approval {
-                            let missing = match (planner, approval) {
-                                (false, false) => "both",
-                                (true, _) => "approval",
-                                _ => "planner",
-                            };
+                    if node.spawn.policy == SpawnPolicy::PerPlanItem {
+                        let has_fanout = ancestors_of(&node.id)
+                            .into_iter()
+                            .any(|ancestor| by_id[ancestor].kind == NodeKind::DynamicFanout);
+                        if !has_fanout {
                             add(
-                                IssueCode::WorkerWithoutPlan,
+                                IssueCode::PerItemWithoutFanout,
                                 Severity::Warning,
                                 Some(&node.id),
-                                vec![("missing", missing.into())],
+                                vec![],
                             );
                         }
                     }
@@ -789,22 +778,61 @@ mod tests {
     }
 
     #[test]
-    fn worker_needs_planner_and_approval() {
-        let profiles = [profile("w", "worker", true), profile("p", "planner", false)];
-        let issues = validate(&flow(vec![agent("w", "w", &[])], vec![]), &profiles);
-        let warning = issues
-            .iter()
-            .find(|i| i.code == IssueCode::WorkerWithoutPlan)
-            .unwrap();
-        assert_eq!(warning.severity, Severity::Warning);
-        assert_eq!(warning.params, vec![("missing", "both".to_string())]);
+    fn worker_works_without_planner_or_approval() {
+        let profiles = [profile("w", "worker", true)];
+        let standalone = validate(&flow(vec![agent("w", "w", &[])], vec![]), &profiles);
+        assert!(standalone.is_empty(), "{standalone:?}");
 
-        let mut gate = FlowNode::new("gate", NodeKind::HumanApproval);
-        gate.depends_on = vec!["p".into()];
-        let nodes = vec![agent("p", "p", &[]), gate, agent("w", "w", &["gate"])];
+        let route = condition(
+            "route",
+            ConditionMode::AgentDecision,
+            ConditionRule::DecisionChoice,
+            Some("w"),
+            &[],
+            vec![branch("A", "a", "a", None), branch("B", "b", "b", None)],
+        );
+        let routed = validate(
+            &flow(
+                vec![
+                    route,
+                    agent("a", "w", &["route"]),
+                    agent("b", "w", &["route"]),
+                ],
+                vec![],
+            ),
+            &profiles,
+        );
+        assert!(routed.is_empty(), "{routed:?}");
+    }
+
+    #[test]
+    fn per_plan_item_requires_upstream_fanout() {
+        let mut worker_prof = profile("w", "worker", true);
+        worker_prof.limits.max_instances = 4;
+        let profiles = [worker_prof];
+
+        let mut build = agent("build", "w", &[]);
+        build.spawn = Spawn {
+            policy: SpawnPolicy::PerPlanItem,
+            min_instances: 1,
+            max_instances: 4,
+            concurrency_cap: 4,
+        };
+        let without_fanout = validate(&flow(vec![build.clone()], vec![]), &profiles);
         assert!(
-            !codes(&validate(&flow(nodes, vec![]), &profiles))
-                .contains(&IssueCode::WorkerWithoutPlan)
+            without_fanout
+                .iter()
+                .any(|i| i.code == IssueCode::PerItemWithoutFanout
+                    && i.severity == Severity::Warning),
+            "{without_fanout:?}"
+        );
+
+        let fanout = FlowNode::new("split", NodeKind::DynamicFanout);
+        build.depends_on = vec!["split".into()];
+        let with_fanout = validate(&flow(vec![fanout, build], vec![]), &profiles);
+        assert!(
+            !codes(&with_fanout).contains(&IssueCode::PerItemWithoutFanout),
+            "{with_fanout:?}"
         );
     }
 

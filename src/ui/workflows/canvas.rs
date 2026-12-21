@@ -1,11 +1,15 @@
 //! The interactive workflow graph canvas in GPUI: procedural dot-grid, GPU cubic Bézier
-//! dependency curves (`PathBuilder`), dashed rework arcs, red cycle highlighting, draggable
-//! elevated node cards with semantic left accents, circular connection ports with snapping,
+//! dependency curves (`PathBuilder`) tinted by semantic branch/source color, top-anchored
+//! dashed rework arcs, red cycle highlighting, distinct GPU vector node silhouettes per
+//! `NodeKind`, role-aware agent colors, breakpoint indicators, searchable catalog popover,
 //! pan/zoom, floating toolbars, context menus, and Mermaid export.
 
 mod geometry;
 mod layout;
+mod nodes;
 mod paint;
+mod picker;
+mod shapes;
 
 use crate::theme::px;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,7 +17,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -30,7 +34,8 @@ use crate::theme::{self, Tone};
 use geometry::*;
 use layout::bounds;
 use layout::*;
-use paint::Scene;
+use paint::{PaintEdge, Scene};
+use shapes::{PaintNode, with_alpha};
 
 pub use geometry::State;
 pub use layout::fill_missing;
@@ -41,23 +46,28 @@ pub fn render(
     app: &mut SaioApp,
     issues: &[FlowIssue],
     agents: &[AgentProfile],
+    window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
+    let dark = cx.theme().is_dark();
     let groups = add_groups(agents, loc);
+    let picker_input = picker::ensure_picker_input(app, window, cx);
 
-    // Rebuild the derived geometry only after an edit, a card move, new agents or a language
-    // change, then apply one-shot focus/fit.
+    // Rebuild derived geometry only after an edit, a card move, new agents or a language change.
     let (
-        (cards, dep_edges, edge_badges, rework_arcs, cycles, metas),
+        (cards, dep_edges, edge_badges, edge_tones, rework_arcs, cycles, metas),
         zoom,
         pan,
         selected_id,
+        hovered_id,
         selected_edge,
         connecting,
         snap_target,
         pointer_scene,
+        picker_open,
+        breakpoints,
         focus_handle,
     ) = {
         let Some(ed) = app.workflows_ui.editing.as_mut() else {
@@ -75,10 +85,11 @@ pub fn render(
             ed.canvas.geometry = Some(Geometry::build(key_now(ed), &ed.form, issues, agents));
         }
         let geometry = ed.canvas.geometry.as_ref().expect("built above");
-        let (cards, edges, badges, rework, cycles, metas) = (
+        let (cards, edges, badges, tones, rework, cycles, metas) = (
             geometry.cards.clone(),
             geometry.edges.clone(),
             geometry.edge_badges.clone(),
+            geometry.edge_tones.clone(),
             geometry.rework.clone(),
             geometry.cycles.clone(),
             geometry.metas.clone(),
@@ -97,62 +108,135 @@ pub fn render(
             .focus_handle
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
+        let kinds: HashMap<&str, NodeKind> =
+            metas.iter().map(|m| (m.id.as_str(), m.kind)).collect();
         let snap = ed.canvas.connecting.as_deref().and_then(|from| {
             let ptr = ed.canvas.pointer_scene?;
-            drop_target(&cards, from, ptr, ed.canvas.zoom).map(str::to_owned)
+            drop_target_typed(&cards, &kinds, from, ptr, ed.canvas.zoom).map(str::to_owned)
         });
         (
-            (cards, edges, badges, rework, cycles, metas),
+            (cards, edges, badges, tones, rework, cycles, metas),
             ed.canvas.zoom,
             ed.canvas.pan,
             ed.selected.clone(),
+            ed.canvas.hovered_node.clone(),
             ed.canvas.edge.clone(),
             ed.canvas.connecting.clone(),
             snap,
             ed.canvas.pointer_scene,
+            ed.canvas.picker_open,
+            ed.debug.breakpoints.clone(),
             fh,
         )
     };
+
     let danger_color = theme::tone_colors(Tone::Danger, cx).fg;
     let warn_color = theme::tone_colors(Tone::Warning, cx).fg;
-    let dot_color = if cx.theme().is_dark() {
+    let success_color = theme::tone_colors(Tone::Success, cx).fg;
+    let info_color = theme::tone_colors(Tone::Info, cx).fg;
+    let dot_color = if dark {
         hsla(0.0, 0.0, 1.0, 0.11)
     } else {
         hsla(0.0, 0.0, 0.0, 0.13)
     };
-
     let ui = theme::scale(cx);
 
-    // Snapshot data for the GPU canvas paint closure.
+    // Build GPU paint node descriptors and source-accent map.
+    let rects_map: HashMap<&str, Rect2> = cards.iter().map(|(id, r)| (id.as_str(), *r)).collect();
+    let mut accent_map: HashMap<String, Hsla> = HashMap::with_capacity(metas.len());
+    let paint_nodes: Vec<PaintNode> = metas
+        .iter()
+        .filter_map(|meta| {
+            let &rect = rects_map.get(meta.id.as_str())?;
+            let accent = if meta.kind == NodeKind::Agent {
+                shapes::agent_role_accent(meta.profile.as_ref(), dark)
+            } else {
+                shapes::kind_accent(meta.kind, dark)
+            };
+            accent_map.insert(meta.id.clone(), accent);
+            let is_selected = selected_id.as_deref() == Some(meta.id.as_str());
+            let is_hovered = hovered_id.as_deref() == Some(meta.id.as_str());
+            let border = if is_selected {
+                accent
+            } else if meta.worst == Some(Severity::Error) {
+                danger_color
+            } else if meta.worst == Some(Severity::Warning) {
+                warn_color
+            } else if is_hovered {
+                accent
+            } else {
+                with_alpha(accent, if dark { 0.58 } else { 0.48 })
+            };
+            Some(PaintNode {
+                rect,
+                kind: meta.kind,
+                accent,
+                border,
+                selected: is_selected,
+                hovered: is_hovered,
+                has_severity: meta.worst.is_some(),
+            })
+        })
+        .collect();
+
+    let paint_edges: Vec<PaintEdge> = dep_edges
+        .iter()
+        .map(|(from_id, to_id, from, to)| {
+            let tone = edge_tones
+                .get(&(from_id.clone(), to_id.clone()))
+                .copied()
+                .unwrap_or(Tone::Neutral);
+            let source_accent = accent_map.get(from_id).copied().unwrap_or(s.secondary);
+            PaintEdge {
+                from_id: from_id.clone(),
+                to_id: to_id.clone(),
+                from: *from,
+                to: *to,
+                tone,
+                source_accent,
+            }
+        })
+        .collect();
+
     let paint_connecting = connecting.as_ref().and_then(|from| {
-        let from_rect = cards.iter().find(|(id, _)| id == from)?.1;
-        let start = port_pos(from_rect, true);
+        let from_meta = metas.iter().find(|m| m.id == *from)?;
+        let from_rect = *rects_map.get(from.as_str())?;
+        let start = shapes::output_port(from_meta.kind, from_rect);
         let end = snap_target
             .as_ref()
-            .and_then(|tid| cards.iter().find(|(id, _)| id == tid))
-            .map(|(_, r)| port_pos(*r, false))
+            .and_then(|tid| {
+                let tm = metas.iter().find(|m| m.id == *tid)?;
+                let tr = *rects_map.get(tid.as_str())?;
+                Some(shapes::input_port(tm.kind, tr))
+            })
             .or(pointer_scene)
             .unwrap_or(start);
         Some((start, end))
     });
+
     let scene = Scene {
         zoom,
         ui,
         pan,
+        dark,
         dot_color,
+        surface: s.surface,
         muted: s.muted,
         secondary: s.secondary,
         accent: s.accent,
+        success: success_color,
+        info: info_color,
         danger: danger_color,
         warning: warn_color,
         rework: rework_arcs.clone(),
-        edges: dep_edges,
+        edges: Rc::new(paint_edges),
+        nodes: Rc::new(paint_nodes),
         cycles,
         selected_edge,
         connecting: paint_connecting,
     };
-    let app_bounds_handle = cx.entity().clone();
 
+    let app_bounds_handle = cx.entity().clone();
     let vector_layer = canvas(
         move |bounds, _, cx| {
             app_bounds_handle.update(cx, |app, cx| {
@@ -172,7 +256,7 @@ pub fn render(
     )
     .size_full();
 
-    // Convert card rects to screen space once for true pill-vs-card collision avoidance.
+    // Screen-space collision boxes for edge pills.
     let card_screens: Vec<Rect2> = cards
         .iter()
         .map(|(_, rect)| Rect2 {
@@ -196,7 +280,7 @@ pub fn render(
             max: Pt::new(center.x + half.x, center.y + half.y),
         });
         let (bg, border, fg) = if tone == Tone::Neutral {
-            (s.elevated, s.border, s.muted)
+            (s.elevated, s.border_strong, s.secondary)
         } else {
             let tc = theme::tone_colors(tone, cx);
             (tc.bg, tc.border, tc.fg)
@@ -206,7 +290,7 @@ pub fn render(
             .left(px(center.x - half.x))
             .top(px(center.y - half.y))
             .rounded_full()
-            .bg(s.surface)
+            .bg(s.canvas)
             .child(
                 div()
                     .px(px(pill_px))
@@ -224,11 +308,10 @@ pub fn render(
             .into_any_element()
     };
 
-    // Build rework apex labels (strictly above the dashed curve apex) and forward edge badges.
     let rework_badges: Vec<AnyElement> = rework_arcs
         .iter()
         .map(|rw| {
-            let mid = sample(&arc(rw.from, rw.to), 2)[1];
+            let mid = sample(&arc_top(rw.from, rw.to), 2)[1];
             pill_badge(mid, rw.label.clone(), rw.tone, true)
         })
         .collect();
@@ -237,285 +320,36 @@ pub fn render(
         .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone, false))
         .collect();
 
-    // Proportional zoom metrics + 3-tier LOD so cards, ports, and typography stay crisp at <100%.
-    let card_radius = (10.0 * zoom).clamp(4.0, 12.0);
-    let pad_l = (12.0 * zoom).clamp(5.0, 14.0);
-    let pad_r = (10.0 * zoom).clamp(4.0, 12.0);
-    let pad_y = (8.0 * zoom).clamp(3.0, 10.0);
-    let body_gap = (4.0 * zoom).clamp(1.5, 5.0);
-    let stripe_inset = (8.0 * zoom).clamp(3.0, 10.0);
-    let stripe_w = (3.0 * zoom).clamp(1.5, 4.0);
-    let port_r = (PORT_RADIUS * zoom).clamp(2.5, 6.0);
-    let port_hit = (16.0 * zoom).clamp(10.0, 18.0);
-    let title_size = (13.5 * zoom).clamp(9.0, 16.0);
-    let chip_text = (10.5 * zoom).clamp(8.0, 12.0);
-    let chip_px = (6.0 * zoom).clamp(3.0, 7.0);
-    let chip_py = (1.0 * zoom).clamp(0.5, 1.5);
-    let hint_size = (11.5 * zoom).clamp(8.5, 13.0);
-    let show_kind_chip = zoom >= 0.62;
-    let show_full = zoom >= 0.85;
+    let node_elements = nodes::render_nodes(
+        &nodes::NodeRenderCtx {
+            cards: &cards,
+            metas: &metas,
+            zoom,
+            pan,
+            dark,
+            selected_id: selected_id.as_deref(),
+            hovered_id: hovered_id.as_deref(),
+            connecting: connecting.as_deref(),
+            snap_target: snap_target.as_deref(),
+            breakpoints: &breakpoints,
+            danger_color,
+            warn_color,
+            focus_handle: &focus_handle,
+        },
+        loc,
+        &s,
+        cx,
+    );
 
-    // Build positioned step cards.
-    let rects: HashMap<&str, Rect2> = cards.iter().map(|(id, r)| (id.as_str(), *r)).collect();
-    let mut card_elements: Vec<AnyElement> = Vec::new();
-    for (idx, meta) in metas.iter().cloned().enumerate() {
-        let Some(rect) = rects.get(meta.id.as_str()) else {
-            continue;
-        };
-        let local = Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom);
-        let w = CARD.x * zoom;
-        let h = CARD.y * zoom;
-        let is_selected = selected_id.as_deref() == Some(&meta.id);
-        let is_snap = snap_target.as_deref() == Some(&meta.id);
-        let is_connecting_from = connecting.as_deref() == Some(&meta.id);
-        let border_color = if is_selected {
-            s.accent
-        } else if meta.worst == Some(Severity::Error) {
-            danger_color
-        } else if meta.worst == Some(Severity::Warning) {
-            warn_color
-        } else {
-            s.border_strong
-        };
-        let stripe = kind_accent(meta.kind, cx);
-
-        let id_card = meta.id.clone();
-        let id_port = meta.id.clone();
-        let id_ctx = meta.id.clone();
-        let app_ctx = cx.entity().clone();
-        let remove_label = loc.text("workflows.remove_step").to_owned();
-        let fh_card = focus_handle.clone();
-
-        let card_el = div()
-            .id(("wf-node", idx))
-            .absolute()
-            .left(px(local.x))
-            .top(px(local.y))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(card_radius))
-            .bg(s.surface)
-            .border_color(border_color)
-            .when(is_selected || meta.worst.is_some(), |d| d.border_2())
-            .when(!is_selected && meta.worst.is_none(), |d| d.border_1())
-            .shadow_md()
-            .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&fh_card, cx);
-                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                        let scene_pt = ed.canvas.screen_to_scene(ev.position);
-                        let pos = ed.form.layout.get(&id_card).copied().unwrap_or([0.0, 0.0]);
-                        ed.selected = Some(id_card.clone());
-                        ed.canvas.edge = None;
-                        ed.canvas.drag = Some(DragMode::Node {
-                            id: id_card.clone(),
-                            offset: Pt::new(scene_pt.x - pos[0], scene_pt.y - pos[1]),
-                        });
-                        cx.notify();
-                    }
-                }),
-            )
-            .context_menu(move |menu, _, _| {
-                let h = app_ctx.clone();
-                let id = id_ctx.clone();
-                menu.item(
-                    PopupMenuItem::new(remove_label.clone())
-                        .icon(theme::icon::TRASH)
-                        .danger()
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                    remove_step_from_ed(ed, &id);
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                )
-            })
-            .child(
-                // Left colored kind accent stripe
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(stripe_inset))
-                    .bottom(px(stripe_inset))
-                    .w(px(stripe_w))
-                    .rounded_r_full()
-                    .bg(stripe),
-            )
-            .child(
-                v_flex()
-                    .size_full()
-                    .pl(px(pad_l))
-                    .pr(px(pad_r))
-                    .py(px(pad_y))
-                    .gap(px(body_gap))
-                    .when(!show_full, |col| col.justify_center())
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(body_gap))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(title_size))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(s.text)
-                                    .truncate()
-                                    .child(meta.id.clone()),
-                            )
-                            .when_some(meta.worst, |row, sev| {
-                                let col = if sev == Severity::Error {
-                                    danger_color
-                                } else {
-                                    warn_color
-                                };
-                                let tip = meta.tip.clone();
-                                row.child(
-                                    h_flex()
-                                        .id(("wf-card-issues", idx))
-                                        .items_center()
-                                        .gap(px((3.0 * zoom).clamp(1.5, 4.0)))
-                                        .when(!tip.is_empty(), |badge| {
-                                            badge.tooltip(move |window, cx| {
-                                                Tooltip::new(tip.clone()).build(window, cx)
-                                            })
-                                        })
-                                        .child(
-                                            Icon::new(theme::icon::WARNING)
-                                                .xsmall()
-                                                .text_color(col),
-                                        )
-                                        .when(show_kind_chip, |b| {
-                                            b.child(
-                                                div()
-                                                    .text_size(px(chip_text))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(col)
-                                                    .child(meta.issues.to_string()),
-                                            )
-                                        }),
-                                )
-                            }),
-                    )
-                    .when(show_kind_chip, |col| {
-                        col.child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(body_gap))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .px(px(chip_px))
-                                        .py(px(chip_py))
-                                        .rounded_full()
-                                        .bg(s.elevated)
-                                        .text_size(px(chip_text))
-                                        .text_color(s.secondary)
-                                        .truncate()
-                                        .child(meta.kind_label),
-                                )
-                                .when(show_full, |row| {
-                                    row.when_some(meta.spawn, |row, sp| {
-                                        row.child(
-                                            div()
-                                                .px(px(chip_px))
-                                                .py(px(chip_py))
-                                                .rounded_full()
-                                                .bg(s.elevated)
-                                                .text_size(px(chip_text))
-                                                .text_color(s.secondary)
-                                                .truncate()
-                                                .child(sp),
-                                        )
-                                    })
-                                }),
-                        )
-                    })
-                    .when(show_full, |col| {
-                        col.when_some(meta.hint, |col, hint| {
-                            col.child(
-                                div()
-                                    .text_size(px(hint_size))
-                                    .text_color(s.muted)
-                                    .truncate()
-                                    .child(hint),
-                            )
-                        })
-                    }),
-            )
-            // Left input port indicator
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-port_r))
-                    .top(px(h * 0.5 - port_r))
-                    .size(px(port_r * 2.0))
-                    .rounded_full()
-                    .bg(if is_snap { s.accent } else { s.surface })
-                    .border_2()
-                    .border_color(if is_snap { s.accent_text } else { s.secondary }),
-            )
-            // Right interactive output port (drag to connect)
-            .child(
-                div()
-                    .id(("wf-port-out", idx))
-                    .absolute()
-                    .right(px(-port_hit * 0.5))
-                    .top(px(h * 0.5 - port_hit * 0.5))
-                    .size(px(port_hit))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_crosshair()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                ed.canvas.connecting = Some(id_port.clone());
-                                ed.canvas.pointer_scene =
-                                    Some(ed.canvas.screen_to_scene(ev.position));
-                                ed.canvas.drag = Some(DragMode::Connect {
-                                    from: id_port.clone(),
-                                });
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .size(px(port_r * 2.0))
-                            .rounded_full()
-                            .bg(if is_connecting_from {
-                                s.accent
-                            } else {
-                                s.surface
-                            })
-                            .border_2()
-                            .border_color(if is_connecting_from {
-                                s.accent_text
-                            } else {
-                                s.accent
-                            }),
-                    ),
-            )
-            .into_any_element();
-
-        card_elements.push(card_el);
-    }
+    let picker_el = if picker_open {
+        picker_input
+            .as_ref()
+            .map(|inp| picker::render_picker(app, agents, inp, cx))
+    } else {
+        None
+    };
 
     // Floating top-left toolbar.
-    let groups_toolbar = groups.clone();
-    let app_add = cx.entity().clone();
-
     let floating_toolbar = h_flex()
         .absolute()
         .top(px(12.0))
@@ -536,47 +370,18 @@ pub fn render(
                 .icon(theme::icon::PLUS)
                 .label(loc.text("workflows.add_step").to_owned())
                 .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (gi, group) in groups_toolbar.iter().enumerate() {
-                        if gi > 0 {
-                            menu = menu.separator();
-                        }
-                        menu = menu.label(group.title.clone());
-                        for item in &group.items {
-                            let h = app_add.clone();
-                            let kind = item.kind;
-                            let prof = item.profile.clone();
-                            menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
-                                move |_, _, cx| {
-                                    h.update(cx, |app, cx| {
-                                        let loc = app.locale;
-                                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                            let center = ed.canvas.viewport_center_scene();
-                                            let at =
-                                                [center.x - CARD.x * 0.5, center.y - CARD.y * 0.5];
-                                            let id = ed.form.add_node_localized(
-                                                kind,
-                                                prof.clone(),
-                                                at,
-                                                loc,
-                                            );
-                                            ed.selected = Some(id);
-                                            ed.canvas.edge = None;
-                                            ed.step_inputs = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                },
-                            ));
-                        }
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                        ed.canvas.picker_open = !ed.canvas.picker_open;
+                        cx.notify();
                     }
-                    menu
-                }),
+                })),
         )
         .child(
             Button::new("wf-canvas-layout")
                 .secondary()
                 .xsmall()
+                .icon(theme::icon::LAYOUT_GRID)
                 .label(loc.text("workflows.canvas.auto_layout").to_owned())
                 .on_click(cx.listener(|app, _, _, cx| {
                     if let Some(ed) = app.workflows_ui.editing.as_mut() {
@@ -685,7 +490,6 @@ pub fn render(
                 })),
         );
 
-    // Floating bottom-left subtle usage hint.
     let hint_bar = div()
         .absolute()
         .bottom(px(14.0))
@@ -720,6 +524,7 @@ pub fn render(
             cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
                 window.focus(&fh_bg, cx);
                 if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                    ed.canvas.picker_open = false;
                     let scene = ed.canvas.screen_to_scene(ev.position);
                     let cards = card_rects(&ed.form);
                     let hit_edge = dependency_edges(&ed.form, &cards)
@@ -753,7 +558,6 @@ pub fn render(
             let Some(drag) = ed.canvas.drag.clone() else {
                 return;
             };
-            // Sub-pixel moves repaint nothing visible, so they do not redraw the window.
             let factor = ed.canvas.factor();
             let moved = |dx: f32, dy: f32| dx.abs().max(dy.abs()) * factor >= MIN_MOVE;
             match drag {
@@ -782,7 +586,6 @@ pub fn render(
                     cx.notify();
                 }
                 DragMode::Connect { .. } => {
-                    // The pointer is stored only when it redraws, so slow moves add up.
                     let last = ed.canvas.pointer_scene;
                     if last.is_some_and(|p| !moved(scene.x - p.x, scene.y - p.y)) {
                         return;
@@ -806,8 +609,10 @@ pub fn render(
                     {
                         let scene = ed.canvas.screen_to_scene(ev.position);
                         let cards = card_rects(&ed.form);
+                        let kinds = node_kinds_index(&ed.form);
                         if let Some(target) =
-                            drop_target(&cards, &from, scene, ed.canvas.zoom).map(str::to_owned)
+                            drop_target_typed(&cards, &kinds, &from, scene, ed.canvas.zoom)
+                                .map(str::to_owned)
                         {
                             let connected = ed.form.connect(&from, &target);
                             if connected && ed.selected.as_deref() == Some(from.as_str()) {
@@ -874,7 +679,9 @@ pub fn render(
                     }
                 }
                 "escape" => {
-                    if ed.canvas.connecting.take().is_some() {
+                    if ed.canvas.picker_open {
+                        ed.canvas.picker_open = false;
+                    } else if ed.canvas.connecting.take().is_some() {
                         ed.canvas.drag = None;
                     } else {
                         ed.selected = None;
@@ -890,7 +697,6 @@ pub fn render(
             }
         }))
         .context_menu(move |mut menu, window, cx| {
-            // Compute live target at the current right-click position (never a stale frame snapshot).
             let (live_edge, live_scene) = {
                 let app = app_ctx_bg.read(cx);
                 app.workflows_ui
@@ -933,29 +739,36 @@ pub fn render(
                         let h = app_ctx_bg.clone();
                         let kind = item.kind;
                         let prof = item.profile.clone();
-                        let at = [live_scene.x - CARD.x * 0.5, live_scene.y - CARD.y * 0.5];
-                        menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
-                            move |_, _, cx| {
-                                h.update(cx, |app, cx| {
-                                    let loc = app.locale;
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                        let id =
-                                            ed.form.add_node_localized(kind, prof.clone(), at, loc);
-                                        ed.selected = Some(id);
-                                        ed.canvas.edge = None;
-                                        ed.step_inputs = None;
-                                        cx.notify();
-                                    }
-                                });
-                            },
-                        ));
+                        let icon = shapes::node_icon(kind, item.role.as_deref());
+                        let sz = shapes::node_size(kind);
+                        let at = [live_scene.x - sz.x * 0.5, live_scene.y - sz.y * 0.5];
+                        menu =
+                            menu.item(PopupMenuItem::new(item.label.clone()).icon(icon).on_click(
+                                move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        let loc = app.locale;
+                                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                            let id = ed.form.add_node_localized(
+                                                kind,
+                                                prof.clone(),
+                                                at,
+                                                loc,
+                                            );
+                                            ed.selected = Some(id);
+                                            ed.canvas.edge = None;
+                                            ed.step_inputs = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
                     }
                 }
             }
             menu
         })
         .child(vector_layer)
-        .children(card_elements)
+        .children(node_elements)
         .children(rework_badges)
         .children(forward_badges)
         .when(is_empty, |canvas_div| {
@@ -975,6 +788,7 @@ pub fn render(
             )
         })
         .child(floating_toolbar)
+        .when_some(picker_el, |canvas_div, el| canvas_div.child(el))
         .child(hint_bar)
         .child(zoom_bar)
         .into_any_element()
@@ -1008,6 +822,9 @@ pub(super) fn remove_step_from_ed(ed: &mut super::Editing, id: &str) {
         ed.form.remove_node(pos);
         if ed.selected.as_deref() == Some(id) {
             ed.selected = None;
+        }
+        if ed.canvas.hovered_node.as_deref() == Some(id) {
+            ed.canvas.hovered_node = None;
         }
         if ed.canvas.connecting.as_deref() == Some(id) {
             ed.canvas.connecting = None;
