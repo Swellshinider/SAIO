@@ -125,7 +125,7 @@ impl Rect2 {
 /// Logical size of a step card.
 pub const CARD: Pt = Pt::new(212.0, 82.0);
 /// Distance between columns and rows in automatic layout.
-pub const COLUMN: f32 = 272.0;
+pub const COLUMN: f32 = 296.0;
 pub const ROW: f32 = 118.0;
 pub(super) const PORT_RADIUS: f32 = 5.0;
 /// Screen-space snap distance to an input port at 100% zoom.

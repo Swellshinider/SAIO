@@ -328,3 +328,55 @@ fn add_groups_categorizes_steps_and_excludes_orchestrator_decision() {
     assert!(all_kinds.contains(&NodeKind::DiscordWebhook));
     assert!(!all_kinds.contains(&NodeKind::OrchestratorDecision));
 }
+
+#[test]
+fn edge_badges_never_overlap_cards_or_each_other_at_any_zoom() {
+    let ids = [
+        "plan",
+        "approve_plan",
+        "fanout",
+        "build",
+        "integrate",
+        "review",
+    ];
+    let labels = ["Plano", "", "1 por item", "", "Ramo"];
+    for zoom in [0.53_f32, 0.55, 0.75, 1.0] {
+        let cards: Vec<Rect2> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let min = Pt::new(i as f32 * COLUMN * zoom, 0.0);
+                Rect2::from_min_size(min, CARD.scale(zoom))
+            })
+            .collect();
+        let mut placed: Vec<Rect2> = Vec::new();
+        for (i, label) in labels.iter().enumerate() {
+            if label.is_empty() {
+                continue;
+            }
+            let from = cards[i].right_center();
+            let to = cards[i + 1].left_center();
+            let anchor = Pt::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+            let (pill_size, _, _, _) = pill_metrics(label, zoom);
+            let center = place_badge_screen(anchor, pill_size, &cards, &placed);
+            let half = pill_size.scale(0.5);
+            let pill = Rect2 {
+                min: Pt::new(center.x - half.x, center.y - half.y),
+                max: Pt::new(center.x + half.x, center.y + half.y),
+            };
+            for card in &cards {
+                assert!(
+                    !rects_overlap(pill, *card),
+                    "pill '{label}' overlapped card at zoom {zoom}: pill={pill:?} card={card:?}"
+                );
+            }
+            for other in &placed {
+                assert!(
+                    !rects_overlap(pill, *other),
+                    "pill '{label}' overlapped another pill at zoom {zoom}"
+                );
+            }
+            placed.push(pill);
+        }
+    }
+}

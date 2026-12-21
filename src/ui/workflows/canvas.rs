@@ -172,9 +172,25 @@ pub fn render(
     )
     .size_full();
 
-    let pill_badge = |at: Pt, text: String, tone: Tone| -> AnyElement {
-        let local = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
-        let est_half_w = ((text.chars().count() as f32 * 5.8 + 14.0) * 0.5).clamp(16.0, 96.0);
+    // Convert card rects to screen space once for true pill-vs-card collision avoidance.
+    let card_screens: Vec<Rect2> = cards
+        .iter()
+        .map(|(_, rect)| Rect2 {
+            min: Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom),
+            max: Pt::new((rect.max.x - pan.x) * zoom, (rect.max.y - pan.y) * zoom),
+        })
+        .collect();
+    let mut placed_pills: Vec<Rect2> = Vec::new();
+
+    let mut pill_badge = |at: Pt, text: String, tone: Tone| -> AnyElement {
+        let anchor = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
+        let (pill_size, pill_font, pill_px, pill_py) = pill_metrics(&text, zoom);
+        let center = place_badge_screen(anchor, pill_size, &card_screens, &placed_pills);
+        let half = pill_size.scale(0.5);
+        placed_pills.push(Rect2 {
+            min: Pt::new(center.x - half.x, center.y - half.y),
+            max: Pt::new(center.x + half.x, center.y + half.y),
+        });
         let (bg, border, fg) = if tone == Tone::Neutral {
             (s.elevated, s.border, s.muted)
         } else {
@@ -183,15 +199,15 @@ pub fn render(
         };
         div()
             .absolute()
-            .left(px(local.x - est_half_w))
-            .top(px(local.y - 11.0))
-            .px(px(7.0))
-            .py(px(1.5))
+            .left(px(center.x - half.x))
+            .top(px(center.y - half.y))
+            .px(px(pill_px))
+            .py(px(pill_py))
             .rounded_full()
             .bg(bg)
             .border_1()
             .border_color(border)
-            .text_size(px(10.5))
+            .text_size(px(pill_font))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .whitespace_nowrap()
@@ -207,24 +223,28 @@ pub fn render(
             pill_badge(mid, rw.label.clone(), rw.tone)
         })
         .collect();
-    // Offset edge badges clear of card bounding rects so cards never cover connection labels
-    // (including at compact zoom levels such as 53%).
     let forward_badges: Vec<AnyElement> = edge_badges
         .iter()
-        .map(|(mid, badge)| {
-            let mut pos = *mid;
-            for (_, rect) in cards.iter() {
-                let padded = Rect2 {
-                    min: Pt::new(rect.min.x - 16.0, rect.min.y - 16.0),
-                    max: Pt::new(rect.max.x + 16.0, rect.max.y + 16.0),
-                };
-                if padded.contains(pos) {
-                    pos.y = rect.min.y - 24.0;
-                }
-            }
-            pill_badge(pos, badge.text.clone(), badge.tone)
-        })
+        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone))
         .collect();
+
+    // Proportional zoom metrics + 3-tier LOD so cards, ports, and typography stay crisp at <100%.
+    let card_radius = (10.0 * zoom).clamp(4.0, 12.0);
+    let pad_l = (12.0 * zoom).clamp(5.0, 14.0);
+    let pad_r = (10.0 * zoom).clamp(4.0, 12.0);
+    let pad_y = (8.0 * zoom).clamp(3.0, 10.0);
+    let body_gap = (4.0 * zoom).clamp(1.5, 5.0);
+    let stripe_inset = (8.0 * zoom).clamp(3.0, 10.0);
+    let stripe_w = (3.0 * zoom).clamp(1.5, 4.0);
+    let port_r = (PORT_RADIUS * zoom).clamp(2.5, 6.0);
+    let port_hit = (16.0 * zoom).clamp(10.0, 18.0);
+    let title_size = (13.5 * zoom).clamp(9.0, 16.0);
+    let chip_text = (10.5 * zoom).clamp(8.0, 12.0);
+    let chip_px = (6.0 * zoom).clamp(3.0, 7.0);
+    let chip_py = (1.0 * zoom).clamp(0.5, 1.5);
+    let hint_size = (11.5 * zoom).clamp(8.5, 13.0);
+    let show_kind_chip = zoom >= 0.62;
+    let show_full = zoom >= 0.85;
 
     // Build positioned step cards.
     let rects: HashMap<&str, Rect2> = cards.iter().map(|(id, r)| (id.as_str(), *r)).collect();
@@ -234,13 +254,8 @@ pub fn render(
             continue;
         };
         let local = Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom);
-        let compact_lod = zoom < 0.72;
         let w = CARD.x * zoom;
-        let h = if compact_lod {
-            (CARD.y * 0.62) * zoom
-        } else {
-            CARD.y * zoom
-        };
+        let h = CARD.y * zoom;
         let is_selected = selected_id.as_deref() == Some(&meta.id);
         let is_snap = snap_target.as_deref() == Some(&meta.id);
         let is_connecting_from = connecting.as_deref() == Some(&meta.id);
@@ -269,7 +284,7 @@ pub fn render(
             .top(px(local.y))
             .w(px(w))
             .h(px(h))
-            .rounded(px(10.0))
+            .rounded(px(card_radius))
             .bg(s.surface)
             .border_color(border_color)
             .when(is_selected || meta.worst.is_some(), |d| d.border_2())
@@ -316,31 +331,32 @@ pub fn render(
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(8.0))
-                    .bottom(px(8.0))
-                    .w(px(3.0))
+                    .top(px(stripe_inset))
+                    .bottom(px(stripe_inset))
+                    .w(px(stripe_w))
                     .rounded_r_full()
                     .bg(stripe),
             )
             .child(
                 v_flex()
                     .size_full()
-                    .pl(px(12.0))
-                    .pr(px(10.0))
-                    .py(px(8.0))
-                    .gap(px(4.0))
+                    .pl(px(pad_l))
+                    .pr(px(pad_r))
+                    .py(px(pad_y))
+                    .gap(px(body_gap))
+                    .when(!show_full, |col| col.justify_center())
                     .overflow_hidden()
                     .child(
                         h_flex()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(px(body_gap))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_size(px(title_size))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(s.text)
                                     .truncate()
@@ -357,7 +373,7 @@ pub fn render(
                                     h_flex()
                                         .id(("wf-card-issues", idx))
                                         .items_center()
-                                        .gap(px(3.0))
+                                        .gap(px((3.0 * zoom).clamp(1.5, 4.0)))
                                         .when(!tip.is_empty(), |badge| {
                                             badge.tooltip(move |window, cx| {
                                                 Tooltip::new(tip.clone()).build(window, cx)
@@ -368,57 +384,71 @@ pub fn render(
                                                 .xsmall()
                                                 .text_color(col),
                                         )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(col)
-                                                .child(meta.issues.to_string()),
-                                        ),
+                                        .when(show_kind_chip, |b| {
+                                            b.child(
+                                                div()
+                                                    .text_size(px(chip_text))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(col)
+                                                    .child(meta.issues.to_string()),
+                                            )
+                                        }),
                                 )
                             }),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded_full()
-                                    .bg(s.elevated)
-                                    .text_size(px(10.5))
-                                    .text_color(s.secondary)
-                                    .truncate()
-                                    .child(meta.kind_label),
-                            )
-                            .when_some(meta.spawn, |row, sp| {
-                                row.child(
+                    .when(show_kind_chip, |col| {
+                        col.child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(body_gap))
+                                .overflow_hidden()
+                                .child(
                                     div()
-                                        .px(px(6.0))
-                                        .py(px(1.0))
+                                        .px(px(chip_px))
+                                        .py(px(chip_py))
                                         .rounded_full()
                                         .bg(s.elevated)
-                                        .text_size(px(10.5))
+                                        .text_size(px(chip_text))
                                         .text_color(s.secondary)
                                         .truncate()
-                                        .child(sp),
+                                        .child(meta.kind_label),
                                 )
-                            }),
-                    )
-                    .when_some(meta.hint, |col, hint| {
-                        col.child(div().text_xs().text_color(s.muted).truncate().child(hint))
+                                .when(show_full, |row| {
+                                    row.when_some(meta.spawn, |row, sp| {
+                                        row.child(
+                                            div()
+                                                .px(px(chip_px))
+                                                .py(px(chip_py))
+                                                .rounded_full()
+                                                .bg(s.elevated)
+                                                .text_size(px(chip_text))
+                                                .text_color(s.secondary)
+                                                .truncate()
+                                                .child(sp),
+                                        )
+                                    })
+                                }),
+                        )
+                    })
+                    .when(show_full, |col| {
+                        col.when_some(meta.hint, |col, hint| {
+                            col.child(
+                                div()
+                                    .text_size(px(hint_size))
+                                    .text_color(s.muted)
+                                    .truncate()
+                                    .child(hint),
+                            )
+                        })
                     }),
             )
             // Left input port indicator
             .child(
                 div()
                     .absolute()
-                    .left(px(-PORT_RADIUS))
-                    .top(px(h * 0.5 - PORT_RADIUS))
-                    .size(px(PORT_RADIUS * 2.0))
+                    .left(px(-port_r))
+                    .top(px(h * 0.5 - port_r))
+                    .size(px(port_r * 2.0))
                     .rounded_full()
                     .bg(if is_snap { s.accent } else { s.surface })
                     .border_2()
@@ -429,9 +459,9 @@ pub fn render(
                 div()
                     .id(("wf-port-out", idx))
                     .absolute()
-                    .right(px(-8.0))
-                    .top(px(h * 0.5 - 8.0))
-                    .size(px(16.0))
+                    .right(px(-port_hit * 0.5))
+                    .top(px(h * 0.5 - port_hit * 0.5))
+                    .size(px(port_hit))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -453,7 +483,7 @@ pub fn render(
                     )
                     .child(
                         div()
-                            .size(px(PORT_RADIUS * 2.0))
+                            .size(px(port_r * 2.0))
                             .rounded_full()
                             .bg(if is_connecting_from {
                                 s.accent
@@ -916,9 +946,9 @@ pub fn render(
             menu
         })
         .child(vector_layer)
+        .children(card_elements)
         .children(rework_badges)
         .children(forward_badges)
-        .children(card_elements)
         .when(is_empty, |canvas_div| {
             canvas_div.child(
                 div()
