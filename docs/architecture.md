@@ -85,8 +85,15 @@ src/store.rs      SQLite access, validation and version history, for a project d
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, thread supervisor, automation worker, backend boundary, run start checks
 src/run/mod.rs    the Runner handle, the Backend trait and run start checks
+src/run/prepare.rs  conditional Git checks, version pinning, taskless starts and queue admission
+src/run/workspace.rs  isolated `.saio/workspaces/` snapshots, SHA-256 manifests, file output policies and conflict preservation
+src/run/expr.rs   safe typed expression and `{{step.field}}` template evaluator with sink taint tracking
+src/run/nodes/    native node executors: `file` (JSON, CSV/TSV, TXT, MD), `transform`, `csv`, and external `actions` (`Command`, `HttpRequest`, `GitHub`, `DiscordWebhook`)
+src/run/triggers.rs  unified local trigger evaluator (`Schedule`, `FileWatch` with debounce and `SelfWriteLedger`, `TaskEvent`, `GitEvent`, `FlowCompleted`)
+src/run/debug.rs  isolated single-node test runner (simulated by default) and `ActionJob` builder
+src/secrets.rs    per-project OS-encrypted secret store (DPAPI on Windows, `security` on macOS, `secret-tool` on Linux)
 src/run/automation.rs  per-project local Task Picker and Automation worker (`AutomationHandle`, `AutomationWorker`)
-src/run/engine.rs the scheduler: one engine per project, one active run at a time, the command denylist
+src/run/engine.rs the scheduler: multi-run coordinator per project, persistent FIFO queue, breakpoints, effect ledger and the command denylist
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter

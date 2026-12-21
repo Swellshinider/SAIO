@@ -13,7 +13,7 @@ use super::git::one_line;
 use super::report::{self, Report};
 use crate::model::*;
 
-mod condition;
+pub mod condition;
 pub use condition::*;
 
 /// The most options a decision node can have, and the longest one.
@@ -874,6 +874,7 @@ mod tests {
             version: 1,
             nodes,
             rework_edges: vec![],
+            data_edges: vec![],
             settings: FlowSettings::default(),
             updated_at: String::new(),
             versions: vec![],
@@ -917,6 +918,8 @@ mod tests {
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,
+            effects: vec![],
+            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

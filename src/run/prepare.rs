@@ -36,6 +36,9 @@ pub fn flow_requires_git(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> 
         if matches!(node.kind, NodeKind::Integration | NodeKind::SourceControl) {
             return true;
         }
+        if node.kind == NodeKind::GitHub && node.config.github.op.requires_git() {
+            return true;
+        }
         if node.kind == NodeKind::Agent
             && let Some(profile) = agents
                 .iter()
@@ -383,6 +386,8 @@ pub fn prepare_or_enqueue(
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,
+            effects: Vec::new(),
+            debug: DebugState::default(),
             cause: None,
             created_at: now.clone(),
             updated_at: now.clone(),

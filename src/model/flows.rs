@@ -14,6 +14,13 @@ pub enum NodeKind {
     TestPipeline,
     OrchestratorDecision,
     Condition,
+    Loop,
+    File,
+    Transform,
+    Command,
+    HttpRequest,
+    GitHub,
+    DiscordWebhook,
     Integration,
     SourceControl,
     DynamicFanout,
@@ -21,12 +28,19 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 9] = [
+    pub const ALL: [NodeKind; 16] = [
         Self::Agent,
         Self::HumanApproval,
         Self::TestPipeline,
         Self::OrchestratorDecision,
         Self::Condition,
+        Self::Loop,
+        Self::File,
+        Self::Transform,
+        Self::Command,
+        Self::HttpRequest,
+        Self::GitHub,
+        Self::DiscordWebhook,
         Self::Integration,
         Self::SourceControl,
         Self::DynamicFanout,
@@ -40,6 +54,13 @@ impl NodeKind {
             Self::TestPipeline => "test_pipeline",
             Self::OrchestratorDecision => "orchestrator_decision",
             Self::Condition => "condition",
+            Self::Loop => "loop",
+            Self::File => "file",
+            Self::Transform => "transform",
+            Self::Command => "command",
+            Self::HttpRequest => "http_request",
+            Self::GitHub => "github",
+            Self::DiscordWebhook => "discord_webhook",
             Self::Integration => "integration",
             Self::SourceControl => "source_control",
             Self::DynamicFanout => "dynamic_fanout",
@@ -79,13 +100,16 @@ pub enum ConditionRule {
     ChecksPassed,
     /// Nearest upstream DecisionReport.v1 choice matches branch `when`.
     DecisionChoice,
+    /// Evaluates `ConditionConfig::expression` against typed upstream outputs (`true`/`false`).
+    Expression,
 }
 
 impl ConditionRule {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::ReviewApproved,
         Self::ChecksPassed,
         Self::DecisionChoice,
+        Self::Expression,
     ];
 
     pub fn key(self) -> &'static str {
@@ -93,6 +117,7 @@ impl ConditionRule {
             Self::ReviewApproved => "review_approved",
             Self::ChecksPassed => "checks_passed",
             Self::DecisionChoice => "decision_choice",
+            Self::Expression => "expression",
         }
     }
 }
@@ -118,6 +143,9 @@ pub struct ConditionConfig {
     pub rule: ConditionRule,
     /// Natural-language routing criteria (used when `mode == AgentDecision` with this node's own `profile_id`).
     pub criteria: String,
+    /// Boolean expression evaluated when `mode == Rule` and `rule == ConditionRule::Expression`.
+    #[serde(default)]
+    pub expression: String,
     pub branches: Vec<ConditionBranch>,
 }
 
@@ -291,6 +319,23 @@ pub struct NodeConfig {
     /// File output policy for nodes that produce or edit files.
     #[serde(default)]
     pub file_output: FileOutputPolicy,
+    /// Extra instruction template appended to agent prompts (supports `{{step.field}}`).
+    #[serde(default)]
+    pub prompt_template: String,
+    #[serde(default)]
+    pub loop_cfg: LoopConfig,
+    #[serde(default)]
+    pub file: FileNodeConfig,
+    #[serde(default)]
+    pub transform: TransformNodeConfig,
+    #[serde(default)]
+    pub command: CommandNodeConfig,
+    #[serde(default)]
+    pub http: HttpNodeConfig,
+    #[serde(default)]
+    pub github: GitHubNodeConfig,
+    #[serde(default)]
+    pub discord: DiscordNodeConfig,
 }
 
 impl Default for NodeConfig {
@@ -310,6 +355,14 @@ impl Default for NodeConfig {
             update_base_branch: false,
             condition: ConditionConfig::default(),
             file_output: FileOutputPolicy::default(),
+            prompt_template: String::new(),
+            loop_cfg: LoopConfig::default(),
+            file: FileNodeConfig::default(),
+            transform: TransformNodeConfig::default(),
+            command: CommandNodeConfig::default(),
+            http: HttpNodeConfig::default(),
+            github: GitHubNodeConfig::default(),
+            discord: DiscordNodeConfig::default(),
         }
     }
 }
@@ -426,6 +479,8 @@ pub struct WorkflowVersionSnapshot {
     pub description: String,
     pub nodes: Vec<FlowNode>,
     pub rework_edges: Vec<ReworkEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_edges: Vec<DataEdge>,
     pub settings: FlowSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layout: BTreeMap<String, [f32; 2]>,
@@ -445,6 +500,7 @@ impl WorkflowVersionSnapshot {
             description: def.description.clone(),
             nodes: def.nodes.clone(),
             rework_edges: def.rework_edges.clone(),
+            data_edges: def.data_edges.clone(),
             settings: def.settings.clone(),
             layout: def.layout.clone(),
         }
@@ -458,6 +514,7 @@ impl WorkflowVersionSnapshot {
             version: self.version,
             nodes: self.nodes.clone(),
             rework_edges: self.rework_edges.clone(),
+            data_edges: self.data_edges.clone(),
             settings: self.settings.clone(),
             updated_at: self.created_at.clone(),
             versions,
@@ -496,6 +553,8 @@ pub struct WorkflowDefinition {
     pub version: u32,
     pub nodes: Vec<FlowNode>,
     pub rework_edges: Vec<ReworkEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_edges: Vec<DataEdge>,
     pub settings: FlowSettings,
     pub updated_at: Iso8601,
     pub versions: Vec<FlowVersion>,

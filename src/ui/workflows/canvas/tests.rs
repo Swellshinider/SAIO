@@ -258,6 +258,7 @@ fn tab_cycling_walks_nodes_forward_and_backward() {
             version: 1,
             nodes: vec![node("a", &[]), node("b", &["a"]), node("c", &["b"])],
             rework_edges: vec![],
+            data_edges: vec![],
             settings: FlowSettings::default(),
             updated_at: String::new(),
             versions: vec![],
@@ -285,6 +286,7 @@ fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
         mode: crate::model::ConditionMode::Rule,
         rule: crate::model::ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             crate::model::ConditionBranch {
                 label: "Approved".into(),
@@ -310,12 +312,19 @@ fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
 #[test]
 fn add_groups_categorizes_steps_and_excludes_orchestrator_decision() {
     let groups = add_groups(&[], Locale::English);
-    assert_eq!(groups.len(), 3);
+    assert_eq!(groups.len(), 4);
     let all_kinds: Vec<NodeKind> = groups
         .iter()
         .flat_map(|g| g.items.iter().map(|i| i.kind))
         .collect();
     assert!(all_kinds.contains(&NodeKind::Condition));
     assert!(all_kinds.contains(&NodeKind::DynamicFanout));
+    assert!(all_kinds.contains(&NodeKind::Loop));
+    assert!(all_kinds.contains(&NodeKind::File));
+    assert!(all_kinds.contains(&NodeKind::Transform));
+    assert!(all_kinds.contains(&NodeKind::Command));
+    assert!(all_kinds.contains(&NodeKind::HttpRequest));
+    assert!(all_kinds.contains(&NodeKind::GitHub));
+    assert!(all_kinds.contains(&NodeKind::DiscordWebhook));
     assert!(!all_kinds.contains(&NodeKind::OrchestratorDecision));
 }

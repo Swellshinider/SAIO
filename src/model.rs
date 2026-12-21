@@ -4,19 +4,23 @@ mod agents;
 mod automation;
 mod flows;
 mod instructions;
+mod nodes;
 mod providers;
 mod runs;
 mod skills;
 mod threads;
+mod triggers;
 
 pub use agents::*;
 pub use automation::*;
 pub use flows::*;
 pub use instructions::*;
+pub use nodes::*;
 pub use providers::*;
 pub use runs::*;
 pub use skills::*;
 pub use threads::*;
+pub use triggers::*;
 
 use serde::{Deserialize, Serialize};
 

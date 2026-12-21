@@ -258,6 +258,8 @@ fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
         totals: RunTotals::default(),
         budget_noticed: false,
         budget_approval: None,
+        effects: vec![],
+        debug: Default::default(),
         cause: None,
         created_at: "2026-12-07T00:00:00Z".into(),
         updated_at: "2026-12-07T00:00:00Z".into(),

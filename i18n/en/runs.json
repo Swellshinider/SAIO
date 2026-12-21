@@ -369,5 +369,11 @@
   "runs.automation.sidebar.paused": "Task automation paused",
   "runs.queue.title": "Pending queue ({count})",
   "runs.queue.paused_title": "Queue paused ({count})",
-  "runs.queue.resume": "Resume"
+  "runs.queue.resume": "Resume",
+  "runs.triggers.title": "Local triggers ({count} active)",
+  "runs.triggers.paused_title": "Local triggers paused ({count} configured)",
+  "runs.triggers.resume": "Resume triggers",
+  "runs.triggers.enable": "Enable",
+  "runs.triggers.disable": "Disable",
+  "runs.code.breakpoint_paused": "Paused at breakpoint"
 }

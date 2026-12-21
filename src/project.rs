@@ -87,6 +87,7 @@ fn check_links(root: &Path) -> Result<()> {
         "runs",
         "worktrees",
         "workspaces",
+        "secrets",
         "memory",
         SESSIONS,
     ];
@@ -143,6 +144,15 @@ pub fn open(root: &Path) -> Result<Workspace> {
     store.interrupt_threads()?;
     if !store.run_queue()?.is_empty() {
         store.set_queue_state(&crate::model::QueueState {
+            paused: true,
+            paused_reason: Some("reopened".into()),
+        })?;
+    }
+    if store
+        .triggers()
+        .is_ok_and(|list| list.iter().any(|t| t.enabled))
+    {
+        store.set_trigger_state(&crate::model::TriggerState {
             paused: true,
             paused_reason: Some("reopened".into()),
         })?;

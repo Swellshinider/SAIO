@@ -401,6 +401,7 @@ impl Store {
                 version: 1,
                 nodes: input.nodes,
                 rework_edges: input.rework_edges,
+                data_edges: Vec::new(),
                 settings: input.settings,
                 updated_at: now.clone(),
                 versions: vec![FlowVersion {

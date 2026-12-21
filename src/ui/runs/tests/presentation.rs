@@ -799,6 +799,7 @@ fn condition_decision_shows_its_branch_label_in_dynamic_steps() {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ReviewApproved,
         criteria: String::new(),
+        expression: String::new(),
         branches: vec![
             ConditionBranch {
                 label: "Approved".into(),

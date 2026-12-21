@@ -369,5 +369,11 @@
   "runs.automation.sidebar.paused": "Automatización de tareas en pausa",
   "runs.queue.title": "Cola pendiente ({count})",
   "runs.queue.paused_title": "Cola en pausa ({count})",
-  "runs.queue.resume": "Reanudar"
+  "runs.queue.resume": "Reanudar",
+  "runs.triggers.title": "Disparadores locales ({count} activos)",
+  "runs.triggers.paused_title": "Disparadores locales en pausa ({count} configurados)",
+  "runs.triggers.resume": "Reanudar disparadores",
+  "runs.triggers.enable": "Activar",
+  "runs.triggers.disable": "Desactivar",
+  "runs.code.breakpoint_paused": "En pausa en el punto de interrupción"
 }

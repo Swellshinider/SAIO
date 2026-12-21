@@ -188,6 +188,13 @@ fn upstream_input_line(
         NodeKind::OrchestratorDecision => {
             loc.format("workflows.handoff.from_decision", &[("from", &dep.id)])
         }
+        NodeKind::Loop
+        | NodeKind::File
+        | NodeKind::Transform
+        | NodeKind::Command
+        | NodeKind::HttpRequest
+        | NodeKind::GitHub
+        | NodeKind::DiscordWebhook => format!("{} ({})", dep.id, dep.kind.key()),
         NodeKind::Join => loc.format("workflows.handoff.from_join", &[("from", &dep.id)]),
         NodeKind::SourceControl => {
             let feeds_ci_condition = receiver.kind == NodeKind::Condition
@@ -318,6 +325,17 @@ pub(super) fn describe_step(
         NodeKind::OrchestratorDecision => {
             loc.text("workflows.handoff.produces_decision").to_owned()
         }
+        NodeKind::Loop => format!("loop ({})", node.config.loop_cfg.max_iterations),
+        NodeKind::File => format!("file ({})", node.config.file.op.key()),
+        NodeKind::Transform => format!("transform ({})", node.config.transform.op.key()),
+        NodeKind::Command => node.config.command.program.clone(),
+        NodeKind::HttpRequest => format!(
+            "{} {}",
+            node.config.http.method.as_str(),
+            node.config.http.path
+        ),
+        NodeKind::GitHub => format!("github ({})", node.config.github.op.key()),
+        NodeKind::DiscordWebhook => "discord webhook".to_owned(),
     };
 
     let card_hint = match node.kind {
@@ -333,6 +351,7 @@ pub(super) fn describe_step(
                         loc.text("workflows.cond.rule.checks_passed").to_owned()
                     }
                     ConditionRule::DecisionChoice => produces.clone(),
+                    ConditionRule::Expression => cond.expression.clone(),
                 },
                 ConditionMode::AgentDecision => {
                     if node.profile_id.is_some() {

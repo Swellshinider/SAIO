@@ -207,9 +207,23 @@ pub fn render(
             pill_badge(mid, rw.label.clone(), rw.tone)
         })
         .collect();
+    // Offset edge badges clear of card bounding rects so cards never cover connection labels
+    // (including at compact zoom levels such as 53%).
     let forward_badges: Vec<AnyElement> = edge_badges
         .iter()
-        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone))
+        .map(|(mid, badge)| {
+            let mut pos = *mid;
+            for (_, rect) in cards.iter() {
+                let padded = Rect2 {
+                    min: Pt::new(rect.min.x - 16.0, rect.min.y - 16.0),
+                    max: Pt::new(rect.max.x + 16.0, rect.max.y + 16.0),
+                };
+                if padded.contains(pos) {
+                    pos.y = rect.min.y - 24.0;
+                }
+            }
+            pill_badge(pos, badge.text.clone(), badge.tone)
+        })
         .collect();
 
     // Build positioned step cards.
@@ -220,8 +234,13 @@ pub fn render(
             continue;
         };
         let local = Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom);
+        let compact_lod = zoom < 0.72;
         let w = CARD.x * zoom;
-        let h = CARD.y * zoom;
+        let h = if compact_lod {
+            (CARD.y * 0.62) * zoom
+        } else {
+            CARD.y * zoom
+        };
         let is_selected = selected_id.as_deref() == Some(&meta.id);
         let is_snap = snap_target.as_deref() == Some(&meta.id);
         let is_connecting_from = connecting.as_deref() == Some(&meta.id);

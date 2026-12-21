@@ -205,6 +205,9 @@ pub struct NodeState {
     /// Outcome of CI checks for a `SourceControl` node (`Some(true)` passed, `Some(false)` failed).
     #[serde(default)]
     pub ci_passed: Option<bool>,
+    /// Typed runtime outputs produced by this node, keyed by port name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub outputs: std::collections::BTreeMap<String, TypedValue>,
 }
 
 impl NodeState {
@@ -232,6 +235,7 @@ impl NodeState {
             dispatch: 0,
             agent_log_round: 0,
             ci_passed: None,
+            outputs: std::collections::BTreeMap::new(),
         }
     }
 
@@ -530,11 +534,91 @@ pub struct Run {
     pub budget_noticed: bool,
     /// New nodes wait for this approval, raised by the budget threshold.
     pub budget_approval: Option<String>,
+    /// External effect ledger (HTTP, GitHub, Discord, Command) for uncertainty tracking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectRecord>,
+    /// Per-run interactive debugger state (breakpoints, step mode, simulation default).
+    #[serde(default)]
+    pub debug: DebugState,
     /// Why the run failed, as a code.
     pub cause: Option<String>,
     pub created_at: Iso8601,
     pub updated_at: Iso8601,
     pub finished_at: Option<Iso8601>,
+}
+
+/// Lifecycle of one external side effect invoked by a workflow node.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectStatus {
+    #[default]
+    Planned,
+    Simulated,
+    Uncertain,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct EffectRecord {
+    pub id: String,
+    pub node_id: String,
+    pub kind: String,
+    pub summary: String,
+    pub status: EffectStatus,
+    pub external_ref: Option<String>,
+    pub recorded_at: Iso8601,
+}
+
+/// Interactive debugging configuration and pause state scoped to a single run.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DebugState {
+    pub enabled: bool,
+    pub breakpoints: Vec<String>,
+    pub paused_at_node: Option<String>,
+    pub step_mode: bool,
+    /// Simulate external actions by default during debugging so no unintended messages/PRs fire.
+    pub simulate_external: bool,
+    /// One-shot override permitting a single real external send on this node id.
+    pub real_once_node: Option<String>,
+}
+
+impl Default for DebugState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            breakpoints: Vec::new(),
+            paused_at_node: None,
+            step_mode: false,
+            simulate_external: true,
+            real_once_node: None,
+        }
+    }
+}
+
+/// Request to execute one node in isolation with editable or replayed upstream outputs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NodeTestRequest {
+    pub node_id: String,
+    pub inputs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, TypedValue>>,
+    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    pub simulate_external: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NodeTestResult {
+    pub node_id: String,
+    pub ok: bool,
+    pub simulated: bool,
+    pub error_code: Option<String>,
+    pub outputs: std::collections::BTreeMap<String, TypedValue>,
+    pub effect: Option<EffectRecord>,
+    pub file_changes: Vec<PendingFileWrite>,
+    pub preview: String,
 }
 
 impl Run {

@@ -397,6 +397,13 @@ impl Backend for Scripted {
         None
     }
 
+    fn execute_action(
+        &self,
+        job: &crate::run::nodes::ActionJob,
+    ) -> Result<crate::run::nodes::ActionResult, Failure> {
+        Ok(crate::run::nodes::simulate_action(job))
+    }
+
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
         self.launched.lock().unwrap().push(job.node_id.clone());
         let until = Instant::now() + Duration::from_secs(30);

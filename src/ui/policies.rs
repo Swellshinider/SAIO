@@ -16,6 +16,7 @@ use crate::store::Store;
 use crate::theme::{self, Tone};
 
 mod budget;
+mod destinations;
 mod policy;
 
 /// The tool policy as the text fields edit it: one list entry per line.
@@ -215,6 +216,7 @@ pub fn render(
 
     let budget_section = budget::render_budget_section(app, index, &root, cx);
     let policy_section = policy::render_policy_section(app, index, &root, cx);
+    let dest_section = destinations::render_destinations_section(app, index, cx);
 
     theme::page(
         title,
@@ -224,7 +226,8 @@ pub fn render(
             .w_full()
             .gap(px(theme::SECTION_GAP))
             .child(budget_section)
-            .child(policy_section),
+            .child(policy_section)
+            .child(dest_section),
         cx,
     )
     .into_any_element()

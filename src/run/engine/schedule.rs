@@ -152,6 +152,9 @@ impl Engine {
             return Ok(true);
         }
         let mut count = 0;
+        if self.should_pause_for_debug(run, i, &node.id)? {
+            return Ok(true);
+        }
         let condition_agent = is_condition_agent(&node);
         if node.kind == NodeKind::Agent {
             match dynamic::instances(run, &node) {
@@ -207,6 +210,13 @@ impl Engine {
                 }
                 Ok(true)
             }
+            NodeKind::Loop => self.run_loop_node(run, i, &node),
+            NodeKind::File => self.run_file_node(run, i, &node),
+            NodeKind::Transform => self.run_transform_node(run, i, &node),
+            NodeKind::Command
+            | NodeKind::HttpRequest
+            | NodeKind::GitHub
+            | NodeKind::DiscordWebhook => self.launch_action(run, i, &node),
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
@@ -249,7 +259,7 @@ impl Engine {
 
     /// A node that ends the moment it starts: a join, or a fan-out or decision that read its
     /// upstream report.
-    fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+    pub(super) fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
         run.nodes[i].status = NodeStatus::Succeeded;
         let id = run.nodes[i].node_id.clone();
         let event = EventKind::NodeSucceeded;
@@ -435,6 +445,18 @@ impl Engine {
                     run_inputs: (!run.run_inputs.is_empty()).then_some(&run.run_inputs),
                 },
             );
+            if !node.config.prompt_template.trim().is_empty() {
+                let ctx = crate::run::expr::ExprContext::from_run(run);
+                if let Ok((extra, _)) = crate::run::expr::render_template(
+                    &node.config.prompt_template,
+                    &ctx,
+                    crate::run::expr::SinkKind::Prompt,
+                ) && !extra.trim().is_empty()
+                {
+                    prompt.push_str("\n\n## Additional instructions\n");
+                    prompt.push_str(&extra);
+                }
+            }
             agent::append_question_history(&mut prompt, &history);
             if stopped_at_limit {
                 prompt.push_str(agent::LIMIT_NOTE);

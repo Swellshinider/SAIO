@@ -7,6 +7,7 @@ impl ProjectEntry {
             automation: None,
             runner: None,
             threads: None,
+            triggers: crate::run::triggers::TriggerEvaluator::default(),
             mode: Mode::Setup,
             tab: Tab::Threads,
             settings_tab: SettingsTab::Policies,
@@ -430,13 +431,39 @@ impl ProjectEntry {
                         self.screens.threads.on_thread_run_started(thread_id);
                     }
                     Notice::Changed(id) => {
-                        if let (Some(automation), Mode::Project(ws)) =
-                            (&self.automation, &self.mode)
+                        if let Mode::Project(ws) = &self.mode
                             && let Ok(run) = ws.store.run(&id)
-                            && let Some(task_id) = run.task_id().map(str::to_owned)
                         {
-                            automation.notify_run_started(run.id.clone(), task_id.clone());
-                            automation.notify_run_status(run.id, run.status, task_id);
+                            if let (Some(automation), Some(task_id)) =
+                                (&self.automation, run.task_id().map(str::to_owned))
+                            {
+                                automation.notify_run_started(run.id.clone(), task_id.clone());
+                                automation.notify_run_status(run.id.clone(), run.status, task_id);
+                            }
+                            if matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
+                                && let Some(runner) = &self.runner
+                            {
+                                let fired = self.triggers.on_run_finished(
+                                    &ws.store,
+                                    &run.id,
+                                    &run.flow.id,
+                                    run.status,
+                                    &run.trigger.chain,
+                                );
+                                for trig in fired {
+                                    let _ = runner.start_request(crate::run::StartRequest {
+                                        flow_id: trig.flow_id,
+                                        flow_version: None,
+                                        task: crate::run::RunTaskSource::None {
+                                            inputs: trig.inputs,
+                                            trigger: trig.meta,
+                                        },
+                                        thread_target: None,
+                                        queue_if_full: true,
+                                        from_queue_id: None,
+                                    });
+                                }
+                            }
                         }
                         self.screens.runs.changed(&id);
                         self.screens.tasks.refresh();
@@ -459,6 +486,30 @@ impl ProjectEntry {
                         }
                     }
                 }
+            }
+        }
+        if let (Mode::Project(ws), Some(runner)) = (&self.mode, &self.runner) {
+            let denied = ws
+                .store
+                .tool_policy()
+                .map(|p| p.denied_paths)
+                .unwrap_or_default();
+            let fired =
+                self.triggers
+                    .poll(&self.root, &ws.store, &denied, std::time::Instant::now());
+            for trig in fired {
+                changed = true;
+                let _ = runner.start_request(crate::run::StartRequest {
+                    flow_id: trig.flow_id,
+                    flow_version: None,
+                    task: crate::run::RunTaskSource::None {
+                        inputs: trig.inputs,
+                        trigger: trig.meta,
+                    },
+                    thread_target: None,
+                    queue_if_full: true,
+                    from_queue_id: None,
+                });
             }
         }
         let automation_notices = self

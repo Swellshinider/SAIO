@@ -11,12 +11,15 @@
 pub mod agent;
 pub mod automation;
 pub mod backend;
+pub mod debug;
 pub mod dynamic;
 mod engine;
 pub mod export;
+pub mod expr;
 pub(crate) mod file_context;
 pub mod git;
 pub mod logs;
+pub mod nodes;
 mod prepare;
 pub mod process;
 pub(crate) mod redact;
@@ -30,6 +33,7 @@ mod session_codex;
 mod session_wire;
 pub mod thread;
 pub mod transcript;
+pub mod triggers;
 pub mod usage;
 pub mod workspace;
 
@@ -383,6 +387,13 @@ pub trait Backend: Send + Sync {
     /// `passed` when every command passed, not when a test failed, and `Err`
     /// when the commands could not run.
     fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure>;
+    /// Executes an external action node (`Command`, `HttpRequest`, `GitHub`, `DiscordWebhook`).
+    fn execute_action(
+        &self,
+        job: &nodes::ActionJob,
+    ) -> std::result::Result<nodes::ActionResult, Failure> {
+        nodes::execute_action_os(job)
+    }
     /// A clock that only moves forward, for the runtime budget.
     fn seconds(&self) -> u64 {
         static START: OnceLock<Instant> = OnceLock::new();
@@ -436,6 +447,34 @@ pub enum Command {
         approval_id: String,
         resolution: FileConflictResolution,
     },
+    /// Toggle a debugger breakpoint on `node` for `run`.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    DebugToggleBreakpoint {
+        run: String,
+        node: String,
+    },
+    /// Enable/disable external action simulation during debugging.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    DebugSetSimulate {
+        run: String,
+        simulate: bool,
+    },
+    /// Allow one real external send for `node` while debugging.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    DebugSendRealOnce {
+        run: String,
+        node: String,
+    },
+    /// Execute the paused step and pause before the next node.
+    #[cfg(test)]
+    DebugStepOver(String),
+    /// Resume execution until the next breakpoint or completion.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    DebugContinue(String),
     Cancel(String),
     Approve(String),
     Reject(String),
@@ -548,6 +587,7 @@ pub enum Outcome {
     CiWait(std::result::Result<PrChecksStatus, Failure>),
     Merge(std::result::Result<(), Failure>),
     BaseSync(std::result::Result<SyncOutcome, Failure>),
+    Action(std::result::Result<(String, nodes::ActionResult), (String, Failure)>),
 }
 
 /// The state of the remote when the source control step reaches it.

@@ -27,6 +27,7 @@ mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod threads;
+mod triggers;
 mod validate;
 
 pub use automation::{MAX_AUTOMATION_INTERVAL_MINUTES, MIN_AUTOMATION_INTERVAL_MINUTES};

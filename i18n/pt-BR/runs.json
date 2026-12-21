@@ -369,5 +369,11 @@
   "runs.automation.sidebar.paused": "Automação de tarefas pausada",
   "runs.queue.title": "Fila pendente ({count})",
   "runs.queue.paused_title": "Fila pausada ({count})",
-  "runs.queue.resume": "Retomar"
+  "runs.queue.resume": "Retomar",
+  "runs.triggers.title": "Gatilhos locais ({count} ativos)",
+  "runs.triggers.paused_title": "Gatilhos locais pausados ({count} configurados)",
+  "runs.triggers.resume": "Retomar gatilhos",
+  "runs.triggers.enable": "Ativar",
+  "runs.triggers.disable": "Desativar",
+  "runs.code.breakpoint_paused": "Pausado no ponto de interrupção"
 }

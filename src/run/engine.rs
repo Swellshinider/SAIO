@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 use crate::model::*;
 use crate::store::{Store, actor};
 
+mod actions;
 mod denylist;
 mod files;
 mod graph;
@@ -98,6 +99,7 @@ enum JobKind {
     CiWait,
     Merge,
     BaseSync,
+    Action,
 }
 
 impl JobKind {
@@ -113,6 +115,7 @@ impl JobKind {
             Self::CiWait => Outcome::CiWait(Err(code)),
             Self::Merge => Outcome::Merge(Err(code)),
             Self::BaseSync => Outcome::BaseSync(Err(code)),
+            Self::Action => Outcome::Action(Err((String::new(), code))),
         }
     }
 }
@@ -495,6 +498,65 @@ impl Engine {
                 approval_id,
                 resolution,
             } => self.resolve_file_conflict(&approval_id, resolution),
+            #[cfg(test)]
+            Command::DebugToggleBreakpoint { run, node } => self.update(&run, |_, r| {
+                r.debug.enabled = true;
+                if let Some(pos) = r.debug.breakpoints.iter().position(|b| b == &node) {
+                    r.debug.breakpoints.remove(pos);
+                } else {
+                    r.debug.breakpoints.push(node);
+                }
+                Ok(())
+            }),
+            #[cfg(test)]
+            Command::DebugSetSimulate { run, simulate } => self.update(&run, |_, r| {
+                r.debug.enabled = true;
+                r.debug.simulate_external = simulate;
+                Ok(())
+            }),
+            #[cfg(test)]
+            Command::DebugSendRealOnce { run, node } => self.update(&run, |_, r| {
+                r.debug.enabled = true;
+                r.debug.real_once_node = Some(node);
+                Ok(())
+            }),
+            #[cfg(test)]
+            Command::DebugStepOver(run_id) => self.update(&run_id, |me, r| {
+                r.debug.enabled = true;
+                r.debug.step_mode = true;
+                if let Some(paused) = r.debug.paused_at_node.clone()
+                    && let Some(i) = r.node_index(&paused)
+                {
+                    r.nodes[i].status = NodeStatus::Ready;
+                    r.nodes[i].failure = None;
+                    let _ = me.event(
+                        r,
+                        Actor::Operator,
+                        EventKind::NodeRetried,
+                        Some(&paused),
+                        None,
+                    );
+                }
+                Ok(())
+            }),
+            #[cfg(test)]
+            Command::DebugContinue(run_id) => self.update(&run_id, |me, r| {
+                r.debug.step_mode = false;
+                if let Some(paused) = r.debug.paused_at_node.clone()
+                    && let Some(i) = r.node_index(&paused)
+                {
+                    r.nodes[i].status = NodeStatus::Ready;
+                    r.nodes[i].failure = None;
+                    let _ = me.event(
+                        r,
+                        Actor::Operator,
+                        EventKind::NodeRetried,
+                        Some(&paused),
+                        None,
+                    );
+                }
+                Ok(())
+            }),
             Command::Cancel(id) => self.update(&id, |me, run| {
                 if !run.status.is_active() && run.status != RunStatus::Interrupted {
                     return Err(invalid());

@@ -65,5 +65,9 @@
   "policies.example.pnpm_lint.description": "Runs the lint script of the package.",
   "policies.custom.agents": "Allowed agents",
   "policies.custom.agents_empty": "No global agents yet. Create agents under Agents in the sidebar.",
-  "policies.custom.example_present": "That example is already in the list."
+  "policies.custom.example_present": "That example is already in the list.",
+  "policies.destinations.title": "Authorized destinations",
+  "policies.destinations.empty": "No external HTTP API or Discord webhook destinations configured for this project.",
+  "policies.secrets.title": "OS-encrypted secrets",
+  "policies.secrets.empty": "No secrets stored for this project."
 }

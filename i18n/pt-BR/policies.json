@@ -65,5 +65,9 @@
   "policies.example.pnpm_lint.description": "Executa o script de lint do pacote.",
   "policies.custom.agents": "Agentes permitidos",
   "policies.custom.agents_empty": "Nenhum agente global ainda. Crie agentes em Agentes na barra lateral.",
-  "policies.custom.example_present": "Esse exemplo já está na lista."
+  "policies.custom.example_present": "Esse exemplo já está na lista.",
+  "policies.destinations.title": "Destinos autorizados",
+  "policies.destinations.empty": "Nenhum destino externo de API HTTP ou webhook do Discord configurado para este projeto.",
+  "policies.secrets.title": "Segredos criptografados pelo sistema",
+  "policies.secrets.empty": "Nenhum segredo salvo para este projeto."
 }

@@ -73,10 +73,17 @@ details.
 - **Decide how far agents go:** push permission is set per agent, and each workflow step sets
   whether to push, open a pull request, wait for CI checks, merge and sync the local base branch
   with or without your approval.
-- **Hand a task to a team of agents** with visual **Condition (IF)** branching and rework loops,
-  and follow the run: steps, logs, cost and questions.
-- **Run local task automation per project:** pick Open tasks by priority or with a read-only AI
-  Task Picker and run your PR/CI workflow automatically (paused on reopen until you click Resume).
+- **Hand a task or ad-hoc input to workflows** with visual **Condition (IF)** branching, bounded
+  loops, typed `{{step.field}}` expressions, searchable node catalog, inline step editing, and a
+  collapsible **Data & Debug** panel with isolated simulated testing and breakpoints.
+- **Automate with or without Git:** workflows that do not touch version control run in isolated
+  `.saio/workspaces/` snapshots with per-node file output policies (`RunOnly`, `AutoWrite`,
+  `AwaitDiffReview`) and conflict preservation. Combine agents, files (JSON, CSV/TSV, TXT, MD),
+  data transformations, commands, authorized HTTP requests, GitHub (`gh`), and Discord webhooks.
+- **Pin versions and run multiple workflows per project:** global workflows store full version
+  snapshots that each project activates independently, with per-project concurrency limits, a
+  persistent FIFO queue, and unified local triggers (schedule, file watch, task events, Git events,
+  and flow chaining) — all paused on project reopen until you click **Resume**.
 - **Work on several projects** in one window, each with its own tasks.
 - **Reuse agents, roles, workflows, skills and instructions** across projects, with token
   estimates and per-project limits and tools.

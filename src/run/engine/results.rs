@@ -75,7 +75,10 @@ impl Engine {
                 if result.verdict == Some(Verdict::ChangesRequested) || state.verdict.is_none() {
                     state.verdict = result.verdict.or(state.verdict);
                 }
-                state.reports.extend(result.report);
+                if let Some(report_text) = result.report.as_deref() {
+                    self.record_agent_outputs(run, i, report_text);
+                }
+                run.nodes[i].reports.extend(result.report);
                 if !result.file_changes.is_empty()
                     && self.record_file_changes(run, i, &done.node_id, result.file_changes)?
                 {
@@ -97,10 +100,46 @@ impl Engine {
                 return self.finish_instance(run, i, index, Some(failure.code));
             }
             Outcome::Tests(Ok(result)) if result.passed => {
+                run.nodes[i].outputs.insert(
+                    "passed".into(),
+                    TypedValue::new(
+                        ValueType::Boolean,
+                        serde_json::Value::Bool(true),
+                        Taint::Trusted,
+                    ),
+                );
+                if let Some(ref r) = result.report {
+                    run.nodes[i].outputs.insert(
+                        "report".into(),
+                        TypedValue::new(
+                            ValueType::Text,
+                            serde_json::Value::String(r.clone()),
+                            Taint::Trusted,
+                        ),
+                    );
+                }
                 run.nodes[i].reports.extend(result.report);
                 run.nodes[i].finished += 1;
             }
             Outcome::Tests(Ok(result)) => {
+                run.nodes[i].outputs.insert(
+                    "passed".into(),
+                    TypedValue::new(
+                        ValueType::Boolean,
+                        serde_json::Value::Bool(false),
+                        Taint::Trusted,
+                    ),
+                );
+                if let Some(ref r) = result.report {
+                    run.nodes[i].outputs.insert(
+                        "report".into(),
+                        TypedValue::new(
+                            ValueType::Text,
+                            serde_json::Value::String(r.clone()),
+                            Taint::Trusted,
+                        ),
+                    );
+                }
                 run.nodes[i].reports.extend(result.report);
                 if has_downstream_checks_condition(run, &done.node_id) {
                     run.nodes[i].finished += 1;
@@ -128,6 +167,9 @@ impl Engine {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
                 state.finished += 1;
+            }
+            Outcome::Action(result) => {
+                return self.finish_action(run, i, &done.node_id, result);
             }
             Outcome::Integration(Ok(drift)) => {
                 if drift {

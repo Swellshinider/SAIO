@@ -360,6 +360,11 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             profile: None,
         },
         AddItem {
+            label: loc.text("workflows.kind.loop").to_owned(),
+            kind: NodeKind::Loop,
+            profile: None,
+        },
+        AddItem {
             label: loc.text("workflows.kind.human_approval").to_owned(),
             kind: NodeKind::HumanApproval,
             profile: None,
@@ -376,10 +381,43 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
         },
     ];
 
+    let data_items = vec![
+        AddItem {
+            label: loc.text("workflows.kind.file").to_owned(),
+            kind: NodeKind::File,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.transform").to_owned(),
+            kind: NodeKind::Transform,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.command").to_owned(),
+            kind: NodeKind::Command,
+            profile: None,
+        },
+    ];
+
     let git_test_items = vec![
         AddItem {
             label: loc.text("workflows.kind.test_pipeline").to_owned(),
             kind: NodeKind::TestPipeline,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.http_request").to_owned(),
+            kind: NodeKind::HttpRequest,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.github").to_owned(),
+            kind: NodeKind::GitHub,
+            profile: None,
+        },
+        AddItem {
+            label: loc.text("workflows.kind.discord_webhook").to_owned(),
+            kind: NodeKind::DiscordWebhook,
             profile: None,
         },
         AddItem {
@@ -404,6 +442,10 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             items: flow_items,
         },
         AddGroup {
+            title: loc.text("workflows.catalog.data").to_owned(),
+            items: data_items,
+        },
+        AddGroup {
             title: loc.text("workflows.add_group.git_tests").to_owned(),
             items: git_test_items,
         },
@@ -424,7 +466,13 @@ pub(super) fn kind_accent(kind: NodeKind, cx: &App) -> Hsla {
         NodeKind::HumanApproval => theme::tone_colors(Tone::Warning, cx).fg,
         NodeKind::TestPipeline => theme::tone_colors(Tone::Success, cx).fg,
         NodeKind::OrchestratorDecision => s.running,
-        NodeKind::Integration | NodeKind::SourceControl => theme::tone_colors(Tone::Info, cx).fg,
+        NodeKind::Integration | NodeKind::SourceControl | NodeKind::GitHub => {
+            theme::tone_colors(Tone::Info, cx).fg
+        }
+        NodeKind::Loop => rgb(0xA78BFA).into(),
+        NodeKind::File | NodeKind::Transform => theme::tone_colors(Tone::Success, cx).fg,
+        NodeKind::Command => theme::tone_colors(Tone::Warning, cx).fg,
+        NodeKind::HttpRequest | NodeKind::DiscordWebhook => s.accent,
         NodeKind::DynamicFanout | NodeKind::Join => theme::tone_colors(Tone::Neutral, cx).fg,
     }
 }

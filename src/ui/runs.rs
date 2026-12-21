@@ -14,6 +14,7 @@ mod render;
 mod rules;
 mod start_dialog;
 mod stream;
+mod triggers;
 mod view;
 mod words;
 

@@ -353,6 +353,7 @@ pub fn render(
             queue::render_queue_strip(data, &root, locale, cx),
         )
     };
+    let triggers_strip = triggers::render_triggers_strip(app, index, &root, locale, cx);
 
     if let Some(run) = run_opt.filter(|_| !runs_empty) {
         let (active_id, tab, inspector_tab) = {
@@ -426,6 +427,7 @@ pub fn render(
         page = page
             .child(top_bar)
             .when_some(queue_strip, |p, strip| p.child(strip))
+            .when_some(triggers_strip, |p, strip| p.child(strip))
             .child(auto_card)
             .child(div().flex_1().min_h_0().w_full().child(workspace));
     } else {

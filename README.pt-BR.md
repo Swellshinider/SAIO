@@ -74,11 +74,20 @@ Veja o guia do usuário para detalhes de configuração e política de fluxos de
 - **Definir até onde os agentes vão:** a permissão de push é definida por agente, e cada etapa
   do fluxo de trabalho define se faz push, abre um pull request, aguarda as verificações de CI,
   faz merge e sincroniza a branch base local com ou sem a sua aprovação.
-- **Entregar uma tarefa a uma equipe de agentes** com ramificação visual **Condição (IF)** e
-  laços de retrabalho, e acompanhar a execução: etapas, logs, custo e perguntas.
-- **Executar automação de tarefas local por projeto:** escolhe tarefas abertas por prioridade ou
-  com um Seletor de tarefas por IA somente leitura e executa o seu fluxo de PR/CI automaticamente
-  (fica pausada ao reabrir até você clicar em Retomar).
+- **Entregar uma tarefa ou entrada avulsa a fluxos de trabalho** com ramificação visual
+  **Condição (IF)**, laços limitados, expressões tipadas `{{step.field}}`, catálogo de nós com
+  busca, edição inline de etapas e um painel recolhível **Dados e depuração** com testes simulados
+  isolados e pontos de interrupção.
+- **Automatizar com ou sem Git:** fluxos de trabalho que não tocam o controle de versão executam em
+  snapshots isolados em `.saio/workspaces/`, com políticas de saída de arquivo por nó (`RunOnly`,
+  `AutoWrite`, `AwaitDiffReview`) e preservação de conflitos. Combine agentes, arquivos (JSON,
+  CSV/TSV, TXT, MD), transformações de dados, comandos, requisições HTTP autorizadas, GitHub (`gh`)
+  e webhooks do Discord.
+- **Fixar versões e executar vários fluxos por projeto:** fluxos globais armazenam snapshots
+  completos de versão que cada projeto ativa de forma independente, com limites de concorrência por
+  projeto, fila FIFO persistente e gatilhos locais unificados (agendamento, observação de arquivos,
+  eventos de tarefas, eventos do Git e encadeamento de fluxos) — tudo fica pausado ao reabrir o
+  projeto até você clicar em **Retomar**.
 - **Trabalhar em vários projetos** em uma só janela, cada um com as próprias tarefas.
 - **Reaproveitar agentes, funções, fluxos de trabalho, habilidades e instruções** entre projetos,
   com estimativas de tokens e limites e ferramentas por projeto.

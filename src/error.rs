@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 101] = [
+    pub const ALL_CODES: [&'static str; 115] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -122,6 +122,20 @@ impl Error {
         "version_content_unavailable",
         "workspace_too_large",
         "file_conflict",
+        "untrusted_input",
+        "expression_invalid",
+        "secrets_unavailable",
+        "secret_not_found",
+        "destination_not_allowed",
+        "destination_not_found",
+        "invalid_webhook_url",
+        "response_too_large",
+        "http_failed",
+        "transform_failed",
+        "trigger_cycle",
+        "trigger_invalid",
+        "effect_uncertain",
+        "breakpoint_paused",
     ];
 
     pub fn code(&self) -> &'static str {

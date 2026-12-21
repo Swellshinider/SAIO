@@ -1,7 +1,10 @@
 //! Settings → Workflows: a grid of workflow cards (status, steps, agents) and a resizable
 //! GPU canvas + side inspector editor.
 mod canvas;
+#[cfg(test)]
+mod catalog;
 mod condition_inspector;
+mod debug_panel;
 mod editor;
 mod flow_inspector;
 mod form;
@@ -98,6 +101,7 @@ pub(super) struct Editing {
     warnings_open: bool,
     pub(super) advanced_open: bool,
     split_state: Option<Entity<ResizableState>>,
+    debug: debug_panel::DebugPanelState,
     flow_inputs: Option<FlowInputs>,
     pub(super) step_inputs: Option<StepInputs>,
     /// The global agents the workflow is checked against, read again after `agents_changed`.
@@ -136,6 +140,7 @@ impl Editing {
             warnings_open: false,
             advanced_open: false,
             split_state: None,
+            debug: debug_panel::DebugPanelState::new(),
             flow_inputs: None,
             step_inputs: None,
         }

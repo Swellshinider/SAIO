@@ -52,6 +52,10 @@ pub(in crate::run) enum Launch {
     BaseSync {
         base_branch: String,
     },
+    Action {
+        job: Box<crate::run::nodes::ActionJob>,
+        effect_id: String,
+    },
 }
 
 pub(in crate::run) struct Continuation {
@@ -70,6 +74,7 @@ impl Launch {
             Self::CiWait { .. } => JobKind::CiWait,
             Self::Merge { .. } => JobKind::Merge,
             Self::BaseSync { .. } => JobKind::BaseSync,
+            Self::Action { .. } => JobKind::Action,
         }
     }
 }
@@ -338,5 +343,14 @@ pub(in crate::run) fn execute(
             }
             vcs.sync_base_branch(&base_branch)
         })()),
+        Launch::Action { job, effect_id } => {
+            if stopped() {
+                return Outcome::Action(Err((effect_id, "cancelled")));
+            }
+            match backend.execute_action(&job) {
+                Ok(res) => Outcome::Action(Ok((effect_id, res))),
+                Err(code) => Outcome::Action(Err((effect_id, code))),
+            }
+        }
     }
 }

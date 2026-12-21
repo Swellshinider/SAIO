@@ -48,7 +48,7 @@ The processes SAIO can start are:
   installer with fixed arguments or the SAIO executable after a portable swap (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
 
-SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `memory` and
+SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `workspaces`, `secrets`, `memory` and
 `sessions`), so project content cannot make it write outside the data directory. A conversation's
 folder under `sessions/` is used only when its id is a plain folder name, and the files SAIO writes
 there replace whatever has their name.

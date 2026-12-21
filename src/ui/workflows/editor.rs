@@ -250,6 +250,7 @@ pub(super) fn render_editor(
 
     let canvas_el = canvas::render(app, &issues, &agents, cx);
     let inspector_el = render_inspector(app, &issues, &agents, cx);
+    let debug_el = debug_panel::render_debug_panel(app, &agents, cx);
 
     let room = theme::viewport_width(window, cx);
     let max_panel = (room * 0.55).min(room - MIN_CANVAS).max(MIN_PANEL);
@@ -289,7 +290,8 @@ pub(super) fn render_editor(
                                     .child(div().size_full().pl(px(10.0)).child(inspector_el)),
                             ),
                     ),
-                ),
+                )
+                .child(debug_el),
         )
         .into_any_element()
 }
