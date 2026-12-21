@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::model::SecretMeta;
 use crate::store::Store;
 
+#[cfg(target_os = "windows")]
 pub const SECRETS_DIR: &str = "secrets";
 pub const SECRET_META_KIND: &str = "secret_meta";
 
@@ -487,7 +488,7 @@ impl SecretBackend for OsSecrets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{self, tests::Scratch};
+    use crate::project::tests::Scratch;
 
     #[test]
     fn in_memory_and_secret_meta_roundtrip() {
@@ -520,13 +521,13 @@ mod tests {
     #[test]
     fn windows_dpapi_encrypts_and_decrypts_secret_file() {
         let root = Scratch::new("dpapi-secrets");
-        std::fs::create_dir_all(root.0.join(project::DIR)).unwrap();
+        std::fs::create_dir_all(root.0.join(crate::project::DIR)).unwrap();
         let backend = OsSecrets;
         let plain = "https://discord.com/api/webhooks/42/super-secret";
         backend.put(&root.0, "sec-test", plain).unwrap();
         let raw = std::fs::read(
             root.0
-                .join(project::DIR)
+                .join(crate::project::DIR)
                 .join(SECRETS_DIR)
                 .join("sec-test.bin"),
         )
