@@ -418,22 +418,26 @@ impl Engine {
                 let hidden = dynamic::hidden_from_item(run, &node);
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
-            let step_instructions = if !node.config.prompt_template.trim().is_empty() {
-                let ctx = crate::run::expr::ExprContext::from_run(run);
-                match crate::run::expr::render_template(
-                    &node.config.prompt_template,
-                    &ctx,
-                    crate::run::expr::SinkKind::Prompt,
-                ) {
-                    Ok((extra, _)) => (!extra.trim().is_empty()).then_some(extra),
-                    Err(code) => {
-                        self.block(run, i, code)?;
-                        return Ok(true);
+            let (step_instructions, step_instructions_untrusted) =
+                if !node.config.prompt_template.trim().is_empty() {
+                    let ctx = crate::run::expr::ExprContext::from_run(run);
+                    match crate::run::expr::render_template(
+                        &node.config.prompt_template,
+                        &ctx,
+                        crate::run::expr::SinkKind::Prompt,
+                    ) {
+                        Ok((extra, taint)) => (
+                            (!extra.trim().is_empty()).then_some(extra),
+                            taint.is_untrusted(),
+                        ),
+                        Err(code) => {
+                            self.block(run, i, code)?;
+                            return Ok(true);
+                        }
                     }
-                }
-            } else {
-                None
-            };
+                } else {
+                    (None, false)
+                };
             let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
             let memory = self.memory.load(Ordering::SeqCst);
             let mut prompt = agent::prompt(
@@ -462,6 +466,7 @@ impl Engine {
                     ),
                     memory,
                     step_instructions: step_instructions.as_deref(),
+                    step_instructions_untrusted,
                     run_inputs: (!run.run_inputs.is_empty()).then_some(&run.run_inputs),
                 },
             );

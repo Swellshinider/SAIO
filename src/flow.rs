@@ -359,19 +359,22 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                             vec![("profile", profile.id.clone())],
                         );
                     }
-                    if node.spawn.policy == SpawnPolicy::PerPlanItem {
-                        let has_fanout = ancestors_of(&node.id)
-                            .into_iter()
-                            .any(|ancestor| by_id[ancestor].kind == NodeKind::DynamicFanout);
-                        if !has_fanout {
-                            add(
-                                IssueCode::PerItemWithoutFanout,
-                                Severity::Warning,
-                                Some(&node.id),
-                                vec![],
-                            );
-                        }
+                    if profile.role.eq_ignore_ascii_case("worker") {
+                        // Workers run directly from the task and step instructions without a plan.
                     }
+                }
+            }
+            if node.spawn.policy == SpawnPolicy::PerPlanItem {
+                let has_fanout = ancestors_of(&node.id)
+                    .into_iter()
+                    .any(|ancestor| by_id[ancestor].kind == NodeKind::DynamicFanout);
+                if !has_fanout {
+                    add(
+                        IssueCode::PerItemWithoutFanout,
+                        Severity::Warning,
+                        Some(&node.id),
+                        vec![],
+                    );
                 }
             }
         }
@@ -829,10 +832,22 @@ mod tests {
 
         let fanout = FlowNode::new("split", NodeKind::DynamicFanout);
         build.depends_on = vec!["split".into()];
-        let with_fanout = validate(&flow(vec![fanout, build], vec![]), &profiles);
+        let with_fanout = validate(&flow(vec![fanout, build.clone()], vec![]), &profiles);
         assert!(
             !codes(&with_fanout).contains(&IssueCode::PerItemWithoutFanout),
             "{with_fanout:?}"
+        );
+
+        // PerItemWithoutFanout still warns when the profile is missing.
+        build.depends_on.clear();
+        build.profile_id = None;
+        let missing_prof = validate(&flow(vec![build], vec![]), &profiles);
+        assert!(
+            missing_prof
+                .iter()
+                .any(|i| i.code == IssueCode::PerItemWithoutFanout
+                    && i.severity == Severity::Warning),
+            "{missing_prof:?}"
         );
     }
 

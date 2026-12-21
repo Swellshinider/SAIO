@@ -311,7 +311,7 @@ pub fn render(
     let rework_badges: Vec<AnyElement> = rework_arcs
         .iter()
         .map(|rw| {
-            let mid = sample(&arc_top(rw.from, rw.to), 2)[1];
+            let mid = sample(&arc_top_with_clearance(rw.from, rw.to, rw.clearance_y), 2)[1];
             pill_badge(mid, rw.label.clone(), rw.tone, true)
         })
         .collect();
@@ -370,11 +370,19 @@ pub fn render(
                 .icon(theme::icon::PLUS)
                 .label(loc.text("workflows.add_step").to_owned())
                 .dropdown_caret(true)
-                .on_click(cx.listener(|app, _, _, cx| {
+                .on_click(cx.listener(|app, _, window, cx| {
+                    let opening = app
+                        .workflows_ui
+                        .editing
+                        .as_ref()
+                        .is_some_and(|ed| !ed.canvas.picker_open);
                     if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                        ed.canvas.picker_open = !ed.canvas.picker_open;
-                        cx.notify();
+                        picker::set_picker_open(ed, opening, window, cx);
                     }
+                    if opening && let Some(inp) = picker::ensure_picker_input(app, window, cx) {
+                        inp.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    cx.notify();
                 })),
         )
         .child(
@@ -524,7 +532,7 @@ pub fn render(
             cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
                 window.focus(&fh_bg, cx);
                 if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                    ed.canvas.picker_open = false;
+                    picker::set_picker_open(ed, false, window, cx);
                     let scene = ed.canvas.screen_to_scene(ev.position);
                     let cards = card_rects(&ed.form);
                     let hit_edge = dependency_edges(&ed.form, &cards)
@@ -661,7 +669,7 @@ pub fn render(
             }
             cx.notify();
         }))
-        .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
+        .on_key_down(cx.listener(|app, ev: &KeyDownEvent, window, cx| {
             let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
@@ -680,7 +688,7 @@ pub fn render(
                 }
                 "escape" => {
                     if ed.canvas.picker_open {
-                        ed.canvas.picker_open = false;
+                        picker::set_picker_open(ed, false, window, cx);
                     } else if ed.canvas.connecting.take().is_some() {
                         ed.canvas.drag = None;
                     } else {
@@ -739,7 +747,7 @@ pub fn render(
                         let h = app_ctx_bg.clone();
                         let kind = item.kind;
                         let prof = item.profile.clone();
-                        let icon = shapes::node_icon(kind, item.role.as_deref());
+                        let icon = shapes::node_icon(kind, item.agent.as_ref());
                         let sz = shapes::node_size(kind);
                         let at = [live_scene.x - sz.x * 0.5, live_scene.y - sz.y * 0.5];
                         menu =

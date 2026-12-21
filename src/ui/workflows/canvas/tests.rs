@@ -485,7 +485,124 @@ fn conditional_routing_auto_layout_centers_diamond_and_join_vertically() {
 fn all_node_kinds_have_positive_sizes_and_insets_inside_bounds() {
     for kind in NodeKind::ALL {
         let sz = shapes::node_size(kind);
+        let rect = Rect2::from_min_size(Pt::ZERO, sz);
         let (l, r, t, b) = shapes::content_insets(kind);
         assert!(sz.x > l + r && sz.y > t + b, "{kind:?}: insets exceed size");
+        let corners = [
+            Pt::new(l, t),
+            Pt::new(sz.x - r, t),
+            Pt::new(sz.x - r, sz.y - b),
+            Pt::new(l, sz.y - b),
+        ];
+        for corner in corners {
+            assert!(
+                shapes::contains_point(kind, rect, corner),
+                "{kind:?}: inner corner {corner:?} falls outside silhouette {sz:?}"
+            );
+        }
+        let bp = shapes::breakpoint_anchor(kind, rect);
+        assert!(
+            (bp.y - rect.min.y).abs() < 0.01 && bp.x >= rect.min.x && bp.x <= rect.max.x,
+            "{kind:?}: breakpoint anchor {bp:?} not on top edge"
+        );
     }
+}
+
+#[test]
+fn silhouette_hit_test_and_ports_match_non_rectangular_shapes() {
+    let pill = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::Join));
+    assert!(shapes::contains_point(NodeKind::Join, pill, pill.center()));
+    assert!(!shapes::contains_point(
+        NodeKind::Join,
+        pill,
+        Pt::new(1.0, 1.0)
+    ));
+
+    let gate = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::HumanApproval));
+    assert!(shapes::contains_point(
+        NodeKind::HumanApproval,
+        gate,
+        gate.center()
+    ));
+    assert!(!shapes::contains_point(
+        NodeKind::HumanApproval,
+        gate,
+        Pt::new(1.0, 1.0)
+    ));
+
+    let para = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::Transform));
+    assert!(shapes::contains_point(
+        NodeKind::Transform,
+        para,
+        para.center()
+    ));
+    assert!(!shapes::contains_point(
+        NodeKind::Transform,
+        para,
+        Pt::new(1.0, 1.0)
+    ));
+    assert_eq!(
+        shapes::input_port(NodeKind::Transform, para).x,
+        shapes::PARALLELOGRAM_SKEW * 0.5
+    );
+    assert_eq!(
+        shapes::output_port(NodeKind::Transform, para).x,
+        para.max.x - shapes::PARALLELOGRAM_SKEW * 0.5
+    );
+
+    let doc = Rect2::from_min_size(Pt::ZERO, shapes::node_size(NodeKind::File));
+    assert!(shapes::contains_point(NodeKind::File, doc, doc.center()));
+    assert!(
+        !shapes::contains_point(NodeKind::File, doc, Pt::new(doc.max.x - 1.0, 1.0)),
+        "cut-off dog-ear corner must miss Document hit-test"
+    );
+}
+
+#[test]
+fn arc_top_clears_taller_intermediate_node() {
+    let cards = vec![
+        (
+            "a".to_owned(),
+            Rect2::from_min_size(Pt::new(0.0, 100.0), Pt::new(120.0, 60.0)),
+        ),
+        (
+            "mid".to_owned(),
+            Rect2::from_min_size(Pt::new(200.0, 0.0), Pt::new(120.0, 220.0)),
+        ),
+        (
+            "b".to_owned(),
+            Rect2::from_min_size(Pt::new(400.0, 100.0), Pt::new(120.0, 60.0)),
+        ),
+    ];
+    let f = form(
+        &[node("a", &[]), node("b", &["a"])],
+        vec![ReworkEdge {
+            from: "b".into(),
+            to: "a".into(),
+            max_loops: 2,
+        }],
+    );
+    let arcs = rework_arcs(&f, &cards);
+    assert_eq!(arcs.len(), 1);
+    let curve = arc_top_with_clearance(arcs[0].from, arcs[0].to, arcs[0].clearance_y);
+    let apex = sample(&curve, 2)[1];
+    assert!(
+        apex.y < 0.0,
+        "rework arc apex ({}) must clear tall intermediate node at y=0",
+        apex.y
+    );
+}
+
+#[test]
+fn auto_layout_handles_disconnected_and_mixed_height_stages() {
+    let mut cond = node("c", &[]);
+    cond.kind = NodeKind::Condition;
+    let join = node("j", &[]);
+    let layout = auto_layout(&[cond, join]);
+    assert_eq!(layout.len(), 2);
+    let c_h = shapes::node_size(NodeKind::Condition).y;
+    let j_h = shapes::node_size(NodeKind::Join).y;
+    assert_eq!(layout["c"][1], 0.0);
+    assert_eq!(layout["j"][1], c_h + ROW_GAP);
+    assert!(layout["j"][1] + j_h > layout["c"][1] + c_h);
 }

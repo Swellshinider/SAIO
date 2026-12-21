@@ -48,7 +48,7 @@ pub(super) fn shape_of(kind: NodeKind) -> NodeShape {
 /// Logical size `(width, height)` in scene units for a node of `kind`.
 pub(super) fn node_size(kind: NodeKind) -> Pt {
     match kind {
-        NodeKind::Condition | NodeKind::OrchestratorDecision => Pt::new(184.0, 132.0),
+        NodeKind::Condition | NodeKind::OrchestratorDecision => Pt::new(196.0, 140.0),
         NodeKind::Agent => Pt::new(232.0, 92.0),
         NodeKind::HumanApproval => Pt::new(208.0, 86.0),
         NodeKind::DynamicFanout | NodeKind::Loop => Pt::new(204.0, 84.0),
@@ -69,7 +69,10 @@ pub(super) fn node_size(kind: NodeKind) -> Pt {
 pub(super) fn input_port(kind: NodeKind, rect: Rect2) -> Pt {
     let mid_y = (rect.min.y + rect.max.y) * 0.5;
     match shape_of(kind) {
-        NodeShape::Parallelogram => Pt::new(rect.min.x + PARALLELOGRAM_SKEW * 0.5, mid_y),
+        NodeShape::Parallelogram => {
+            let skew = PARALLELOGRAM_SKEW.min(rect.width() * 0.2);
+            Pt::new(rect.min.x + skew * 0.5, mid_y)
+        }
         _ => Pt::new(rect.min.x, mid_y),
     }
 }
@@ -78,7 +81,10 @@ pub(super) fn input_port(kind: NodeKind, rect: Rect2) -> Pt {
 pub(super) fn output_port(kind: NodeKind, rect: Rect2) -> Pt {
     let mid_y = (rect.min.y + rect.max.y) * 0.5;
     match shape_of(kind) {
-        NodeShape::Parallelogram => Pt::new(rect.max.x - PARALLELOGRAM_SKEW * 0.5, mid_y),
+        NodeShape::Parallelogram => {
+            let skew = PARALLELOGRAM_SKEW.min(rect.width() * 0.2);
+            Pt::new(rect.max.x - skew * 0.5, mid_y)
+        }
         _ => Pt::new(rect.max.x, mid_y),
     }
 }
@@ -88,15 +94,39 @@ pub(super) fn top_port(rect: Rect2) -> Pt {
     Pt::new(rect.center().x, rect.min.y)
 }
 
-/// Safe inner padding `(left, right, top, bottom)` in scene units keeping content inside the shape.
+/// Anchor on each shape's actual top edge where the breakpoint indicator sits.
+pub(super) fn breakpoint_anchor(kind: NodeKind, rect: Rect2) -> Pt {
+    match shape_of(kind) {
+        NodeShape::Diamond => Pt::new(rect.center().x, rect.min.y),
+        NodeShape::Hexagon => {
+            let t = HEXAGON_TIP.min(rect.width() * 0.22);
+            Pt::new(rect.min.x + t + 10.0, rect.min.y)
+        }
+        NodeShape::OctagonGate => {
+            let c = OCTAGON_CHAMFER.min(rect.width().min(rect.height()) * 0.28);
+            Pt::new(rect.min.x + c + 8.0, rect.min.y)
+        }
+        NodeShape::Parallelogram => {
+            let s = PARALLELOGRAM_SKEW.min(rect.width() * 0.2);
+            Pt::new(rect.min.x + s + 10.0, rect.min.y)
+        }
+        NodeShape::StadiumPill => Pt::new(rect.min.x + rect.height() * 0.5, rect.min.y),
+        NodeShape::AgentCard | NodeShape::TechCard | NodeShape::Document => {
+            Pt::new(rect.min.x + 14.0, rect.min.y)
+        }
+    }
+}
+
+/// Safe inner padding `(left, right, top, bottom)` in scene units keeping all 4 inner corners
+/// inside the shape silhouette.
 pub(super) fn content_insets(kind: NodeKind) -> (f32, f32, f32, f32) {
     match shape_of(kind) {
-        NodeShape::Diamond => (38.0, 38.0, 28.0, 28.0),
-        NodeShape::Hexagon => (24.0, 24.0, 10.0, 10.0),
-        NodeShape::Parallelogram => (22.0, 22.0, 10.0, 10.0),
-        NodeShape::StadiumPill => (18.0, 18.0, 8.0, 8.0),
-        NodeShape::OctagonGate => (16.0, 16.0, 10.0, 10.0),
-        NodeShape::Document => (14.0, 22.0, 10.0, 10.0),
+        NodeShape::Diamond => (50.0, 50.0, 36.0, 36.0),
+        NodeShape::Hexagon => (26.0, 26.0, 10.0, 10.0),
+        NodeShape::Parallelogram => (24.0, 24.0, 10.0, 10.0),
+        NodeShape::StadiumPill => (20.0, 20.0, 8.0, 8.0),
+        NodeShape::OctagonGate => (16.0, 16.0, 12.0, 12.0),
+        NodeShape::Document => (14.0, 24.0, 12.0, 10.0),
         NodeShape::AgentCard => (14.0, 12.0, 10.0, 10.0),
         NodeShape::TechCard => (12.0, 12.0, 12.0, 8.0),
     }
@@ -194,11 +224,14 @@ pub(super) fn contains_point(kind: NodeKind, rect: Rect2, p: Pt) -> bool {
                 dx * dx + dy * dy <= r * r
             }
         }
-        NodeShape::Hexagon | NodeShape::OctagonGate | NodeShape::Parallelogram => {
+        NodeShape::Hexagon
+        | NodeShape::OctagonGate
+        | NodeShape::Parallelogram
+        | NodeShape::Document => {
             let poly = polygon_points(kind, rect);
             point_in_convex_polygon(&poly, p)
         }
-        NodeShape::Document | NodeShape::AgentCard | NodeShape::TechCard => true,
+        NodeShape::AgentCard | NodeShape::TechCard => true,
     }
 }
 
@@ -240,6 +273,15 @@ pub(super) fn mix_color(base: Hsla, tint: Hsla, t: f32) -> Hsla {
 pub(super) fn with_alpha(mut c: Hsla, alpha: f32) -> Hsla {
     c.a = alpha.clamp(0.0, 1.0);
     c
+}
+
+/// High-contrast foreground color for small pill/subtitle text over tinted surfaces.
+pub(super) fn accent_text_color(accent: Hsla, text: Hsla, dark: bool) -> Hsla {
+    if dark {
+        accent
+    } else {
+        mix_color(accent, text, 0.38)
+    }
 }
 
 /// Role-aware accent color for an agent profile in Dark or Light mode.
@@ -376,17 +418,31 @@ pub(super) fn kind_accent(kind: NodeKind, dark: bool) -> Hsla {
     rgb(hex).into()
 }
 
-/// Lucide icon matched to each `NodeKind` (or agent role).
-pub(super) fn node_icon(kind: NodeKind, role: Option<&str>) -> gpui_kit::assets::IconName {
+/// Lucide icon matched to each `NodeKind` (checking both `output_schema` and `role` for agents).
+pub(super) fn node_icon(
+    kind: NodeKind,
+    profile: Option<&AgentProfile>,
+) -> gpui_kit::assets::IconName {
     match kind {
-        NodeKind::Agent => match role.map(|r| r.trim().to_ascii_lowercase()).as_deref() {
-            Some("planner") => theme::icon::LIST_TREE,
-            Some("reviewer") => theme::icon::EYE,
-            Some("explorer") => theme::icon::COMPASS,
-            Some("orchestrator") => theme::icon::SPARKLES,
-            Some("test agent") => theme::icon::FLASK,
-            _ => theme::icon::WRENCH,
-        },
+        NodeKind::Agent => {
+            let schema = profile.map(|p| p.output_schema.trim()).unwrap_or("");
+            let role = profile
+                .map(|p| p.role.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if schema == report::PLAN || role == "planner" {
+                theme::icon::LIST_TREE
+            } else if schema == report::REVIEW || role == "reviewer" {
+                theme::icon::EYE
+            } else if schema == report::DECISION || role == "orchestrator" {
+                theme::icon::SPARKLES
+            } else if role == "explorer" {
+                theme::icon::COMPASS
+            } else if role == "test agent" {
+                theme::icon::FLASK
+            } else {
+                theme::icon::WRENCH
+            }
+        }
         NodeKind::Condition => theme::icon::ROUTE,
         NodeKind::OrchestratorDecision => theme::icon::SPARKLES,
         NodeKind::HumanApproval => theme::icon::SHIELD_CHECK,
@@ -419,7 +475,7 @@ pub(super) struct PaintNode {
     pub(super) has_severity: bool,
 }
 
-fn build_rounded_poly(pb: &mut PathBuilder, pts: &[Point<Pixels>], corner_r: f32) {
+fn build_rounded_poly(pb: &mut PathBuilder, pts: &[Point<Pixels>], corner_r: f32, max_ratio: f32) {
     let n = pts.len();
     if n < 3 {
         return;
@@ -435,7 +491,7 @@ fn build_rounded_poly(pb: &mut PathBuilder, pts: &[Point<Pixels>], corner_r: f32
         let v2 = (next.0 - curr.0, next.1 - curr.1);
         let l1 = (v1.0 * v1.0 + v1.1 * v1.1).sqrt().max(1e-3);
         let l2 = (v2.0 * v2.0 + v2.1 * v2.1).sqrt().max(1e-3);
-        let r = corner_r.min(l1 * 0.42).min(l2 * 0.42);
+        let r = corner_r.min(l1 * max_ratio).min(l2 * max_ratio);
 
         let a = (curr.0 + v1.0 / l1 * r, curr.1 + v1.1 / l1 * r);
         let b = (curr.0 + v2.0 / l2 * r, curr.1 + v2.1 / l2 * r);
@@ -474,7 +530,8 @@ fn shape_path(
                 to_win(Pt::new(rect.max.x, rect.max.y)),
                 to_win(Pt::new(rect.min.x, rect.max.y)),
             ];
-            build_rounded_poly(pb, &pts, r * factor);
+            // True semicircular caps matching `contains_point`.
+            build_rounded_poly(pb, &pts, r * factor, 0.5);
         }
         NodeShape::AgentCard | NodeShape::TechCard => {
             let pts = [
@@ -483,16 +540,21 @@ fn shape_path(
                 to_win(Pt::new(rect.max.x, rect.max.y)),
                 to_win(Pt::new(rect.min.x, rect.max.y)),
             ];
-            build_rounded_poly(pb, &pts, corner_r * factor);
+            build_rounded_poly(pb, &pts, corner_r * factor, 0.42);
+        }
+        NodeShape::Document => {
+            let pts: Vec<Point<Pixels>> =
+                polygon_points(kind, rect).into_iter().map(to_win).collect();
+            // Sharp top-right fold matches the dog-ear fill and hit-test polygon cleanly.
+            pb.add_polygon(&pts, true);
         }
         NodeShape::Diamond
         | NodeShape::Hexagon
         | NodeShape::OctagonGate
-        | NodeShape::Parallelogram
-        | NodeShape::Document => {
+        | NodeShape::Parallelogram => {
             let pts: Vec<Point<Pixels>> =
                 polygon_points(kind, rect).into_iter().map(to_win).collect();
-            build_rounded_poly(pb, &pts, corner_r * factor);
+            build_rounded_poly(pb, &pts, corner_r * factor, 0.42);
         }
     }
 }
@@ -614,7 +676,7 @@ pub(super) fn paint_node_shape(window: &mut Window, node: &PaintNode, ctx: &Pain
                 to_win(Pt::new(bar.max.x, bar.max.y)),
                 to_win(Pt::new(bar.min.x, bar.max.y)),
             ];
-            build_rounded_poly(&mut pb, &pts, 2.5 * factor);
+            build_rounded_poly(&mut pb, &pts, 2.5 * factor, 0.42);
             if let Ok(path) = pb.build() {
                 window.paint_path(path, node.accent);
             }
@@ -632,7 +694,7 @@ pub(super) fn paint_node_shape(window: &mut Window, node: &PaintNode, ctx: &Pain
                 to_win(Pt::new(strip.max.x, strip.max.y)),
                 to_win(Pt::new(strip.min.x, strip.max.y)),
             ];
-            build_rounded_poly(&mut pb, &pts, 2.0 * factor);
+            build_rounded_poly(&mut pb, &pts, 2.0 * factor, 0.42);
             if let Ok(path) = pb.build() {
                 window.paint_path(path, node.accent);
             }

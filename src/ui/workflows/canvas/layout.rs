@@ -198,12 +198,18 @@ pub(super) fn curve(from: Pt, to: Pt) -> [Pt; 4] {
     [from, from.add(reach), to.sub(reach), to]
 }
 
-/// Top-anchored cubic Bézier arc for rework loops, rising cleanly above both nodes.
-pub(super) fn arc_top(from: Pt, to: Pt) -> [Pt; 4] {
+/// Top-anchored cubic Bézier arc for rework loops, rising cleanly above both nodes and any
+/// intermediate obstruction whose top sits at or above `clearance_y`.
+pub(super) fn arc_top_with_clearance(from: Pt, to: Pt, clearance_y: f32) -> [Pt; 4] {
     let dx = (from.x - to.x).abs();
     let lift = 72.0 + (dx * 0.14).min(96.0);
-    let top_y = from.y.min(to.y) - lift;
+    let top_y = from.y.min(to.y).min(clearance_y) - lift;
     [from, Pt::new(from.x, top_y), Pt::new(to.x, top_y), to]
+}
+
+#[cfg(test)]
+pub(super) fn arc_top(from: Pt, to: Pt) -> [Pt; 4] {
+    arc_top_with_clearance(from, to, from.y.min(to.y))
 }
 
 pub(super) fn sample(c: &[Pt; 4], steps: usize) -> Vec<Pt> {
@@ -392,8 +398,18 @@ pub(super) fn dependency_edges(
 pub(super) struct ReworkArc {
     pub(super) from: Pt,
     pub(super) to: Pt,
+    pub(super) clearance_y: f32,
     pub(super) label: String,
     pub(super) tone: Tone,
+}
+
+fn clearance_between(from: Pt, to: Pt, cards: &[(String, Rect2)]) -> f32 {
+    let (min_x, max_x) = (from.x.min(to.x), from.x.max(to.x));
+    cards
+        .iter()
+        .filter(|(_, r)| r.max.x >= min_x && r.min.x <= max_x)
+        .map(|(_, r)| r.min.y)
+        .fold(from.y.min(to.y), f32::min)
 }
 
 /// Rework arcs from both flow-level `ReworkEdge`s and ancestor-targeting `Condition` branches.
@@ -403,21 +419,26 @@ pub(super) fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<Rew
         .edges
         .iter()
         .filter_map(|e| {
-            let from = index.get(e.from.as_str())?;
-            let to = index.get(e.to.as_str())?;
+            let from = shapes::top_port(*index.get(e.from.as_str())?);
+            let to = shapes::top_port(*index.get(e.to.as_str())?);
             Some(ReworkArc {
-                from: shapes::top_port(*from),
-                to: shapes::top_port(*to),
+                clearance_y: clearance_between(from, to, cards),
+                from,
+                to,
                 label: format!("\u{d7}{}", e.max_loops),
                 tone: Tone::Neutral,
             })
         })
         .collect();
     for rw in super::super::handoff::condition_rework_loops(form) {
-        if let (Some(from), Some(to)) = (index.get(rw.from.as_str()), index.get(rw.to.as_str())) {
+        if let (Some(from_r), Some(to_r)) = (index.get(rw.from.as_str()), index.get(rw.to.as_str()))
+        {
+            let from = shapes::top_port(*from_r);
+            let to = shapes::top_port(*to_r);
             out.push(ReworkArc {
-                from: shapes::top_port(*from),
-                to: shapes::top_port(*to),
+                clearance_y: clearance_between(from, to, cards),
+                from,
+                to,
                 label: format!("\u{21ba} {} \u{d7}{}", rw.label, rw.max_loops),
                 tone: Tone::Warning,
             });
@@ -426,37 +447,28 @@ pub(super) fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<Rew
     out
 }
 
-/// Midpoint pill badges on forward Condition branch edges and key data handoff edges.
-pub(super) fn edge_badges(
-    form: &FlowForm,
-    edges: &[(String, String, Pt, Pt)],
-    agents: &[AgentProfile],
-    loc: Locale,
-) -> Vec<(Pt, super::super::handoff::EdgeBadge)> {
-    edges
-        .iter()
-        .filter_map(|(from_id, to_id, from_pt, to_pt)| {
-            let badge = super::super::handoff::edge_label(form, from_id, to_id, agents, loc)?;
-            let mid = sample(&curve(*from_pt, *to_pt), 2)[1];
-            Some((mid, badge))
-        })
-        .collect()
-}
+type EdgeDecorations = (
+    Vec<(Pt, super::super::handoff::EdgeBadge)>,
+    HashMap<(String, String), Tone>,
+);
 
-/// Edge tones keyed by `(from_id, to_id)` derived alongside `edge_badges`.
-pub(super) fn edge_tones(
+/// Computes midpoint pill badges and edge tones in a single pass over `handoff::edge_label`.
+pub(super) fn edge_decorations(
     form: &FlowForm,
     edges: &[(String, String, Pt, Pt)],
     agents: &[AgentProfile],
     loc: Locale,
-) -> HashMap<(String, String), Tone> {
-    edges
-        .iter()
-        .filter_map(|(from_id, to_id, _, _)| {
-            let badge = super::super::handoff::edge_label(form, from_id, to_id, agents, loc)?;
-            Some(((from_id.clone(), to_id.clone()), badge.tone))
-        })
-        .collect()
+) -> EdgeDecorations {
+    let mut badges = Vec::new();
+    let mut tones = HashMap::new();
+    for (from_id, to_id, from_pt, to_pt) in edges {
+        if let Some(badge) = super::super::handoff::edge_label(form, from_id, to_id, agents, loc) {
+            let mid = sample(&curve(*from_pt, *to_pt), 2)[1];
+            tones.insert((from_id.clone(), to_id.clone()), badge.tone);
+            badges.push((mid, badge));
+        }
+    }
+    (badges, tones)
 }
 
 /// What the canvas derives from the form and the issues: rebuilt after an edit or a card
@@ -484,8 +496,7 @@ impl Geometry {
     ) -> Self {
         let cards = card_rects(form);
         let edges = dependency_edges(form, &cards);
-        let badges = edge_badges(form, &edges, agents, key.2);
-        let tones = edge_tones(form, &edges, agents, key.2);
+        let (badges, tones) = edge_decorations(form, &edges, agents, key.2);
         Self {
             key,
             edges: Rc::new(edges),
@@ -509,7 +520,7 @@ pub(super) struct AddItem {
     pub(super) label: String,
     pub(super) kind: NodeKind,
     pub(super) profile: Option<String>,
-    pub(super) role: Option<String>,
+    pub(super) agent: Option<AgentProfile>,
 }
 
 #[derive(Clone)]
@@ -526,14 +537,14 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             label: loc.format("workflows.canvas.add_agent", &[("name", &a.name)]),
             kind: NodeKind::Agent,
             profile: Some(a.id.clone()),
-            role: Some(a.role.clone()),
+            agent: Some(a.clone()),
         })
         .collect();
     agent_items.push(AddItem {
         label: loc.text("workflows.canvas.no_profile").to_owned(),
         kind: NodeKind::Agent,
         profile: None,
-        role: None,
+        agent: None,
     });
 
     let flow_items = vec![
@@ -541,31 +552,31 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             label: loc.text("workflows.kind.condition").to_owned(),
             kind: NodeKind::Condition,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.loop").to_owned(),
             kind: NodeKind::Loop,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.human_approval").to_owned(),
             kind: NodeKind::HumanApproval,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.dynamic_fanout").to_owned(),
             kind: NodeKind::DynamicFanout,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.join").to_owned(),
             kind: NodeKind::Join,
             profile: None,
-            role: None,
+            agent: None,
         },
     ];
 
@@ -574,19 +585,19 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             label: loc.text("workflows.kind.file").to_owned(),
             kind: NodeKind::File,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.transform").to_owned(),
             kind: NodeKind::Transform,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.command").to_owned(),
             kind: NodeKind::Command,
             profile: None,
-            role: None,
+            agent: None,
         },
     ];
 
@@ -595,37 +606,37 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
             label: loc.text("workflows.kind.test_pipeline").to_owned(),
             kind: NodeKind::TestPipeline,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.http_request").to_owned(),
             kind: NodeKind::HttpRequest,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.github").to_owned(),
             kind: NodeKind::GitHub,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.kind.discord_webhook").to_owned(),
             kind: NodeKind::DiscordWebhook,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.add.integration").to_owned(),
             kind: NodeKind::Integration,
             profile: None,
-            role: None,
+            agent: None,
         },
         AddItem {
             label: loc.text("workflows.add.source_control").to_owned(),
             kind: NodeKind::SourceControl,
             profile: None,
-            role: None,
+            agent: None,
         },
     ];
 
@@ -653,7 +664,6 @@ pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> 
 pub(super) struct CardMeta {
     pub(super) id: String,
     pub(super) kind: NodeKind,
-    pub(super) role: Option<String>,
     pub(super) profile: Option<AgentProfile>,
     pub(super) kind_label: String,
     pub(super) spawn: Option<String>,
@@ -689,7 +699,6 @@ pub(super) fn card_meta(
                 .cloned()
         })
         .flatten();
-    let role = profile.as_ref().map(|p| p.role.clone());
     let kind_label = loc
         .text(&format!("workflows.kind.{}", node.kind.key()))
         .to_owned();
@@ -706,7 +715,6 @@ pub(super) fn card_meta(
     CardMeta {
         id: node.id.clone(),
         kind: node.kind,
-        role,
         profile,
         kind_label,
         spawn,

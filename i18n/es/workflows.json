@@ -140,7 +140,7 @@
   "workflows.field.branch": "rama",
   "workflows.field.number": "número de issue / PR",
   "workflows.field.message_template": "plantilla de mensaje",
-  "workflows.field.prompt_template": "plantilla de prompt",
+  "workflows.field.prompt_template": "instrucciones del paso",
   "flow.issue.cycle": "Estos pasos se esperan entre sí en un ciclo: {path}. Usa un bucle de retrabajo para volver atrás.",
   "flow.issue.no_terminal": "Ningún paso termina el flujo. Cada ruta necesita un paso final.",
   "flow.issue.rework_unbounded": "El bucle de retrabajo de {from} a {to} debe volver a un paso anterior y repetirse de 1 a {limit} veces (ahora {max_loops}).",

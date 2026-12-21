@@ -45,6 +45,14 @@ pub fn grouped_catalog() -> Vec<CatalogGroup> {
     ]
 }
 
+pub fn display_label_key(kind: NodeKind) -> String {
+    match kind {
+        NodeKind::Integration => "workflows.add.integration".to_owned(),
+        NodeKind::SourceControl => "workflows.add.source_control".to_owned(),
+        other => format!("workflows.kind.{}", other.key()),
+    }
+}
+
 pub fn filter_catalog(query: &str, loc: Locale) -> Vec<CatalogGroup> {
     let needle = query.trim().to_ascii_lowercase();
     if needle.is_empty() {
@@ -58,10 +66,13 @@ pub fn filter_catalog(query: &str, loc: Locale) -> Vec<CatalogGroup> {
                 .into_iter()
                 .filter(|k| {
                     let key = k.key();
-                    let label = loc
+                    let kind_label = loc
                         .text(&format!("workflows.kind.{key}"))
                         .to_ascii_lowercase();
-                    key.contains(&needle) || label.contains(&needle)
+                    let shown_label = loc.text(&display_label_key(*k)).to_ascii_lowercase();
+                    key.contains(&needle)
+                        || kind_label.contains(&needle)
+                        || shown_label.contains(&needle)
                 })
                 .collect();
             (!kinds.is_empty()).then_some(CatalogGroup {
@@ -89,5 +100,23 @@ mod tests {
         let filtered = filter_catalog("discord", Locale::English);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].kinds, vec![NodeKind::DiscordWebhook]);
+
+        for loc in Locale::ALL {
+            let int_key = display_label_key(NodeKind::Integration);
+            let int_label = loc.text(&int_key);
+            let int_hits: Vec<NodeKind> = filter_catalog(int_label, loc)
+                .into_iter()
+                .flat_map(|g| g.kinds)
+                .collect();
+            assert!(int_hits.contains(&NodeKind::Integration), "{loc:?}");
+
+            let sc_key = display_label_key(NodeKind::SourceControl);
+            let sc_label = loc.text(&sc_key);
+            let sc_hits: Vec<NodeKind> = filter_catalog(sc_label, loc)
+                .into_iter()
+                .flat_map(|g| g.kinds)
+                .collect();
+            assert!(sc_hits.contains(&NodeKind::SourceControl), "{loc:?}");
+        }
     }
 }

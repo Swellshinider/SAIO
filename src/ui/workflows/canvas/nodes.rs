@@ -40,6 +40,7 @@ pub(super) fn render_nodes(
     let body_gap = (4.0 * zoom).clamp(1.5, 5.0);
     let bp_size = (10.0 * zoom).clamp(6.0, 12.0);
     let show_kind_chip = zoom >= 0.56;
+    let show_pill_subtitle = zoom >= 0.68;
     let show_full = zoom >= 0.78;
     let instr_badge = loc.text("workflows.canvas.step_instructions_badge");
 
@@ -66,19 +67,23 @@ pub(super) fn render_nodes(
         let is_connecting_from = ctx.connecting == Some(meta.id.as_str());
         let has_bp = ctx.breakpoints.iter().any(|b| b == &meta.id);
 
-        let icon_name = shapes::node_icon(meta.kind, meta.role.as_deref());
+        let icon_name = shapes::node_icon(meta.kind, meta.profile.as_ref());
+        let accent_fg = shapes::accent_text_color(accent, s.text, ctx.dark);
         let pill_bg = with_alpha(accent, if ctx.dark { 0.22 } else { 0.14 });
         let pill_border = with_alpha(accent, if ctx.dark { 0.45 } else { 0.34 });
         let well_bg = with_alpha(accent, if ctx.dark { 0.24 } else { 0.16 });
         let mono_hint = matches!(meta.kind, NodeKind::Command | NodeKind::TestPipeline);
 
-        // Compute exact port offsets relative to the node overlay's top-left corner.
+        // Compute exact port and breakpoint offsets relative to the node overlay's top-left corner.
         let in_pt = shapes::input_port(meta.kind, rect);
         let out_pt = shapes::output_port(meta.kind, rect);
+        let bp_pt = shapes::breakpoint_anchor(meta.kind, rect);
         let in_x = (in_pt.x - rect.min.x) * zoom;
         let in_y = (in_pt.y - rect.min.y) * zoom;
         let out_x = (out_pt.x - rect.min.x) * zoom;
         let out_y = (out_pt.y - rect.min.y) * zoom;
+        let bp_x = (bp_pt.x - rect.min.x) * zoom;
+        let bp_y = (bp_pt.y - rect.min.y) * zoom;
 
         let issue_badge = meta.worst.map(|sev| {
             let col = if sev == Severity::Error {
@@ -109,6 +114,7 @@ pub(super) fn render_nodes(
 
         let kind_pill = |text: String| {
             div()
+                .max_w_full()
                 .px(px(chip_px))
                 .py(px(chip_py))
                 .rounded_full()
@@ -117,7 +123,7 @@ pub(super) fn render_nodes(
                 .border_color(pill_border)
                 .text_size(px(chip_text))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(accent)
+                .text_color(accent_fg)
                 .truncate()
                 .child(text)
         };
@@ -132,7 +138,7 @@ pub(super) fn render_nodes(
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(icon_name).xsmall().text_color(accent));
+            .child(Icon::new(icon_name).xsmall().text_color(accent_fg));
 
         let inner: AnyElement = match shape {
             NodeShape::Diamond => v_flex()
@@ -147,13 +153,20 @@ pub(super) fn render_nodes(
                 .overflow_hidden()
                 .child(
                     h_flex()
+                        .w_full()
                         .items_center()
                         .justify_center()
                         .gap(px((4.0 * zoom).clamp(2.0, 5.0)))
-                        .max_w_full()
-                        .child(Icon::new(icon_name).xsmall().text_color(accent))
+                        .overflow_hidden()
+                        .child(
+                            Icon::new(icon_name)
+                                .xsmall()
+                                .text_color(accent_fg)
+                                .flex_shrink_0(),
+                        )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(title_size))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(s.text)
@@ -195,11 +208,11 @@ pub(super) fn render_nodes(
                                 .truncate()
                                 .child(meta.id.clone()),
                         )
-                        .when(show_kind_chip, |col| {
+                        .when(show_pill_subtitle, |col| {
                             col.child(
                                 div()
                                     .text_size(px(chip_text))
-                                    .text_color(accent)
+                                    .text_color(accent_fg)
                                     .truncate()
                                     .child(meta.kind_label.clone()),
                             )
@@ -237,8 +250,9 @@ pub(super) fn render_nodes(
                 )
                 .when(show_kind_chip, |col| {
                     let role_or_kind = meta
-                        .role
-                        .as_deref()
+                        .profile
+                        .as_ref()
+                        .map(|p| p.role.as_str())
                         .filter(|r| !r.trim().is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| meta.kind_label.clone());
@@ -277,7 +291,7 @@ pub(super) fn render_nodes(
                                                 .border_1()
                                                 .border_color(pill_border)
                                                 .text_size(px(chip_text))
-                                                .text_color(accent)
+                                                .text_color(accent_fg)
                                                 .truncate()
                                                 .child(instr_badge.to_owned()),
                                         )
@@ -393,7 +407,7 @@ pub(super) fn render_nodes(
                     }
                     cx.stop_propagation();
                     window.focus(&fh_card, cx);
-                    ed.canvas.picker_open = false;
+                    super::picker::set_picker_open(ed, false, window, cx);
                     let pos = ed.form.layout.get(&id_card).copied().unwrap_or([0.0, 0.0]);
                     ed.selected = Some(id_card.clone());
                     ed.canvas.edge = None;
@@ -422,13 +436,13 @@ pub(super) fn render_nodes(
                 )
             })
             .child(inner)
-            // Optional breakpoint indicator synchronized with Data & Debug.
+            // Optional breakpoint indicator anchored to the shape's actual top edge.
             .when(has_bp, |el| {
                 el.child(
                     div()
                         .absolute()
-                        .left(px((8.0 * zoom).clamp(4.0, 10.0)))
-                        .top(px(-bp_size * 0.4))
+                        .left(px(bp_x - bp_size * 0.5))
+                        .top(px(bp_y - bp_size * 0.5))
                         .size(px(bp_size))
                         .rounded_full()
                         .bg(ctx.danger_color)
@@ -468,10 +482,10 @@ pub(super) fn render_nodes(
                     .cursor_crosshair()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                ed.canvas.picker_open = false;
+                                super::picker::set_picker_open(ed, false, window, cx);
                                 ed.canvas.connecting = Some(id_port.clone());
                                 ed.canvas.pointer_scene =
                                     Some(ed.canvas.screen_to_scene(ev.position));

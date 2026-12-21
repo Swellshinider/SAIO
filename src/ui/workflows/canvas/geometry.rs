@@ -173,6 +173,7 @@ pub struct State {
     pub picker_open: bool,
     /// Search input state for the "+ Add step" catalog popover.
     pub picker_query: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(super) picker_locale: Option<Locale>,
     pub(super) picker_sub: Option<Subscription>,
     pub(super) drag: Option<DragMode>,
     pub(super) focus_handle: Option<FocusHandle>,
@@ -193,6 +194,7 @@ impl Default for State {
             hovered_node: None,
             picker_open: false,
             picker_query: None,
+            picker_locale: None,
             picker_sub: None,
             drag: None,
             focus_handle: None,

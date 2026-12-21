@@ -140,7 +140,7 @@
   "workflows.field.branch": "branch",
   "workflows.field.number": "issue / PR number",
   "workflows.field.message_template": "message template",
-  "workflows.field.prompt_template": "prompt template",
+  "workflows.field.prompt_template": "step instructions",
   "flow.issue.cycle": "These steps wait for each other in a loop: {path}. Use a rework loop to go back.",
   "flow.issue.no_terminal": "No step ends the flow. Every path needs a last step.",
   "flow.issue.rework_unbounded": "The rework loop from {from} to {to} must go back to an earlier step and repeat 1 to {limit} times (now {max_loops}).",

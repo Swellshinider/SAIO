@@ -128,9 +128,9 @@ pub(super) fn paint(scene: &Scene, bounds: Bounds<Pixels>, window: &mut Window) 
         y += step;
     }
 
-    // 2. Dashed rework arcs anchored at top ports so they never collide with side output ports.
+    // 2. Dashed rework arcs anchored at top ports, clearing intermediate nodes.
     for rw in scene.rework.iter() {
-        let c = arc_top(rw.from, rw.to);
+        let c = arc_top_with_clearance(rw.from, rw.to, rw.clearance_y);
         let pts = [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])];
         let color = if rw.tone == Tone::Warning {
             scene.warning

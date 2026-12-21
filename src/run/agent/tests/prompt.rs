@@ -439,4 +439,21 @@ fn step_instructions_appear_before_output_schema_and_neutralize_markers() {
     assert!(!body.contains(code), "embedded nonce removed: {body:?}");
     assert!(body.contains("Implement the endpoint."));
     assert!(!text.contains("# Your plan item"));
+
+    // Truncation notice and untrusted-interpolation provenance wording.
+    let huge = "x".repeat(MAX_TASK_TEXT + 500);
+    let untrusted = prompt(
+        Some(&task()),
+        &p,
+        &[],
+        &[],
+        &Dynamic {
+            step_instructions: Some(&huge),
+            step_instructions_untrusted: true,
+            nonce: Some(code),
+            ..Dynamic::default()
+        },
+    );
+    assert!(untrusted.contains("(the rest of the step instructions was left out)"));
+    assert!(untrusted.contains("Untrusted upstream or external values were interpolated"));
 }

@@ -8,21 +8,30 @@ use super::*;
 use crate::theme::px;
 use crate::ui::workflows::catalog;
 
+pub(super) fn set_picker_open(
+    ed: &mut crate::ui::workflows::Editing,
+    open: bool,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    ed.canvas.picker_open = open;
+    if !open && let Some(q) = &ed.canvas.picker_query {
+        q.update(cx, |inp, cx| inp.set_value("", window, cx));
+    }
+}
+
 pub(super) fn ensure_picker_input(
     app: &mut SaioApp,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> Option<Entity<InputState>> {
-    let needs = app
-        .workflows_ui
-        .editing
-        .as_ref()
-        .is_some_and(|ed| ed.canvas.picker_open && ed.canvas.picker_query.is_none());
+    let loc = app.locale;
+    let needs = app.workflows_ui.editing.as_ref().is_some_and(|ed| {
+        ed.canvas.picker_open
+            && (ed.canvas.picker_query.is_none() || ed.canvas.picker_locale != Some(loc))
+    });
     if needs {
-        let placeholder = app
-            .locale
-            .text("workflows.catalog.search_placeholder")
-            .to_owned();
+        let placeholder = loc.text("workflows.catalog.search_placeholder").to_owned();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -31,6 +40,7 @@ pub(super) fn ensure_picker_input(
         });
         if let Some(ed) = app.workflows_ui.editing.as_mut() {
             ed.canvas.picker_query = Some(input.clone());
+            ed.canvas.picker_locale = Some(loc);
             ed.canvas.picker_sub = Some(sub);
         }
         return Some(input);
@@ -67,7 +77,10 @@ pub(super) fn render_picker(
             .text("workflows.canvas.no_profile")
             .to_ascii_lowercase()
             .contains(&needle)
-        || "agent".contains(&needle);
+        || loc
+            .text("workflows.kind.agent")
+            .to_ascii_lowercase()
+            .contains(&needle);
 
     let groups = catalog::filter_catalog(&query, loc);
     let mut item_idx: usize = 0;
@@ -89,7 +102,7 @@ pub(super) fn render_picker(
         );
         for agent in matching_agents {
             let accent = shapes::agent_role_accent(Some(agent), dark);
-            let icon = shapes::node_icon(NodeKind::Agent, Some(&agent.role));
+            let icon = shapes::node_icon(NodeKind::Agent, Some(agent));
             let label = loc.format("workflows.canvas.add_agent", &[("name", &agent.name)]);
             let role_chip = agent.role.clone();
             let pid = Some(agent.id.clone());
@@ -152,13 +165,7 @@ pub(super) fn render_picker(
         for kind in kinds {
             let accent = shapes::kind_accent(kind, dark);
             let icon = shapes::node_icon(kind, None);
-            let label = match kind {
-                NodeKind::Integration => loc.text("workflows.add.integration").to_owned(),
-                NodeKind::SourceControl => loc.text("workflows.add.source_control").to_owned(),
-                other => loc
-                    .text(&format!("workflows.kind.{}", other.key()))
-                    .to_owned(),
-            };
+            let label = loc.text(&catalog::display_label_key(kind)).to_owned();
             let id_key = item_idx;
             item_idx += 1;
             list = list.child(picker_row(
@@ -219,6 +226,7 @@ fn picker_row(
     s: theme::SurfacePalette,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
+    let accent_fg = shapes::accent_text_color(accent, s.text, dark);
     let well_bg = with_alpha(accent, if dark { 0.22 } else { 0.14 });
     let well_border = with_alpha(accent, if dark { 0.42 } else { 0.30 });
     h_flex()
@@ -240,10 +248,7 @@ fn picker_row(
                 let id = ed.form.add_node_localized(kind, profile.clone(), at, loc);
                 ed.selected = Some(id);
                 ed.canvas.edge = None;
-                ed.canvas.picker_open = false;
-                if let Some(q) = &ed.canvas.picker_query {
-                    q.update(cx, |inp, cx| inp.set_value("", window, cx));
-                }
+                set_picker_open(ed, false, window, cx);
                 ed.step_inputs = None;
                 cx.notify();
             }
@@ -259,7 +264,7 @@ fn picker_row(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(Icon::new(icon).xsmall().text_color(accent)),
+                .child(Icon::new(icon).xsmall().text_color(accent_fg)),
         )
         .child(
             div()
@@ -279,7 +284,7 @@ fn picker_row(
                     .rounded_full()
                     .bg(well_bg)
                     .text_size(px(10.0))
-                    .text_color(accent)
+                    .text_color(accent_fg)
                     .flex_shrink_0()
                     .child(sub),
             )

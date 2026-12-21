@@ -140,7 +140,7 @@
   "workflows.field.branch": "branch",
   "workflows.field.number": "número da issue / PR",
   "workflows.field.message_template": "modelo de mensagem",
-  "workflows.field.prompt_template": "modelo de prompt",
+  "workflows.field.prompt_template": "instruções da etapa",
   "flow.issue.cycle": "Estas etapas aguardam umas pelas outras em um ciclo: {path}. Use um laço de retrabalho para voltar.",
   "flow.issue.no_terminal": "Nenhuma etapa encerra o fluxo. Todo caminho precisa de uma etapa final.",
   "flow.issue.rework_unbounded": "O laço de retrabalho de {from} para {to} precisa voltar a uma etapa anterior e repetir de 1 a {limit} vezes (agora: {max_loops}).",

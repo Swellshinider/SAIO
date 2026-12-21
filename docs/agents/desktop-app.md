@@ -274,8 +274,9 @@ edge. Drag from the dot on a node's right edge to another node to connect them; 
 **Condition (IF)** diamond binds an unassigned branch (or appends a branch in AI decision mode)
 and creates a bounded rework arc when dropped on an earlier step. Click an arrow and press Delete
 (or use the right-click menu) to remove it. Click **Add step** in the toolbar to open a searchable
-catalog popover covering enabled agents and all step kinds, or use the right-click menu grouped
-under **Agents**, **Flow control**, **Files & data** and **Git & integrations**. `Tab` and
+catalog popover covering enabled agents and standard step kinds (excluding the internal
+`OrchestratorDecision` kind), or use the right-click menu grouped under **Agents**, **Flow
+control**, **Files & data** and **Tests & Git**. `Tab` and
 `Shift+Tab` cycle selection across nodes. Auto layout centers each stage column horizontally and
 vertically using each node's shape dimensions. The canvas pans, zooms (Ctrl+scroll) and fits the
 view. Cycle arrows paint red, and the node starting the cycle receives a red border. Flow-level
