@@ -61,6 +61,25 @@ pub mod icon {
     pub const SKILLS: IconName = IconName::File;
     pub const ROLES: IconName = IconName::User;
     pub const KEY: IconName = IconName::Globe;
+    pub const GIT_BRANCH: gpui_kit::assets::IconName = gpui_kit::assets::IconName::GitBranch;
+    pub const GIT_MERGE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::GitMerge;
+    pub const GIT_PR: gpui_kit::assets::IconName = gpui_kit::assets::IconName::GitPullRequest;
+    pub const TERMINAL: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Terminal;
+    pub const SPLIT: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Split;
+    pub const REPEAT: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Repeat;
+    pub const MERGE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Merge;
+    pub const SHIELD_CHECK: gpui_kit::assets::IconName = gpui_kit::assets::IconName::ShieldCheck;
+    pub const FILE_TEXT: gpui_kit::assets::IconName = gpui_kit::assets::IconName::FileText;
+    pub const WEBHOOK: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Webhook;
+    pub const SHUFFLE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Shuffle;
+    pub const LAYOUT_GRID: gpui_kit::assets::IconName = gpui_kit::assets::IconName::LayoutGrid;
+    pub const FLASK: gpui_kit::assets::IconName = gpui_kit::assets::IconName::FlaskConical;
+    pub const LIST_TREE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::ListTree;
+    pub const EYE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Eye;
+    pub const COMPASS: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Compass;
+    pub const SPARKLES: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Sparkles;
+    pub const WRENCH: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Wrench;
+    pub const ROUTE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Route;
 }
 
 /// The icons the app embeds. The default bundle lacks the bin and archive ones, and a missing
@@ -162,6 +181,7 @@ pub struct SurfacePalette {
     pub accent_soft: Hsla,
     pub accent_text: Hsla,
     pub sidebar: Hsla,
+    #[expect(dead_code)]
     pub running: Hsla,
 }
 

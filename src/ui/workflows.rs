@@ -1,7 +1,6 @@
 //! Settings → Workflows: a grid of workflow cards (status, steps, agents) and a resizable
 //! GPU canvas + side inspector editor.
 mod canvas;
-#[cfg(test)]
 mod catalog;
 mod condition_inspector;
 mod debug_panel;
@@ -277,18 +276,42 @@ impl State {
         self.editing = Some(Editing::new(FlowForm::from_input(&input), None, None));
     }
 
-    /// Dismisses the delete or unsaved-changes confirmation modal on Escape.
+    /// Dismisses the delete modal, unsaved-changes modal, or step catalog picker on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
         if self.confirm_delete.take().is_some() {
             return true;
         }
-        if let Some(ed) = self.editing.as_mut()
-            && ed.confirm_leave
-        {
-            ed.confirm_leave = false;
-            return true;
+        if let Some(ed) = self.editing.as_mut() {
+            if ed.confirm_leave {
+                ed.confirm_leave = false;
+                return true;
+            }
+            if ed.canvas.picker_open {
+                ed.canvas.picker_open = false;
+                return true;
+            }
         }
         false
+    }
+
+    pub(crate) fn picker_open(&self) -> bool {
+        self.confirm_delete.is_none()
+            && self
+                .editing
+                .as_ref()
+                .is_some_and(|ed| !ed.confirm_leave && ed.canvas.picker_open)
+    }
+
+    pub(crate) fn finish_picker_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<SaioApp>,
+    ) -> Option<FocusHandle> {
+        let ed = self.editing.as_mut()?;
+        if let Some(q) = &ed.canvas.picker_query {
+            q.update(cx, |inp, cx| inp.set_value("", window, cx));
+        }
+        ed.canvas.focus_handle()
     }
 }
 
@@ -346,7 +369,6 @@ pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
         .iter()
         .map(|(name, value)| {
             let text = match *name {
-                "missing" => loc.text(&format!("workflows.missing.{value}")).to_owned(),
                 "field" => loc.text(&format!("workflows.field.{value}")).to_owned(),
                 "profile" if value.is_empty() => loc.text("common.none").to_owned(),
                 _ => value.clone(),

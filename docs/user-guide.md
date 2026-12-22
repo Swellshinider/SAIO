@@ -212,17 +212,27 @@ Use **New workflow** to start from a **Blank workflow** or from a starter templa
 style)**), duplicate an existing workflow, or click any workflow card to edit it on the visual
 canvas:
 
+- **Shapes and colors on the canvas**: each step kind uses a distinct silhouette, icon and color
+  (diamonds for **Condition (IF)**, role-colored cards for agents, amber octagonal gates for
+  **Human approval**, hexagons for **Split plan** and **Loop**, compact pills for **Join** and
+  **Integration**, folded documents for **File**, parallelograms for **Transform**, and top-striped
+  cards for tests, commands and external integrations). Edges inherit branch colors, rework loops
+  arc over the top of nodes, and active breakpoints show a red marker on the node.
+- **Searchable step catalog**: click **Add step** to search and insert agents or any step kind
+  from a grouped popover with matching icons and colors.
 - **How steps communicate**: selecting any step opens a summary at the top of the side panel
-  showing what the step receives (upstream outputs, incoming rework feedback and isolated Git
-  worktree status) and what it produces. Canvas arrows also carry short badges for **Condition
-  (IF)** branches and key handoffs (`Plan`, `1 per item`, `Branch`).
+  showing what the step receives (including the task prompt and any **Step instructions** for
+  agents, upstream outputs, incoming rework feedback and isolated Git worktree status) and what it
+  produces. Workers run directly from the task and **Step instructions** without requiring a
+  planner or approval gate. Canvas arrows also carry short badges for **Condition (IF)** branches
+  and key handoffs (`Plan`, `1 per item`, `Branch`).
 - **Split plan**: add a **Split plan** step after a Planner so a downstream Builder set to
   **Parallel — one per plan item** runs one isolated agent per plan item.
 - **Condition (IF)**: route between different agents or loop back on rework. Choose **Rule on
   previous step** (for example **Review approved?** or **Tests / checks passed?**) or **AI
   decision** (pick a router agent and write **Routing criteria**), then pick a target step (or
   **Finish workflow**) for each branch. Selecting an earlier step creates a bounded rework loop.
-- **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through cards.
+- **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through nodes.
 
 Any valid workflow can run in any open project.
 

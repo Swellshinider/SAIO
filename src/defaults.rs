@@ -406,12 +406,13 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     ))?;
     let mut builder = profile(
         "Builder",
-        "Implements one plan item.",
+        "Implements changes from a task, step instructions, or a plan item.",
         "worker",
         provider,
         builder_model,
-        "Implement only the plan item you were given and nothing else. Keep the change small and \
-         follow the conventions of the repository. Do not commit: SAIO commits your work.",
+        "Implement the assigned plan item, or follow the task and step instructions directly when \
+         working without a plan. Keep the change small and follow the conventions of the \
+         repository. Do not commit: SAIO commits your work.",
         report::WORKER,
     );
     builder.permissions.filesystem.write = true;
@@ -506,18 +507,12 @@ mod tests {
 
             let routing = template_conditional_routing(&agents);
             let routing_issues = flow::validate(&routing, &agents);
-            assert!(
-                !flow::has_errors(&routing_issues),
-                "{client:?}: {routing_issues:?}"
-            );
+            assert!(routing_issues.is_empty(), "{client:?}: {routing_issues:?}");
             dynamic::check(&routing.nodes, &agents).unwrap();
 
             let autonomous = template_autonomous_pr_ci(&agents);
             let auto_issues = flow::validate(&autonomous, &agents);
-            assert!(
-                !flow::has_errors(&auto_issues),
-                "{client:?}: {auto_issues:?}"
-            );
+            assert!(auto_issues.is_empty(), "{client:?}: {auto_issues:?}");
             dynamic::check(&autonomous.nodes, &agents).unwrap();
             if client == Client::ClaudeCode {
                 let saved = store.create_flow(autonomous).unwrap();

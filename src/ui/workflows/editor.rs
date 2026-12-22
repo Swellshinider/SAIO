@@ -248,7 +248,7 @@ pub(super) fn render_editor(
                 ),
         );
 
-    let canvas_el = canvas::render(app, &issues, &agents, cx);
+    let canvas_el = canvas::render(app, &issues, &agents, window, cx);
     let inspector_el = render_inspector(app, &issues, &agents, cx);
     let debug_el = debug_panel::render_debug_panel(app, &agents, cx);
 
