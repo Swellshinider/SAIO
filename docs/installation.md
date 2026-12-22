@@ -34,7 +34,21 @@ The binaries are unsigned, so Windows SmartScreen may ask for confirmation.
 
 ## Verify a download
 
-Every release includes `SHA256SUMS.txt` and GitHub build provenance attestations:
+Every release includes `SHA256SUMS.txt`. Compare your file's SHA-256 with its line there.
+
+On Windows, in PowerShell:
+
+```powershell
+Get-FileHash <file> -Algorithm SHA256
+```
+
+On Linux, with `SHA256SUMS.txt` in the same folder as the download:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+A release built while the repository is public also has GitHub build provenance attestations:
 
 ```sh
 gh attestation verify <file> -R Swellshinider/SAIO
