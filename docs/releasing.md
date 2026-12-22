@@ -45,8 +45,8 @@ Every release builds these from one tag, on Windows and Linux:
   with `winresource` (a build-only dependency).
 - Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
   binary attaches to the parent console only to print CLI output or a startup error.
-- Every release ships `SHA256SUMS.txt` and `saio-update-manifest.json`. While the repository
-  is public it also has GitHub SLSA build provenance attestations
+- Every release ships `SHA256SUMS.txt` and `saio-update-manifest.json`. A release built while
+  the repository is public also has GitHub SLSA build provenance attestations
   (`actions/attest-build-provenance`), which GitHub does not offer to a user-owned private
   repository. The binaries are unsigned, so Windows SmartScreen may ask for confirmation on
   first launch.
