@@ -98,6 +98,7 @@ jobs:
             dist/saio-*-x86_64-setup.exe
             dist/saio-*-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
+          retention-days: 1
 
   build-linux:
     needs: meta
@@ -128,6 +129,7 @@ jobs:
             dist/saio_*_amd64.deb
             dist/saio-*-x86_64-unknown-linux-gnu.tar.gz
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     needs: [meta, build-windows, build-linux]
@@ -238,5 +240,9 @@ jobs:
             gh release create "$TAG" dist/* "${FLAGS[@]}" --verify-tag
           fi
           if [[ "$IS_DRAFT" == "true" ]]; then
-            echo "::notice::$TAG is a Draft. Review it, then: gh release edit $TAG --draft=false --latest"
+            if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+              echo "::notice::$TAG is a Draft. Review it, then: gh release edit $TAG --draft=false --latest"
+            else
+              echo "::notice::$TAG is a dry-run Draft. Review it, then: gh release delete $TAG"
+            fi
           fi
