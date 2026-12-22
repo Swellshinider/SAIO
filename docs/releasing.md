@@ -45,9 +45,11 @@ Every release builds these from one tag, on Windows and Linux:
   with `winresource` (a build-only dependency).
 - Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
   binary attaches to the parent console only to print CLI output or a startup error.
-- Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
-  provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so
-  Windows SmartScreen may ask for confirmation on first launch.
+- Every release ships `SHA256SUMS.txt` and `saio-update-manifest.json`. While the repository
+  is public it also has GitHub SLSA build provenance attestations
+  (`actions/attest-build-provenance`), which GitHub does not offer to a user-owned private
+  repository. The binaries are unsigned, so Windows SmartScreen may ask for confirmation on
+  first launch.
 
 The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
 verifies and applies these packages.
@@ -98,8 +100,8 @@ the changelog.
 Every release follows the same steps: set the version, merge, tag. Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which checks that the tag
 matches `Cargo.toml`, builds and smoke-tests Windows and Linux, writes
-`SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance and creates the
-release.
+`SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance when the repository
+is public, and creates the release.
 
 To bump the version, edit `version` in `Cargo.toml` and run `cargo check` so `Cargo.lock`
 follows. Commit as `chore(release): X.Y.Z-stage.N`.

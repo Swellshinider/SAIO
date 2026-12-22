@@ -197,6 +197,8 @@ jobs:
           # (pre-release tags are ignored); pre-release notes start at the previous tag.
           GIT_CLIFF__GIT__IGNORE_TAGS: ${{ needs.meta.outputs.prerelease == 'false' && '^v[0-9]+\.[0-9]+\.[0-9]+-' || '^$' }}
       - name: Attest build provenance
+        # GitHub has no attestations for a user-owned private repository.
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
