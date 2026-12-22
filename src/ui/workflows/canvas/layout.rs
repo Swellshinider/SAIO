@@ -115,6 +115,51 @@ pub(super) fn place_badge_screen(
     Pt::new(anchor_screen.x, start_y)
 }
 
+/// Places a newly added node near `preferred_center` without overlapping existing cards.
+pub(super) fn place_new_node(
+    existing: &[(String, Rect2)],
+    preferred_center: Pt,
+    size: Pt,
+) -> [f32; 2] {
+    let origin_for = |center: Pt| Pt::new(center.x - size.x * 0.5, center.y - size.y * 0.5);
+    let overlaps = |origin: Pt| {
+        let cand = Rect2::from_min_size(origin, size);
+        existing
+            .iter()
+            .any(|(_, rect)| rects_overlap(cand, rect.expand(16.0)))
+    };
+    let clamp = |origin: Pt| clamp_position([origin.x, origin.y]).unwrap_or([0.0, 0.0]);
+
+    let initial = origin_for(preferred_center);
+    if !overlaps(initial) {
+        return clamp(initial);
+    }
+    let step_y = size.y + ROW_GAP * 0.75;
+    for row in 1..=6 {
+        for dir in [1.0_f32, -1.0_f32] {
+            let cand = origin_for(Pt::new(
+                preferred_center.x,
+                preferred_center.y + dir * row as f32 * step_y,
+            ));
+            if !overlaps(cand) {
+                return clamp(cand);
+            }
+        }
+    }
+    let mut last = initial;
+    for k in 1..=8 {
+        let cand = origin_for(Pt::new(
+            preferred_center.x + 40.0 * k as f32,
+            preferred_center.y + 40.0 * k as f32,
+        ));
+        last = cand;
+        if !overlaps(cand) {
+            return clamp(cand);
+        }
+    }
+    clamp(last)
+}
+
 pub fn fill_missing(layout: &mut BTreeMap<String, [f32; 2]>, nodes: &[FlowNode]) {
     layout.retain(|id, at| match clamp_position(*at) {
         Some(clamped) => {
@@ -711,7 +756,8 @@ pub(super) fn card_meta(
     let has_step_instructions =
         node.kind == NodeKind::Agent && !node.config.prompt_template.trim().is_empty();
     let card_hint = super::super::handoff::describe_step(form, node, agents, loc).card_hint;
-    let hint = (!card_hint.trim().is_empty()).then_some(card_hint);
+    let hint =
+        (!card_hint.trim().is_empty() && card_hint.trim() != kind_label).then_some(card_hint);
     CardMeta {
         id: node.id.clone(),
         kind: node.kind,

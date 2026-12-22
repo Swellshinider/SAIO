@@ -485,9 +485,16 @@ impl Render for SaioApp {
                     }
                     cx.notify();
                 } else if app.global_view == GlobalView::Workflows {
+                    let was_picker = !modal_shown && app.workflows_ui.picker_open();
                     if app.workflows_ui.dismiss_overlay() {
                         if !modal_shown {
-                            window.focus(&app.focus_handle, cx);
+                            if was_picker
+                                && let Some(fh) = app.workflows_ui.finish_picker_dismiss(window, cx)
+                            {
+                                window.focus(&fh, cx);
+                            } else {
+                                window.focus(&app.focus_handle, cx);
+                            }
                         }
                         cx.notify();
                     }

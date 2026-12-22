@@ -50,18 +50,18 @@ pub(super) fn node_size(kind: NodeKind) -> Pt {
     match kind {
         NodeKind::Condition | NodeKind::OrchestratorDecision => Pt::new(196.0, 140.0),
         NodeKind::Agent => Pt::new(232.0, 92.0),
-        NodeKind::HumanApproval => Pt::new(208.0, 86.0),
-        NodeKind::DynamicFanout | NodeKind::Loop => Pt::new(204.0, 84.0),
+        NodeKind::HumanApproval => Pt::new(208.0, 90.0),
+        NodeKind::DynamicFanout | NodeKind::Loop => Pt::new(208.0, 90.0),
         NodeKind::Join => Pt::new(156.0, 58.0),
         NodeKind::Integration => Pt::new(196.0, 66.0),
-        NodeKind::File => Pt::new(212.0, 84.0),
-        NodeKind::Transform => Pt::new(216.0, 82.0),
+        NodeKind::File => Pt::new(212.0, 90.0),
+        NodeKind::Transform => Pt::new(220.0, 90.0),
         NodeKind::TestPipeline
         | NodeKind::Command
         | NodeKind::SourceControl
         | NodeKind::GitHub
         | NodeKind::HttpRequest
-        | NodeKind::DiscordWebhook => Pt::new(216.0, 86.0),
+        | NodeKind::DiscordWebhook => Pt::new(216.0, 90.0),
     }
 }
 
@@ -125,8 +125,8 @@ pub(super) fn content_insets(kind: NodeKind) -> (f32, f32, f32, f32) {
         NodeShape::Hexagon => (26.0, 26.0, 10.0, 10.0),
         NodeShape::Parallelogram => (24.0, 24.0, 10.0, 10.0),
         NodeShape::StadiumPill => (20.0, 20.0, 8.0, 8.0),
-        NodeShape::OctagonGate => (16.0, 16.0, 12.0, 12.0),
-        NodeShape::Document => (14.0, 24.0, 12.0, 10.0),
+        NodeShape::OctagonGate => (16.0, 16.0, 10.0, 10.0),
+        NodeShape::Document => (14.0, 24.0, 10.0, 10.0),
         NodeShape::AgentCard => (14.0, 12.0, 10.0, 10.0),
         NodeShape::TechCard => (12.0, 12.0, 12.0, 8.0),
     }

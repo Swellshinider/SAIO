@@ -37,7 +37,7 @@ pub(super) fn render_nodes(
     let chip_py = (1.5 * zoom).clamp(0.5, 2.0);
     let hint_size = (11.0 * zoom).clamp(8.5, 12.5);
     let icon_well = (22.0 * zoom).clamp(14.0, 26.0);
-    let body_gap = (4.0 * zoom).clamp(1.5, 5.0);
+    let body_gap = (3.5 * zoom).clamp(1.5, 4.5);
     let bp_size = (10.0 * zoom).clamp(6.0, 12.0);
     let show_kind_chip = zoom >= 0.56;
     let show_pill_subtitle = zoom >= 0.68;
@@ -341,7 +341,13 @@ pub(super) fn render_nodes(
                         .when_some(issue_badge, |row, b| row.child(b)),
                 )
                 .when(show_kind_chip, |col| {
-                    col.child(kind_pill(meta.kind_label.clone()))
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(kind_pill(meta.kind_label.clone())),
+                    )
                 })
                 .when(show_full, |col| {
                     col.when_some(meta.hint.clone(), |col, hint| {
@@ -361,7 +367,6 @@ pub(super) fn render_nodes(
         };
 
         let id_card = meta.id.clone();
-        let id_hover = meta.id.clone();
         let id_port = meta.id.clone();
         let id_ctx = meta.id.clone();
         let hit_kind = meta.kind;
@@ -382,18 +387,6 @@ pub(super) fn render_nodes(
             .w(px(w))
             .h(px(h))
             .cursor_grab()
-            .on_hover(cx.listener(move |app, over: &bool, _, cx| {
-                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                    let cur = ed.canvas.hovered_node.as_deref();
-                    if *over && cur != Some(id_hover.as_str()) {
-                        ed.canvas.hovered_node = Some(id_hover.clone());
-                        cx.notify();
-                    } else if !*over && cur == Some(id_hover.as_str()) {
-                        ed.canvas.hovered_node = None;
-                        cx.notify();
-                    }
-                }
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, ev: &MouseDownEvent, window, cx| {

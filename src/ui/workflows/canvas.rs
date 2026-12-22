@@ -377,6 +377,9 @@ pub fn render(
                         .as_ref()
                         .is_some_and(|ed| !ed.canvas.picker_open);
                     if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                        if opening {
+                            ed.canvas.hovered_node = None;
+                        }
                         picker::set_picker_open(ed, opening, window, cx);
                     }
                     if opening && let Some(inp) = picker::ensure_picker_input(app, window, cx) {
@@ -527,6 +530,14 @@ pub fn render(
         .border_1()
         .border_color(s.border)
         .overflow_hidden()
+        .on_hover(cx.listener(|app, over: &bool, _, cx| {
+            if !*over
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+                && ed.canvas.hovered_node.take().is_some()
+            {
+                cx.notify();
+            }
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
@@ -558,7 +569,23 @@ pub fn render(
                 ed.canvas.pointer_scene = Some(scene);
             }
             if ev.pressed_button != Some(MouseButton::Left) {
-                if ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some() {
+                let mut changed =
+                    ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some();
+                let next_hover = if ed.canvas.picker_open {
+                    None
+                } else {
+                    ed.canvas.geometry.as_ref().and_then(|g| {
+                        g.cards.iter().rev().find_map(|(id, rect)| {
+                            let meta = g.metas.iter().find(|m| m.id == *id)?;
+                            shapes::contains_point(meta.kind, *rect, scene).then(|| id.clone())
+                        })
+                    })
+                };
+                if next_hover != ed.canvas.hovered_node {
+                    ed.canvas.hovered_node = next_hover;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
                 return;

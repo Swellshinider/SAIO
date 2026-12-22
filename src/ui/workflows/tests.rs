@@ -162,8 +162,14 @@ fn dismiss_overlay_closes_confirm_leave_modal() {
     };
     assert!(!state.dismiss_overlay());
     state.editing.as_mut().unwrap().confirm_leave = true;
+    state.editing.as_mut().unwrap().canvas.picker_open = true;
     assert!(state.dismiss_overlay());
     assert!(!state.editing.as_ref().unwrap().confirm_leave);
+    assert!(state.editing.as_ref().unwrap().canvas.picker_open);
+    assert!(state.picker_open());
+    assert!(state.dismiss_overlay());
+    assert!(!state.editing.as_ref().unwrap().canvas.picker_open);
+    assert!(!state.picker_open());
     assert!(!state.dismiss_overlay());
     state.confirm_delete = Some(("wf".into(), "Flow".into()));
     assert!(state.dismiss_overlay());

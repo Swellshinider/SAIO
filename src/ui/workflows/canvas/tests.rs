@@ -606,3 +606,41 @@ fn auto_layout_handles_disconnected_and_mixed_height_stages() {
     assert_eq!(layout["j"][1], c_h + ROW_GAP);
     assert!(layout["j"][1] + j_h > layout["c"][1] + c_h);
 }
+
+#[test]
+fn place_new_node_prefers_center_and_avoids_overlapping_existing_cards() {
+    let sz = shapes::node_size(NodeKind::Loop);
+    let center = Pt::new(300.0, 200.0);
+    assert_eq!(
+        place_new_node(&[], center, sz),
+        [center.x - sz.x * 0.5, center.y - sz.y * 0.5]
+    );
+
+    let occupied = vec![(
+        "build".to_owned(),
+        Rect2::from_min_size(
+            Pt::new(center.x - sz.x * 0.5, center.y - sz.y * 0.5),
+            shapes::node_size(NodeKind::Agent),
+        ),
+    )];
+    let placed = place_new_node(&occupied, center, sz);
+    let cand = Rect2::from_min_size(Pt::new(placed[0], placed[1]), sz);
+    assert!(
+        !rects_overlap(cand, occupied[0].1),
+        "new node {cand:?} overlapped occupied {:?}",
+        occupied[0].1
+    );
+    assert!(placed[1] > occupied[0].1.max.y, "expected placement below");
+
+    // Stack another card directly in the first downward slot and ensure the third avoids both.
+    let mut stacked = occupied;
+    stacked.push(("loop1".to_owned(), cand));
+    let placed2 = place_new_node(&stacked, center, sz);
+    let cand2 = Rect2::from_min_size(Pt::new(placed2[0], placed2[1]), sz);
+    for (_, existing) in &stacked {
+        assert!(
+            !rects_overlap(cand2, *existing),
+            "second new node {cand2:?} overlapped {existing:?}"
+        );
+    }
+}

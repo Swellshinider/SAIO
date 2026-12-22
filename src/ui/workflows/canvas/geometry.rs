@@ -210,6 +210,10 @@ impl State {
         self.fit_pending = other.fit_pending;
     }
 
+    pub(crate) fn focus_handle(&self) -> Option<FocusHandle> {
+        self.focus_handle.clone()
+    }
+
     /// Window pixels per scene unit.
     pub fn factor(&self) -> f32 {
         self.zoom * self.ui

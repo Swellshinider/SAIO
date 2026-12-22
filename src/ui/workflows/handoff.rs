@@ -349,12 +349,21 @@ pub(super) fn describe_step(
             loc.text("workflows.kind.transform"),
             node.config.transform.op.key()
         ),
-        NodeKind::Command => node.config.command.program.clone(),
+        NodeKind::Command => {
+            let prog = node.config.command.program.trim();
+            if prog.is_empty() {
+                loc.text("workflows.kind.command").to_owned()
+            } else {
+                prog.to_owned()
+            }
+        }
         NodeKind::HttpRequest => format!(
             "{} {}",
             node.config.http.method.as_str(),
             node.config.http.path
-        ),
+        )
+        .trim()
+        .to_owned(),
         NodeKind::GitHub => format!(
             "{} ({})",
             loc.text("workflows.kind.github"),
@@ -682,6 +691,28 @@ mod tests {
                 text: "Path B".into(),
                 tone: Tone::Info,
             })
+        );
+    }
+
+    #[test]
+    fn unconfigured_command_and_http_produce_clean_labels() {
+        let loc = Locale::English;
+        let mut cmd = FlowNode::new("cmd", NodeKind::Command);
+        let mut http = FlowNode::new("req", NodeKind::HttpRequest);
+        http.config.http.path = String::new();
+        let form = FlowForm::from_input(&crate::model::FlowInput {
+            name: "f".into(),
+            description: String::new(),
+            nodes: vec![cmd.clone(), http.clone()],
+            rework_edges: vec![],
+            settings: crate::model::FlowSettings::default(),
+        });
+        assert_eq!(describe_step(&form, &cmd, &[], loc).produces, "Command");
+        cmd.config.command.program = "  cargo test  ".into();
+        assert_eq!(describe_step(&form, &cmd, &[], loc).produces, "cargo test");
+        assert_eq!(
+            describe_step(&form, &http, &[], loc).produces,
+            http.config.http.method.as_str()
         );
     }
 }

@@ -244,7 +244,8 @@ fn picker_row(
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
                 let center = ed.canvas.viewport_center_scene();
                 let sz = shapes::node_size(kind);
-                let at = [center.x - sz.x * 0.5, center.y - sz.y * 0.5];
+                let existing = card_rects(&ed.form);
+                let at = place_new_node(&existing, center, sz);
                 let id = ed.form.add_node_localized(kind, profile.clone(), at, loc);
                 ed.selected = Some(id);
                 ed.canvas.edge = None;
