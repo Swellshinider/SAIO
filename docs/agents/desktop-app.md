@@ -295,7 +295,7 @@ isolation) and **Produces**, followed by controls specific to that step's kind:
   **Parallel — one per plan item**, **Multiple fixed instances**, **Orchestrator decides** or
   **Conditional**), revealing **Min instances**, **Max instances** and **Concurrency cap** only
   when multiple or dynamic instances apply, and **Step instructions** (direct development
-  instructions supporting `{{step.field}}`, delivered safely before earlier reports and the
+  instructions supporting `{{step.field}}`, placed safely before earlier reports and the
   output schema whether or not a planner precedes the step). **Parallel — one per plan item**
   requires an upstream **Split plan** step (`per_item_without_fanout`).
 - **Condition (IF)** steps choose **Rule on previous step** (**Review approved?**, **Tests /

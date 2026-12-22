@@ -793,3 +793,91 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
     assert!(visual_cx.debug_bounds("wf-step-update-base").is_some());
     assert!(visual_cx.debug_bounds("wf-step-force-push").is_none());
 }
+
+#[gpui_kit::test]
+fn escape_dismisses_step_picker_clears_query_and_restores_canvas_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::app::bind_keys(cx);
+        theme::install(crate::project::ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("wf-picker-escape");
+    let ws = project::create(&dir.0, plain("Demo")).unwrap();
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let agents = {
+        let store = Store::open_app(&app_db).unwrap();
+        crate::defaults::seed(&store).unwrap();
+        store.agents().unwrap()
+    };
+    let fake = crate::run::fake::Scripted::shared();
+    let f: crate::app::BackendFactory = std::sync::Arc::new({
+        let fake = fake.clone();
+        move |_| fake.clone()
+    });
+    let root = dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                crate::project::Registry::default(),
+                f,
+                app_db,
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    let tpl = crate::defaults::template_plan_build_review(&agents);
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.global_view = crate::app::GlobalView::Workflows;
+            app.workflows_ui.open_template(tpl);
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                ed.canvas.picker_open = true;
+            }
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Populate and focus the search input, then press Escape.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let ed = app.workflows_ui.editing.as_ref().expect("editing");
+            let q = ed.canvas.picker_query.clone().expect("picker_query");
+            q.update(cx, |inp, cx| {
+                inp.set_value("git", window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    visual_cx.update(|window, cx| {
+        let app_read = app.read(cx);
+        let ed = app_read.workflows_ui.editing.as_ref().expect("editing");
+        assert!(
+            !ed.canvas.picker_open,
+            "Escape must dismiss the step catalog picker"
+        );
+        let q = ed.canvas.picker_query.as_ref().expect("picker_query");
+        assert_eq!(q.read(cx).value(), "", "Escape must clear the search query");
+        let fh = ed.canvas.focus_handle().expect("canvas focus handle");
+        assert!(
+            fh.is_focused(window),
+            "Escape dismissing the picker must restore focus to the canvas"
+        );
+    });
+}

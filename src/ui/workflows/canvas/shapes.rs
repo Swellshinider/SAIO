@@ -475,7 +475,13 @@ pub(super) struct PaintNode {
     pub(super) has_severity: bool,
 }
 
-fn build_rounded_poly(pb: &mut PathBuilder, pts: &[Point<Pixels>], corner_r: f32, max_ratio: f32) {
+fn build_rounded_poly(
+    pb: &mut PathBuilder,
+    pts: &[Point<Pixels>],
+    corner_r: f32,
+    max_ratio: f32,
+    bezier_k: f32,
+) {
     let n = pts.len();
     if n < 3 {
         return;
@@ -495,9 +501,14 @@ fn build_rounded_poly(pb: &mut PathBuilder, pts: &[Point<Pixels>], corner_r: f32
 
         let a = (curr.0 + v1.0 / l1 * r, curr.1 + v1.1 / l1 * r);
         let b = (curr.0 + v2.0 / l2 * r, curr.1 + v2.1 / l2 * r);
-        // Quadratic-to-cubic control point ratio (2/3 toward vertex).
-        let c1 = (a.0 + (curr.0 - a.0) * 0.666, a.1 + (curr.1 - a.1) * 0.666);
-        let c2 = (b.0 + (curr.0 - b.0) * 0.666, b.1 + (curr.1 - b.1) * 0.666);
+        let c1 = (
+            a.0 + (curr.0 - a.0) * bezier_k,
+            a.1 + (curr.1 - a.1) * bezier_k,
+        );
+        let c2 = (
+            b.0 + (curr.0 - b.0) * bezier_k,
+            b.1 + (curr.1 - b.1) * bezier_k,
+        );
 
         if i == 0 {
             pb.move_to(point(dpx(a.0), dpx(a.1)));
@@ -530,8 +541,8 @@ fn shape_path(
                 to_win(Pt::new(rect.max.x, rect.max.y)),
                 to_win(Pt::new(rect.min.x, rect.max.y)),
             ];
-            // True semicircular caps matching `contains_point`.
-            build_rounded_poly(pb, &pts, r * factor, 0.5);
+            // True circular arc caps matching `contains_point` (kappa ≈ 0.5523).
+            build_rounded_poly(pb, &pts, r * factor, 0.5, 0.5523);
         }
         NodeShape::AgentCard | NodeShape::TechCard => {
             let pts = [
@@ -540,7 +551,7 @@ fn shape_path(
                 to_win(Pt::new(rect.max.x, rect.max.y)),
                 to_win(Pt::new(rect.min.x, rect.max.y)),
             ];
-            build_rounded_poly(pb, &pts, corner_r * factor, 0.42);
+            build_rounded_poly(pb, &pts, corner_r * factor, 0.42, 0.666);
         }
         NodeShape::Document => {
             let pts: Vec<Point<Pixels>> =
@@ -554,7 +565,7 @@ fn shape_path(
         | NodeShape::Parallelogram => {
             let pts: Vec<Point<Pixels>> =
                 polygon_points(kind, rect).into_iter().map(to_win).collect();
-            build_rounded_poly(pb, &pts, corner_r * factor, 0.42);
+            build_rounded_poly(pb, &pts, corner_r * factor, 0.42, 0.666);
         }
     }
 }
@@ -676,7 +687,7 @@ pub(super) fn paint_node_shape(window: &mut Window, node: &PaintNode, ctx: &Pain
                 to_win(Pt::new(bar.max.x, bar.max.y)),
                 to_win(Pt::new(bar.min.x, bar.max.y)),
             ];
-            build_rounded_poly(&mut pb, &pts, 2.5 * factor, 0.42);
+            build_rounded_poly(&mut pb, &pts, 2.5 * factor, 0.42, 0.666);
             if let Ok(path) = pb.build() {
                 window.paint_path(path, node.accent);
             }
@@ -694,7 +705,7 @@ pub(super) fn paint_node_shape(window: &mut Window, node: &PaintNode, ctx: &Pain
                 to_win(Pt::new(strip.max.x, strip.max.y)),
                 to_win(Pt::new(strip.min.x, strip.max.y)),
             ];
-            build_rounded_poly(&mut pb, &pts, 2.0 * factor, 0.42);
+            build_rounded_poly(&mut pb, &pts, 2.0 * factor, 0.42, 0.666);
             if let Ok(path) = pb.build() {
                 window.paint_path(path, node.accent);
             }

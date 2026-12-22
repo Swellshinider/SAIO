@@ -121,43 +121,46 @@ pub(super) fn place_new_node(
     preferred_center: Pt,
     size: Pt,
 ) -> [f32; 2] {
-    let origin_for = |center: Pt| Pt::new(center.x - size.x * 0.5, center.y - size.y * 0.5);
+    let clamped = |center: Pt| {
+        let o = [center.x - size.x * 0.5, center.y - size.y * 0.5];
+        let c = clamp_position(o).unwrap_or([0.0, 0.0]);
+        Pt::new(c[0], c[1])
+    };
     let overlaps = |origin: Pt| {
         let cand = Rect2::from_min_size(origin, size);
         existing
             .iter()
             .any(|(_, rect)| rects_overlap(cand, rect.expand(16.0)))
     };
-    let clamp = |origin: Pt| clamp_position([origin.x, origin.y]).unwrap_or([0.0, 0.0]);
 
-    let initial = origin_for(preferred_center);
+    let initial = clamped(preferred_center);
     if !overlaps(initial) {
-        return clamp(initial);
+        return [initial.x, initial.y];
     }
     let step_y = size.y + ROW_GAP * 0.75;
     for row in 1..=6 {
         for dir in [1.0_f32, -1.0_f32] {
-            let cand = origin_for(Pt::new(
+            let cand = clamped(Pt::new(
                 preferred_center.x,
                 preferred_center.y + dir * row as f32 * step_y,
             ));
             if !overlaps(cand) {
-                return clamp(cand);
+                return [cand.x, cand.y];
             }
         }
     }
     let mut last = initial;
     for k in 1..=8 {
-        let cand = origin_for(Pt::new(
+        let cand = clamped(Pt::new(
             preferred_center.x + 40.0 * k as f32,
             preferred_center.y + 40.0 * k as f32,
         ));
         last = cand;
         if !overlaps(cand) {
-            return clamp(cand);
+            return [cand.x, cand.y];
         }
     }
-    clamp(last)
+    [last.x, last.y]
 }
 
 pub fn fill_missing(layout: &mut BTreeMap<String, [f32; 2]>, nodes: &[FlowNode]) {
@@ -527,6 +530,7 @@ pub(super) struct Geometry {
     pub(super) rework: Rc<Vec<ReworkArc>>,
     pub(super) cycles: Rc<HashSet<(String, String)>>,
     pub(super) metas: Rc<Vec<CardMeta>>,
+    pub(super) kinds: Rc<HashMap<String, NodeKind>>,
 }
 
 /// Form edits and card moves, the agents' generation and the language.
@@ -542,6 +546,11 @@ impl Geometry {
         let cards = card_rects(form);
         let edges = dependency_edges(form, &cards);
         let (badges, tones) = edge_decorations(form, &edges, agents, key.2);
+        let kinds = form
+            .nodes
+            .iter()
+            .map(|n| (n.node.id.clone(), n.node.kind))
+            .collect();
         Self {
             key,
             edges: Rc::new(edges),
@@ -555,6 +564,7 @@ impl Geometry {
                     .map(|n| card_meta(form, n, issues, agents, key.2))
                     .collect(),
             ),
+            kinds: Rc::new(kinds),
             cards: Rc::new(cards),
         }
     }

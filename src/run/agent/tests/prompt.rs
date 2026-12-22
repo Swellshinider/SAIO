@@ -438,6 +438,8 @@ fn step_instructions_appear_before_output_schema_and_neutralize_markers() {
     );
     assert!(!body.contains(code), "embedded nonce removed: {body:?}");
     assert!(body.contains("Implement the endpoint."));
+    assert!(text.contains("Follow these workflow step instructions for this stage."));
+    assert!(text.contains("The END line is the one that carries the same code as the BEGIN line."));
     assert!(!text.contains("# Your plan item"));
 
     // Truncation notice and untrusted-interpolation provenance wording.

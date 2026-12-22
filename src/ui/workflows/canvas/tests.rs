@@ -643,4 +643,30 @@ fn place_new_node_prefers_center_and_avoids_overlapping_existing_cards() {
             "second new node {cand2:?} overlapped {existing:?}"
         );
     }
+
+    // Negative coordinates are preserved when unoccupied.
+    let neg_center = Pt::new(-300.0, -200.0);
+    assert_eq!(
+        place_new_node(&[], neg_center, sz),
+        [neg_center.x - sz.x * 0.5, neg_center.y - sz.y * 0.5]
+    );
+
+    // Near +LAYOUT_LIMIT, clamping happens before overlap checks so the new node stays in bounds
+    // without overlapping a card sitting on the boundary.
+    let limit = crate::model::LAYOUT_LIMIT;
+    let boundary = vec![(
+        "edge".to_owned(),
+        Rect2::from_min_size(Pt::new(limit, limit), sz),
+    )];
+    let placed_edge = place_new_node(&boundary, Pt::new(limit, limit), sz);
+    assert!(
+        placed_edge[0].abs() <= limit && placed_edge[1].abs() <= limit,
+        "placed_edge {placed_edge:?} exceeded LAYOUT_LIMIT {limit}"
+    );
+    let edge_cand = Rect2::from_min_size(Pt::new(placed_edge[0], placed_edge[1]), sz);
+    assert!(
+        !rects_overlap(edge_cand, boundary[0].1),
+        "clamped node {edge_cand:?} overlapped boundary card {:?}",
+        boundary[0].1
+    );
 }

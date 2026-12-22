@@ -114,6 +114,7 @@ pub(super) fn render_nodes(
 
         let kind_pill = |text: String| {
             div()
+                .min_w_0()
                 .max_w_full()
                 .px(px(chip_px))
                 .py(px(chip_py))
@@ -267,6 +268,7 @@ pub(super) fn render_nodes(
                                 row.when_some(meta.spawn.clone(), |row, sp| {
                                     row.child(
                                         div()
+                                            .min_w_0()
                                             .px(px(chip_px))
                                             .py(px(chip_py))
                                             .rounded_full()
@@ -284,6 +286,7 @@ pub(super) fn render_nodes(
                                     |row| {
                                         row.child(
                                             div()
+                                                .min_w_0()
                                                 .px(px(chip_px))
                                                 .py(px(chip_py))
                                                 .rounded_full()

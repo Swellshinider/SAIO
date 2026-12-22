@@ -363,6 +363,14 @@ pub fn render(
         .items_center()
         .gap(px(6.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(cx.listener(|app, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                && ed.canvas.hovered_node.take().is_some()
+            {
+                cx.notify();
+            }
+        }))
         .child(
             Button::new("wf-canvas-add")
                 .primary()
@@ -449,6 +457,14 @@ pub fn render(
         .items_center()
         .gap(px(4.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(cx.listener(|app, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                && ed.canvas.hovered_node.take().is_some()
+            {
+                cx.notify();
+            }
+        }))
         .child(
             Button::new("wf-zoom-out")
                 .ghost()
@@ -513,6 +529,14 @@ pub fn render(
         .border_color(s.border)
         .text_xs()
         .text_color(s.muted)
+        .on_mouse_move(cx.listener(|app, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(ed) = app.workflows_ui.editing.as_mut()
+                && ed.canvas.hovered_node.take().is_some()
+            {
+                cx.notify();
+            }
+        }))
         .child(loc.text("workflows.canvas.hint").to_owned());
 
     let app_ctx_bg = cx.entity().clone();
@@ -576,8 +600,8 @@ pub fn render(
                 } else {
                     ed.canvas.geometry.as_ref().and_then(|g| {
                         g.cards.iter().rev().find_map(|(id, rect)| {
-                            let meta = g.metas.iter().find(|m| m.id == *id)?;
-                            shapes::contains_point(meta.kind, *rect, scene).then(|| id.clone())
+                            let &kind = g.kinds.get(id)?;
+                            shapes::contains_point(kind, *rect, scene).then(|| id.clone())
                         })
                     })
                 };
@@ -696,11 +720,11 @@ pub fn render(
             }
             cx.notify();
         }))
-        .on_key_down(cx.listener(|app, ev: &KeyDownEvent, window, cx| {
+        .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _window, cx| {
             let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
-            if ed.confirm_leave {
+            if ed.confirm_leave || ed.canvas.picker_open {
                 return;
             }
             match ev.keystroke.key.as_str() {
@@ -714,9 +738,8 @@ pub fn render(
                     }
                 }
                 "escape" => {
-                    if ed.canvas.picker_open {
-                        picker::set_picker_open(ed, false, window, cx);
-                    } else if ed.canvas.connecting.take().is_some() {
+                    cx.stop_propagation();
+                    if ed.canvas.connecting.take().is_some() {
                         ed.canvas.drag = None;
                     } else {
                         ed.selected = None;

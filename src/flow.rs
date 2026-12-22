@@ -359,9 +359,6 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                             vec![("profile", profile.id.clone())],
                         );
                     }
-                    if profile.role.eq_ignore_ascii_case("worker") {
-                        // Workers run directly from the task and step instructions without a plan.
-                    }
                 }
             }
             if node.spawn.policy == SpawnPolicy::PerPlanItem {
