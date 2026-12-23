@@ -601,6 +601,7 @@ pub(super) fn ensure_step_inputs(
             options,
             criteria,
             branch_inputs,
+            raw_expr: false,
             node_cfg,
             _subs: subs,
         });

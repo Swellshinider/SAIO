@@ -14,6 +14,7 @@ pub(super) struct PaintEdge {
     pub(super) to_id: String,
     pub(super) from: Pt,
     pub(super) to: Pt,
+    pub(super) below: bool,
     pub(super) tone: Tone,
     pub(super) source_accent: Hsla,
 }
@@ -38,7 +39,7 @@ pub(super) struct Scene {
     pub(super) nodes: Rc<Vec<PaintNode>>,
     pub(super) cycles: Rc<HashSet<(String, String)>>,
     pub(super) selected_edge: Option<(String, String)>,
-    pub(super) connecting: Option<(Pt, Pt)>,
+    pub(super) connecting: Option<(Pt, Pt, bool)>,
 }
 
 fn paint_arrow(
@@ -128,21 +129,21 @@ pub(super) fn paint(scene: &Scene, bounds: Bounds<Pixels>, window: &mut Window) 
         y += step;
     }
 
-    // 2. Dashed rework arcs anchored at top ports, clearing intermediate nodes.
+    // 2. Dashed ways back, clearing intermediate nodes.
     for rw in scene.rework.iter() {
-        let c = arc_top_with_clearance(rw.from, rw.to, rw.clearance_y);
+        let c = arc_curve(rw);
         let pts = [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])];
-        let color = if rw.tone == Tone::Warning {
-            scene.warning
-        } else {
-            scene.muted
+        let color = match rw.tone {
+            Tone::Warning => scene.warning,
+            Tone::Info => scene.info,
+            _ => scene.muted,
         };
         paint_arrow(window, pts, 1.75, color, true, ui);
     }
 
     // 3. Dependency curves (red cycles > selected accent > semantic branch tone > source-tinted).
     for edge in scene.edges.iter() {
-        let c = curve(edge.from, edge.to);
+        let c = curve(edge.from, edge.to, edge.below);
         let in_cycle = scene
             .cycles
             .contains(&(edge.from_id.clone(), edge.to_id.clone()));
@@ -181,8 +182,8 @@ pub(super) fn paint(scene: &Scene, bounds: Bounds<Pixels>, window: &mut Window) 
     }
 
     // 5. Live connection drag preview.
-    if let Some((start, end)) = scene.connecting {
-        let c = curve(start, end);
+    if let Some((start, end, below)) = scene.connecting {
+        let c = curve(start, end, below);
         let pts = [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])];
         paint_arrow(window, pts, 2.25, scene.accent, false, ui);
     }

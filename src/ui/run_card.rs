@@ -645,6 +645,15 @@ fn render_inline_approval(
     if let Some(step_line) = subject.step_line {
         box_el = box_el.child(div().text_xs().text_color(s.secondary).child(step_line));
     }
+    for (label, text) in subject.publication {
+        box_el = box_el
+            .child(div().text_xs().text_color(s.muted).child(label))
+            .child(div().w_full().text_xs().text_color(s.text).child(text));
+    }
+    if approval.action == ApprovalAction::ReviewConflict {
+        let hint = locale.text("runs.conflict.review_elsewhere").to_owned();
+        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(hint));
+    }
 
     if !subject.blocks.is_empty() || subject.no_output.is_some() {
         let mut preview = v_flex().w_full().gap(px(8.0)).p(px(10.0));

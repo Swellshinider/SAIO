@@ -13,7 +13,7 @@ fn profile_with(store: &Store, name: &str, role: &str, schema: &str, write: bool
     store.create_agent(input).unwrap().id
 }
 
-fn reviewer(store: &Store) -> String {
+pub(super) fn reviewer(store: &Store) -> String {
     profile_with(store, "Reviewer", "reviewer", report::REVIEW, false)
 }
 
@@ -21,7 +21,12 @@ fn orchestrator(store: &Store) -> String {
     profile_with(store, "Router", "orchestrator", report::DECISION, false)
 }
 
-fn branch(label: &str, when: &str, target: &str, max_loops: Option<u32>) -> ConditionBranch {
+pub(super) fn branch(
+    label: &str,
+    when: &str,
+    target: &str,
+    max_loops: Option<u32>,
+) -> ConditionBranch {
     ConditionBranch {
         label: label.into(),
         when: when.into(),
@@ -30,7 +35,7 @@ fn branch(label: &str, when: &str, target: &str, max_loops: Option<u32>) -> Cond
     }
 }
 
-fn condition(
+pub(super) fn condition(
     id: &str,
     mode: ConditionMode,
     rule: ConditionRule,
@@ -50,7 +55,7 @@ fn condition(
     node
 }
 
-fn review_step(v: Verdict, findings: &[(&str, &str)]) -> Step {
+pub(super) fn review_step(v: Verdict, findings: &[(&str, &str)]) -> Step {
     let report = ReviewReport {
         version: report::REVIEW.into(),
         verdict: v,

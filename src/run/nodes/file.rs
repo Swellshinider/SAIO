@@ -69,7 +69,6 @@ pub fn execute_file_node(
     policy: FileOutputPolicy,
     denied_paths: &[String],
     ctx: &ExprContext,
-    simulate: bool,
 ) -> Result<(BTreeMap<String, TypedValue>, Vec<PendingFileWrite>), &'static str> {
     let mut outputs = BTreeMap::new();
     let mut changes = Vec::new();
@@ -156,7 +155,7 @@ pub fn execute_file_node(
             let proposed_sha = sha256_hex(bytes);
             let checked = check_existing_path_no_symlinks(root, &rel)?;
             let baseline_sha = fs::read(&checked).ok().map(|b| sha256_hex(&b));
-            let status = if simulate || policy == FileOutputPolicy::RunOnly {
+            let status = if policy == FileOutputPolicy::RunOnly {
                 FileWriteStatus::RunOnly
             } else if policy == FileOutputPolicy::AutoWrite {
                 let dest = ensure_safe_dest(root, &rel)?;
@@ -166,11 +165,9 @@ pub fn execute_file_node(
                 FileWriteStatus::AwaitingReview
             };
             let artifact_rel_path = format!("artifacts/{node_id}/{rel}");
-            if !simulate {
-                let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
-                let art_abs = ensure_safe_dest(root, &art_base)?;
-                atomic_write_bytes(&art_abs, bytes)?;
-            }
+            let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
+            let art_abs = ensure_safe_dest(root, &art_base)?;
+            atomic_write_bytes(&art_abs, bytes)?;
             let diff: String = default_redactor()
                 .text(&content)
                 .chars()

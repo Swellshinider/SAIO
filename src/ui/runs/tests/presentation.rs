@@ -906,3 +906,21 @@ fn ci_and_base_sync_events_and_automation_labels_translate_cleanly() {
         (Tone::Success, "Done".to_owned())
     );
 }
+
+#[test]
+fn publishing_shows_the_text_and_a_conflict_review_never_does() {
+    let s = seed("runs-approval-publication");
+    let mut run = s.ws.store.run("run-seed2").unwrap();
+    let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
+    step.kind = NodeKind::SourceControl;
+    step.config.sc_action = crate::model::SourceControlAction::PublishPr;
+    for locale in Locale::ALL {
+        let ap = make_approval(&run.id, ApprovalAction::Push, "gate");
+        let view = build_approval_subject(locale, &run, &ap);
+        assert!(view.pr_title.is_some(), "{locale:?}");
+        assert!(!view.publication.is_empty(), "{locale:?}");
+        let ap = make_approval(&run.id, ApprovalAction::ReviewConflict, "gate");
+        let view = build_approval_subject(locale, &run, &ap);
+        assert!(view.publication.is_empty() && view.pr_title.is_none());
+    }
+}

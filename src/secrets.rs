@@ -5,8 +5,10 @@
 //! (`security` on macOS, `secret-tool` on Linux). Secret names and ids are never copied by
 //! project `copy-from`, and values are never written to logs, workflow JSON, or diffs.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(test)]
 use std::sync::Mutex;
 
 use crate::error::{Error, Result};
@@ -78,22 +80,20 @@ impl Store {
 }
 
 /// In-memory secret store for tests (never writes secrets to disk).
+#[cfg(test)]
 #[derive(Default)]
 pub struct InMemorySecrets {
     map: Mutex<BTreeMap<String, String>>,
 }
 
+#[cfg(test)]
 impl InMemorySecrets {
-    #[cfg(test)]
-    pub fn seed(&self, project_root: &Path, secret_id: &str, value: &str) {
-        let _ = self.put(project_root, secret_id, value);
-    }
-
     fn key(project_root: &Path, secret_id: &str) -> String {
         format!("{}::{secret_id}", project_root.display())
     }
 }
 
+#[cfg(test)]
 impl SecretBackend for InMemorySecrets {
     fn put(&self, project_root: &Path, secret_id: &str, value: &str) -> Result<()> {
         if !is_safe_secret_id(secret_id) {

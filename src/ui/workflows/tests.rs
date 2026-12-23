@@ -237,6 +237,16 @@ fn only_a_source_control_step_keeps_its_publishing_settings() {
     // Any step that asks before it starts keeps its expiry.
     form.nodes[0].node.approval_required = true;
     assert_eq!(form.to_input().nodes[0].config.expiry_hours, Some(6));
+
+    // A source control step keeps the agent its instructions are for, and only then.
+    let step = &mut form.nodes[0].node;
+    step.kind = NodeKind::SourceControl;
+    step.profile_id = Some("writer".into());
+    assert_eq!(form.to_input().nodes[0].profile_id, None);
+    form.nodes[0].node.config.prompt_template = "Summarise.".into();
+    let saved = form.to_input().nodes[0].clone();
+    assert_eq!(saved.profile_id.as_deref(), Some("writer"));
+    assert_eq!(saved.config.prompt_template, "Summarise.");
 }
 
 #[test]
@@ -599,7 +609,7 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
         "Condition mode control renders"
     );
 
-    // 3. Select Split plan (DynamicFanout) step -> explanatory note renders cleanly.
+    // 3. Select Split plan (DynamicFanout) step -> explanation renders cleanly.
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
@@ -612,8 +622,8 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        visual_cx.debug_bounds("wf-split-plan-note").is_some(),
-        "Split plan explanatory note renders"
+        visual_cx.debug_bounds("wf-step-handoff").is_some(),
+        "Split plan explanation renders"
     );
 
     // 4. Open Conditional routing (Agent A / Agent B) template and select its AI router Condition.
@@ -634,13 +644,61 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
         visual_cx.debug_bounds("wf-cond-mode").is_some(),
         "AI routing Condition renders cleanly"
     );
+
+    // 5. Every step kind opens with its own explanation, in every language.
+    let mut form = FlowForm::from_input(&flow_input("Kinds", &agents[0].id));
+    for kind in NodeKind::ALL {
+        form.add_node(kind, None, [0.0, 0.0]);
+    }
+    for op in crate::model::GitHubOp::ALL {
+        let id = form.add_node(NodeKind::GitHub, None, [0.0, 0.0]);
+        let step = form.nodes.iter_mut().find(|n| n.node.id == id).unwrap();
+        step.node.config.github.op = op;
+    }
+    let ids = form.ids();
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, _| app.workflows_ui.open_template(form.to_input()));
+    });
+    for locale in Locale::ALL {
+        for id in &ids {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.locale = locale;
+                    let ed = app.workflows_ui.editing.as_mut().unwrap();
+                    ed.selected = Some(id.clone());
+                    ed.step_inputs = None;
+                    cx.notify();
+                });
+            });
+            visual_cx.run_until_parked();
+            visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                visual_cx.debug_bounds("wf-step-handoff").is_some(),
+                "{id} explains itself"
+            );
+            assert_eq!(
+                visual_cx.debug_bounds("wf-step-answers").is_some(),
+                id == "human-approval" || id == "human_approval",
+                "{id}"
+            );
+        }
+    }
 }
 
 #[test]
 fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() {
     let mut form = sample();
     let sc_id = form.add_node(NodeKind::SourceControl, None, [200.0, 0.0]);
-    form.set_source_control_action(&sc_id, SourceControlAction::WaitCiAndMerge);
+    let check = |form: &mut FlowForm, choice, on| {
+        let n = form.nodes.iter_mut().find(|n| n.node.id == sc_id).unwrap();
+        let boxes = publish_panel::Boxes::read(&n.node.config);
+        boxes.toggled(choice, on, true).write(&mut n.node.config);
+    };
+    use publish_panel::Choice;
+    // With an earlier pull request: clear the push, then wait, merge and update the base.
+    check(&mut form, Choice::Push, false);
+    check(&mut form, Choice::Ci, true);
+    check(&mut form, Choice::UpdateBase, true);
     let node = &form.nodes.iter().find(|n| n.node.id == sc_id).unwrap().node;
     assert_eq!(node.config.sc_action, SourceControlAction::WaitCiAndMerge);
     assert!(node.config.wait_for_ci);
@@ -660,7 +718,9 @@ fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() 
     assert_eq!(saved.config.ci_timeout_minutes, 60);
     assert!(saved.config.update_base_branch);
 
-    form.set_source_control_action(&sc_id, SourceControlAction::PublishPr);
+    check(&mut form, Choice::Pr, true);
+    check(&mut form, Choice::Merge, false);
+    check(&mut form, Choice::Ci, false);
     let node = &form.nodes.iter().find(|n| n.node.id == sc_id).unwrap().node;
     assert_eq!(node.config.sc_action, SourceControlAction::PublishPr);
     assert!(!node.config.merge_pr);
@@ -767,11 +827,12 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
     });
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(visual_cx.debug_bounds("wf-step-sc-action").is_some());
-    assert!(visual_cx.debug_bounds("wf-step-force-push").is_some());
-    assert!(visual_cx.debug_bounds("wf-step-wait-ci").is_none());
+    assert!(visual_cx.debug_bounds("wf-sc-push").is_some());
+    assert!(visual_cx.debug_bounds("wf-sc-pr").is_some());
+    assert!(visual_cx.debug_bounds("wf-step-ci-poll").is_none());
     assert!(visual_cx.debug_bounds("wf-step-merge-method").is_none());
-    assert!(visual_cx.debug_bounds("wf-step-update-base").is_none());
+    // Force push is under Advanced.
+    assert!(visual_cx.debug_bounds("wf-step-force-push").is_none());
 
     // Switch selection to `ci_merge` (`WaitCiAndMerge` with `wait_for_ci = true`).
     visual_cx.update(|_, cx| {
@@ -785,13 +846,13 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
     });
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(visual_cx.debug_bounds("wf-step-sc-action").is_some());
-    assert!(visual_cx.debug_bounds("wf-step-wait-ci").is_some());
     assert!(visual_cx.debug_bounds("wf-step-ci-poll").is_some());
     assert!(visual_cx.debug_bounds("wf-step-ci-timeout").is_some());
     assert!(visual_cx.debug_bounds("wf-step-merge-method").is_some());
-    assert!(visual_cx.debug_bounds("wf-step-update-base").is_some());
-    assert!(visual_cx.debug_bounds("wf-step-force-push").is_none());
+    assert!(visual_cx.debug_bounds("wf-sc-update_base").is_some());
+    // It commits nothing, so it asks neither for text nor about conflicts.
+    assert!(visual_cx.debug_bounds("wf-sc-instructions").is_none());
+    assert!(visual_cx.debug_bounds("wf-conflict-ask").is_none());
 }
 
 #[gpui_kit::test]
@@ -880,4 +941,37 @@ fn escape_dismisses_step_picker_clears_query_and_restores_canvas_focus(cx: &mut 
             "Escape dismissing the picker must restore focus to the canvas"
         );
     });
+
+    // The shortcuts undo and redo a change made on the canvas.
+    let steps = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let ed = app.read(cx).workflows_ui.editing.as_ref().unwrap();
+            ed.form.nodes.len()
+        })
+    };
+    let before = steps(visual_cx);
+    app.update(visual_cx, |app, _| {
+        let ed = app.workflows_ui.editing.as_mut().unwrap();
+        ed.selected = Some(ed.form.nodes[0].node.id.clone());
+    });
+    visual_cx.simulate_keystrokes("delete");
+    assert_eq!(steps(visual_cx), before - 1);
+    #[cfg(not(target_os = "macos"))]
+    let (undo, redo) = ("ctrl-z", "ctrl-y");
+    #[cfg(target_os = "macos")]
+    let (undo, redo) = ("cmd-z", "cmd-y");
+    visual_cx.simulate_keystrokes(undo);
+    assert_eq!(steps(visual_cx), before);
+    visual_cx.simulate_keystrokes(redo);
+    assert_eq!(steps(visual_cx), before - 1);
+}
+
+#[test]
+fn saving_keeps_when_a_step_starts() {
+    let mut input = flow_input("Race", "a1");
+    input.nodes[0].start_when = crate::model::StartWhen::First;
+    let saved = FlowForm::from_input(&input).to_input();
+    assert_eq!(saved.nodes[0].start_when, crate::model::StartWhen::First);
 }

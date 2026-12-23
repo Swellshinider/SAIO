@@ -19,7 +19,7 @@ pub fn review_source<'a>(
 /// Whether a `SourceControl` node evaluates CI checks that a `ChecksPassed` condition can read.
 pub fn is_ci_checks_node(node: &FlowNode) -> bool {
     node.kind == NodeKind::SourceControl
-        && (node.config.sc_action == SourceControlAction::WaitCiAndMerge || node.config.wait_for_ci)
+        && (node.config.sc_action == SourceControlAction::WaitCiAndMerge || node.config.waits_ci())
 }
 
 /// The nearest upstream `TestPipeline` or CI-checking `SourceControl` node.
@@ -192,11 +192,11 @@ pub(super) fn check_condition(
 /// Evaluates a `Condition` node that does NOT run its own agent (all `Rule` modes, and
 /// `AgentDecision` mode when `profile_id` is `None`). Returns the matched `when` key.
 pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static str> {
+    let graph = super::race::graph(run);
     let cond = &node.config.condition;
     let choice = match (cond.mode, cond.rule) {
         (ConditionMode::Rule, ConditionRule::ReviewApproved) => {
-            let source =
-                review_source(&run.flow.nodes, &run.profiles, &node.id).ok_or("invalid_report")?;
+            let source = review_source(&graph, &run.profiles, &node.id).ok_or("invalid_report")?;
             let state = run.node(&source.id).ok_or("invalid_report")?;
             let verdict = state.verdict.or_else(|| {
                 state.reports.first().and_then(|text| {
@@ -212,7 +212,7 @@ pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static
             }
         }
         (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
-            let source = checks_source(&run.flow.nodes, &node.id).ok_or("invalid_report")?;
+            let source = checks_source(&graph, &node.id).ok_or("invalid_report")?;
             if source.kind == NodeKind::SourceControl {
                 let state = run.node(&source.id).ok_or("invalid_report")?;
                 match state.ci_passed {
@@ -235,7 +235,7 @@ pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static
             }
         }
         (ConditionMode::Rule, ConditionRule::Expression) => {
-            let ctx = crate::run::expr::ExprContext::from_run(run);
+            let ctx = crate::run::expr::ExprContext::from_run(run, &node.id);
             let (matched, _) = crate::run::expr::eval_bool(&cond.expression, &ctx)?;
             if matched {
                 "true".to_owned()
@@ -245,7 +245,7 @@ pub fn evaluate_condition(run: &Run, node: &FlowNode) -> Result<String, &'static
         }
         (ConditionMode::Rule, ConditionRule::DecisionChoice)
         | (ConditionMode::AgentDecision, _) => {
-            let source = decision_source(&run.flow.nodes, &run.profiles, &node.id);
+            let source = decision_source(&graph, &run.profiles, &node.id);
             let text = report_of(run, source).ok_or("invalid_report")?;
             let Report::Decision(made) = report::validate(report::DECISION, text)? else {
                 return Err("invalid_report");
@@ -285,6 +285,7 @@ pub fn condition_agent_choice(run: &Run, node: &FlowNode) -> Result<String, &'st
 /// - a `Condition` node running its own router agent (`profile_id.is_some()`), or
 /// - an upstream `DecisionReport.v1` agent read by one or more `Condition` nodes.
 pub fn condition_branches_for(run: &Run, node: &FlowNode) -> Vec<(String, String)> {
+    let graph = super::race::graph(run);
     let mut branches: Vec<(String, String)> = Vec::new();
     let push_unique = |out: &mut Vec<(String, String)>, cond: &FlowNode| {
         for b in &cond.config.condition.branches {
@@ -297,10 +298,8 @@ pub fn condition_branches_for(run: &Run, node: &FlowNode) -> Vec<(String, String
         push_unique(&mut branches, node);
         return branches;
     }
-    for cond in run.flow.nodes.iter().filter(|n| reads_upstream_decision(n)) {
-        if decision_source(&run.flow.nodes, &run.profiles, &cond.id)
-            .is_some_and(|s| s.id == node.id)
-        {
+    for cond in graph.iter().filter(|n| reads_upstream_decision(n)) {
+        if decision_source(&graph, &run.profiles, &cond.id).is_some_and(|s| s.id == node.id) {
             push_unique(&mut branches, cond);
         }
     }
@@ -319,7 +318,7 @@ pub(super) fn condition_edge_skip(
     if cond_state.status == NodeStatus::Skipped {
         let auto = matches!(
             cond_state.skip_reason.as_deref(),
-            Some(NOT_CHOSEN) | Some(SOURCE_SKIPPED)
+            Some(NOT_CHOSEN | SOURCE_SKIPPED | OTHER_FIRST | loops::EMPTY_LIST)
         );
         return Some(if auto { SOURCE_SKIPPED } else { NOT_CHOSEN });
     }
@@ -472,7 +471,6 @@ mod tests {
             budget_noticed: false,
             budget_approval: None,
             effects: vec![],
-            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

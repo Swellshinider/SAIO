@@ -88,12 +88,12 @@ src/run/mod.rs    the Runner handle, the Backend trait and run start checks
 src/run/prepare.rs  conditional Git checks, version pinning, taskless starts and queue admission
 src/run/workspace.rs  isolated `.saio/workspaces/` snapshots, SHA-256 manifests, file output policies and conflict preservation
 src/run/expr.rs   safe typed expression and `{{step.field}}` template evaluator with sink taint tracking
-src/run/nodes/    native node executors: `file` (JSON, CSV/TSV, TXT, MD), `transform`, `csv`, and external `actions` (`Command`, `HttpRequest`, `GitHub`, `DiscordWebhook`)
+src/run/nodes/    native node executors: `file` (JSON, CSV/TSV, TXT, MD), `transform`, `csv`, external `actions` (`Command`, `HttpRequest`, `GitHub`, `DiscordWebhook`) and the `job` that hands one to the backend
 src/run/triggers.rs  unified local trigger evaluator (`Schedule`, `FileWatch` with debounce and `SelfWriteLedger`, `TaskEvent`, `GitEvent`, `FlowCompleted`)
-src/run/debug.rs  isolated single-node test runner (simulated by default) and `ActionJob` builder
 src/secrets.rs    per-project OS-encrypted secret store (DPAPI on Windows, `security` on macOS, `secret-tool` on Linux)
 src/run/automation.rs  per-project local Task Picker and Automation worker (`AutomationHandle`, `AutomationWorker`)
-src/run/engine.rs the scheduler: multi-run coordinator per project, persistent FIFO queue, breakpoints, effect ledger and the command denylist
+src/run/engine.rs the scheduler: multi-run coordinator per project, persistent FIFO queue, effect ledger and the command denylist
+src/run/engine/conflicts.rs  a join stopped on a merge conflict: the resolver agent, review and commit
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
@@ -109,7 +109,7 @@ src/run/backend.rs the real backend: Claude Code, Codex and Antigravity clients,
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
 src/run/agent/antigravity.rs  Antigravity's configuration folder, hook and repository check
 src/run/report.rs  the versioned report formats and their schemas (`PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1`, `DecisionReport.v1`, `TaskPickReport.v1`, `TestReport.v1`)
-src/run/dynamic.rs the dynamic nodes: Split plan, Condition (IF) routing (`src/run/dynamic/condition.rs`), orchestrator decisions and spawn policies
+src/run/dynamic.rs the dynamic nodes: Split plan, Condition (IF) routing (`src/run/dynamic/condition.rs`), loops (`src/run/dynamic/loops.rs`), orchestrator decisions and spawn policies
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports

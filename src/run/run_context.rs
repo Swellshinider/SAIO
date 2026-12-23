@@ -319,7 +319,6 @@ mod tests {
             budget_noticed: false,
             budget_approval: None,
             effects: vec![],
-            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

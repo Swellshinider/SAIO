@@ -11,7 +11,6 @@
 pub mod agent;
 pub mod automation;
 pub mod backend;
-pub mod debug;
 pub mod dynamic;
 mod engine;
 pub mod export;
@@ -52,7 +51,8 @@ use crate::providers;
 use crate::store::{self, Store};
 
 pub use engine::Engine;
-pub(crate) use engine::is_denied;
+pub use engine::{conflict_sides, publication};
+pub(crate) use engine::{is_denied, step_has_instructions, step_writes_text};
 #[cfg(test)]
 pub use prepare::flow_requires_git;
 pub use prepare::{Admission, StartRequest, prepare_or_enqueue, prepare_with_guidance};
@@ -299,10 +299,55 @@ pub trait Vcs: Send + Sync {
     fn inspect(&self) -> std::result::Result<Repo, Failure>;
     /// `gh` is on the PATH. Looks at the PATH only and starts nothing.
     fn gh_available(&self) -> bool;
+    /// Replaces the message of the merge commit `commit`, keeping its tree and parents, only
+    /// while it is the tip of `branch` and no other branch has it. `false`: left as it was.
+    fn reword(
+        &self,
+        _branch: &str,
+        _commit: &str,
+        _message: &str,
+    ) -> std::result::Result<bool, Failure> {
+        Err("git_failed")
+    }
     fn head(&self) -> std::result::Result<String, Failure>;
     /// Makes the worktree, replacing a stale one of the same name. A conflict
     /// while merging fails with `merge_conflict` and leaves nothing half merged.
     fn worktree(&self, spec: &TreeSpec) -> std::result::Result<PathBuf, Failure>;
+    /// `worktree` for a join: a conflict is not aborted, the merge stays open in the worktree
+    /// and is returned.
+    fn join(
+        &self,
+        spec: &TreeSpec,
+    ) -> std::result::Result<(PathBuf, Option<MergeConflict>), Failure> {
+        Ok((self.worktree(spec)?, None))
+    }
+    /// The verified worktree of an open conflict on the run branch `branch`.
+    fn conflict_tree(
+        &self,
+        _run_id: &str,
+        _branch: &str,
+        _conflict: &MergeConflict,
+    ) -> std::result::Result<PathBuf, Failure> {
+        Err("worktree_failed")
+    }
+    /// `conflict_unresolved` unless every conflicted file is resolved and nothing else changed.
+    fn check_merge(
+        &self,
+        _run_id: &str,
+        _branch: &str,
+        _conflict: &MergeConflict,
+    ) -> std::result::Result<(), Failure> {
+        Err("git_failed")
+    }
+    /// `check_merge`, commit the merge and merge what is left, which may conflict again.
+    fn conclude_merge(
+        &self,
+        _run_id: &str,
+        _branch: &str,
+        _conflict: &MergeConflict,
+    ) -> std::result::Result<(PathBuf, Option<MergeConflict>), Failure> {
+        Err("git_failed")
+    }
     fn checkpoint_worktree(&self, _dir: &Path) -> std::result::Result<String, Failure> {
         Ok(String::new())
     }
@@ -447,29 +492,6 @@ pub enum Command {
         approval_id: String,
         resolution: FileConflictResolution,
     },
-    /// Toggle a debugger breakpoint on `node` for `run`.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    DebugToggleBreakpoint {
-        run: String,
-        node: String,
-    },
-    /// Enable/disable external action simulation during debugging.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    DebugSetSimulate {
-        run: String,
-        simulate: bool,
-    },
-    /// Allow one real external send for `node` while debugging.
-    DebugSendRealOnce {
-        run: String,
-        node: String,
-    },
-    /// Execute the paused step and pause before the next node.
-    DebugStepOver(String),
-    /// Resume execution until the next breakpoint or completion.
-    DebugContinue(String),
     Cancel(String),
     Approve(String),
     Reject(String),
@@ -484,6 +506,12 @@ pub enum Command {
     Retry {
         run: String,
         node: String,
+    },
+    /// Resolve the merge conflict a blocked join is stopped on. `Retry` starts the join over.
+    ResolveConflict {
+        run: String,
+        node: String,
+        how: ResolveHow,
     },
     /// Continue the agents a blocked node stopped at their limit, with `by` more turns and
     /// tool calls each. Their work is kept.
@@ -571,9 +599,8 @@ pub struct Finished {
 pub enum Outcome {
     Agent(std::result::Result<AgentResult, AgentFailure>),
     Tests(std::result::Result<TestResult, Failure>),
-    /// Integration merged the worker branches. `true` when the project's `HEAD`
-    /// had moved off the base commit.
-    Integration(std::result::Result<bool, Failure>),
+    /// The worker branches were merged into the run branch.
+    Integration(std::result::Result<Joined, Failure>),
     /// What the source control step found on the remote before acting.
     Remote(std::result::Result<Remote, Failure>),
     /// Push completed. `true` when an open pull request already exists for the branch.
@@ -582,7 +609,32 @@ pub enum Outcome {
     CiWait(std::result::Result<PrChecksStatus, Failure>),
     Merge(std::result::Result<(), Failure>),
     BaseSync(std::result::Result<SyncOutcome, Failure>),
+    /// The merge commit took the step's message. `false` when it was left as it was.
+    Reword(std::result::Result<bool, Failure>),
     Action(std::result::Result<(String, nodes::ActionResult), (String, Failure)>),
+}
+
+/// What merging the worker branches into the run branch found.
+pub struct Joined {
+    /// The project's `HEAD` is not the base commit.
+    pub drift: bool,
+    /// The changed files and patch against the base commit, bounded. Empty unless the job
+    /// was asked for it.
+    pub changes: String,
+    /// The run branch's new tip, when a job asked for `changes` moved it.
+    pub tip: Option<String>,
+    /// The join stopped on a conflict, left open in its worktree.
+    pub conflict: Option<Box<MergeConflict>>,
+}
+
+/// How the operator wants an open merge conflict resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveHow {
+    /// An agent of the run resolves it: `profile`, else the step's, else the one whose
+    /// branch conflicted.
+    Agent { profile: Option<String> },
+    /// The files in the conflict's folder are resolved: check them and go on.
+    Continue,
 }
 
 /// The state of the remote when the source control step reaches it.

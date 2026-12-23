@@ -64,26 +64,6 @@ impl Store {
         self.save_workflow_binding(&binding)
     }
 
-    /// Persists editor breakpoints and default simulation mode for `flow_id` in this project
-    /// without pinning or downgrading `active_version`.
-    pub fn save_workflow_debug(
-        &self,
-        flow_id: &str,
-        breakpoints: Vec<String>,
-        simulate_external: bool,
-    ) -> Result<ProjectWorkflowBinding> {
-        let mut binding =
-            self.workflow_binding(flow_id)?
-                .unwrap_or_else(|| ProjectWorkflowBinding {
-                    flow_id: flow_id.to_owned(),
-                    active_version: None,
-                    ..ProjectWorkflowBinding::default()
-                });
-        binding.breakpoints = breakpoints;
-        binding.debug_simulate_external = simulate_external;
-        self.save_workflow_binding(&binding)
-    }
-
     /// Resolves the workflow definition that this project runs for `flow_id`: its pinned active
     /// version when set, otherwise the latest global definition.
     pub fn resolve_project_flow(

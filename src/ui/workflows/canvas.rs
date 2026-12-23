@@ -1,10 +1,10 @@
 //! The interactive workflow graph canvas in GPUI: procedural dot-grid, GPU cubic Bézier
 //! dependency curves (`PathBuilder`) tinted by semantic branch/source color, top-anchored
 //! dashed rework arcs, red cycle highlighting, distinct GPU vector node silhouettes per
-//! `NodeKind`, role-aware agent colors, breakpoint indicators, searchable catalog popover,
+//! `NodeKind`, role-aware agent colors, searchable catalog popover,
 //! pan/zoom, floating toolbars, context menus, and Mermaid export.
 
-mod geometry;
+pub(super) mod geometry;
 mod layout;
 mod nodes;
 mod paint;
@@ -24,14 +24,16 @@ use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{FlowForm, NodeForm, issue_text, stages};
+use super::{FlowForm, NodeForm, Port, catalog, issue_text, leaves_below, ports, stages};
 use crate::app::SaioApp;
 use crate::flow::{FlowIssue, IssueCode, Severity};
 use crate::i18n::Locale;
-use crate::model::{AgentProfile, FlowNode, NodeKind, SpawnPolicy, clamp_position};
+use crate::model::{AgentProfile, FlowNode, NodeKind, SpawnPolicy, StartWhen, clamp_position};
+use crate::run::dynamic::loops;
 use crate::theme::{self, Tone};
 
 use geometry::*;
+use gpui_kit::component::Disableable as _;
 use layout::bounds;
 use layout::*;
 use paint::{PaintEdge, Scene};
@@ -52,7 +54,6 @@ pub fn render(
     let loc = app.locale;
     let s = theme::surfaces(cx);
     let dark = cx.theme().is_dark();
-    let groups = add_groups(agents, loc);
     let picker_input = picker::ensure_picker_input(app, window, cx);
 
     // Rebuild derived geometry only after an edit, a card move, new agents or a language change.
@@ -64,10 +65,10 @@ pub fn render(
         hovered_id,
         selected_edge,
         connecting,
+        connecting_port,
         snap_target,
         pointer_scene,
         picker_open,
-        breakpoints,
         focus_handle,
     ) = {
         let Some(ed) = app.workflows_ui.editing.as_mut() else {
@@ -122,10 +123,10 @@ pub fn render(
             ed.canvas.hovered_node.clone(),
             ed.canvas.edge.clone(),
             ed.canvas.connecting.clone(),
+            ed.canvas.port,
             snap,
             ed.canvas.pointer_scene,
             ed.canvas.picker_open,
-            ed.debug.breakpoints.clone(),
             fh,
         )
     };
@@ -181,7 +182,8 @@ pub fn render(
 
     let paint_edges: Vec<PaintEdge> = dep_edges
         .iter()
-        .map(|(from_id, to_id, from, to)| {
+        .map(|edge| {
+            let (from_id, to_id) = (&edge.from_id, &edge.to_id);
             let tone = edge_tones
                 .get(&(from_id.clone(), to_id.clone()))
                 .copied()
@@ -190,8 +192,9 @@ pub fn render(
             PaintEdge {
                 from_id: from_id.clone(),
                 to_id: to_id.clone(),
-                from: *from,
-                to: *to,
+                from: edge.from,
+                to: edge.to,
+                below: edge.below,
                 tone,
                 source_accent,
             }
@@ -201,7 +204,11 @@ pub fn render(
     let paint_connecting = connecting.as_ref().and_then(|from| {
         let from_meta = metas.iter().find(|m| m.id == *from)?;
         let from_rect = *rects_map.get(from.as_str())?;
-        let start = shapes::output_port(from_meta.kind, from_rect);
+        let below = from_meta
+            .ports
+            .iter()
+            .any(|p| p.below && p.port == connecting_port);
+        let start = exit_point(from_meta.kind, from_rect, below);
         let end = snap_target
             .as_ref()
             .and_then(|tid| {
@@ -211,7 +218,7 @@ pub fn render(
             })
             .or(pointer_scene)
             .unwrap_or(start);
-        Some((start, end))
+        Some((start, end, below))
     });
 
     let scene = Scene {
@@ -266,58 +273,59 @@ pub fn render(
         .collect();
     let mut placed_pills: Vec<Rect2> = Vec::new();
 
-    let mut pill_badge = |at: Pt, text: String, tone: Tone, above_apex: bool| -> AnyElement {
-        let anchor = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
-        let (pill_size, pill_font, pill_px, pill_py) = pill_metrics(&text, zoom);
-        let center = if above_apex {
-            place_rework_badge_screen(anchor, pill_size)
-        } else {
-            place_badge_screen(anchor, pill_size, &card_screens, &placed_pills)
+    let mut pill_badge =
+        |at: Pt, text: String, tone: Tone, arc_below: Option<bool>| -> AnyElement {
+            let anchor = Pt::new((at.x - pan.x) * zoom, (at.y - pan.y) * zoom);
+            let (pill_size, pill_font, pill_px, pill_py) = pill_metrics(&text, zoom);
+            let center = if let Some(below) = arc_below {
+                place_rework_badge_screen(anchor, pill_size, below)
+            } else {
+                place_badge_screen(anchor, pill_size, &card_screens, &placed_pills)
+            };
+            let half = pill_size.scale(0.5);
+            placed_pills.push(Rect2 {
+                min: Pt::new(center.x - half.x, center.y - half.y),
+                max: Pt::new(center.x + half.x, center.y + half.y),
+            });
+            let (bg, border, fg) = if tone == Tone::Neutral {
+                (s.elevated, s.border_strong, s.secondary)
+            } else {
+                let tc = theme::tone_colors(tone, cx);
+                (tc.bg, tc.border, tc.fg)
+            };
+            div()
+                .absolute()
+                .left(px(center.x - half.x))
+                .top(px(center.y - half.y))
+                .rounded_full()
+                .bg(s.canvas)
+                .child(
+                    div()
+                        .px(px(pill_px))
+                        .py(px(pill_py))
+                        .rounded_full()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .text_size(px(pill_font))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .whitespace_nowrap()
+                        .child(text),
+                )
+                .into_any_element()
         };
-        let half = pill_size.scale(0.5);
-        placed_pills.push(Rect2 {
-            min: Pt::new(center.x - half.x, center.y - half.y),
-            max: Pt::new(center.x + half.x, center.y + half.y),
-        });
-        let (bg, border, fg) = if tone == Tone::Neutral {
-            (s.elevated, s.border_strong, s.secondary)
-        } else {
-            let tc = theme::tone_colors(tone, cx);
-            (tc.bg, tc.border, tc.fg)
-        };
-        div()
-            .absolute()
-            .left(px(center.x - half.x))
-            .top(px(center.y - half.y))
-            .rounded_full()
-            .bg(s.canvas)
-            .child(
-                div()
-                    .px(px(pill_px))
-                    .py(px(pill_py))
-                    .rounded_full()
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(pill_font))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .whitespace_nowrap()
-                    .child(text),
-            )
-            .into_any_element()
-    };
 
     let rework_badges: Vec<AnyElement> = rework_arcs
         .iter()
         .map(|rw| {
-            let mid = sample(&arc_top_with_clearance(rw.from, rw.to, rw.clearance_y), 2)[1];
-            pill_badge(mid, rw.label.clone(), rw.tone, true)
+            let mid = sample(&arc_curve(rw), 2)[1];
+            pill_badge(mid, rw.label.clone(), rw.tone, Some(rw.below))
         })
         .collect();
     let forward_badges: Vec<AnyElement> = edge_badges
         .iter()
-        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone, false))
+        .map(|(mid, badge)| pill_badge(*mid, badge.text.clone(), badge.tone, None))
         .collect();
 
     let node_elements = nodes::render_nodes(
@@ -330,8 +338,8 @@ pub fn render(
             selected_id: selected_id.as_deref(),
             hovered_id: hovered_id.as_deref(),
             connecting: connecting.as_deref(),
+            connecting_port,
             snap_target: snap_target.as_deref(),
-            breakpoints: &breakpoints,
             danger_color,
             warn_color,
             focus_handle: &focus_handle,
@@ -344,9 +352,36 @@ pub fn render(
     let picker_el = if picker_open {
         picker_input
             .as_ref()
-            .map(|inp| picker::render_picker(app, agents, inp, cx))
+            .map(|inp| picker::render_picker(app, inp, cx))
     } else {
         None
+    };
+
+    let (can_undo, can_redo) = app
+        .workflows_ui
+        .editing
+        .as_ref()
+        .map_or((false, false), |ed| {
+            (ed.history.can_undo(), ed.history.can_redo())
+        });
+    let time_button = |undo: bool, enabled: bool, cx: &mut Context<SaioApp>| {
+        let (id, icon, tip) = if undo {
+            ("wf-canvas-undo", theme::icon::UNDO, "workflows.canvas.undo")
+        } else {
+            ("wf-canvas-redo", theme::icon::REDO, "workflows.canvas.redo")
+        };
+        Button::new(id)
+            .debug_selector(move || id.into())
+            .secondary()
+            .xsmall()
+            .icon(icon)
+            .tooltip(loc.text(tip).to_owned())
+            .disabled(!enabled)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app.workflows_ui.time_travel(undo) {
+                    cx.notify();
+                }
+            }))
     };
 
     // Floating top-left toolbar.
@@ -354,12 +389,6 @@ pub fn render(
         .absolute()
         .top(px(12.0))
         .left(px(12.0))
-        .p(px(5.0))
-        .rounded(px(9.0))
-        .bg(s.surface)
-        .border_1()
-        .border_color(s.border_strong)
-        .shadow_md()
         .items_center()
         .gap(px(6.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -396,6 +425,8 @@ pub fn render(
                     cx.notify();
                 })),
         )
+        .child(time_button(true, can_undo, cx))
+        .child(time_button(false, can_redo, cx))
         .child(
             Button::new("wf-canvas-layout")
                 .secondary()
@@ -466,6 +497,13 @@ pub fn render(
             }
         }))
         .child(
+            div()
+                .px(px(4.0))
+                .text_xs()
+                .text_color(s.muted)
+                .child(loc.text("workflows.canvas.hint").to_owned()),
+        )
+        .child(
             Button::new("wf-zoom-out")
                 .ghost()
                 .xsmall()
@@ -517,28 +555,6 @@ pub fn render(
                 })),
         );
 
-    let hint_bar = div()
-        .absolute()
-        .bottom(px(14.0))
-        .left(px(14.0))
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .bg(s.surface)
-        .border_1()
-        .border_color(s.border)
-        .text_xs()
-        .text_color(s.muted)
-        .on_mouse_move(cx.listener(|app, _, _, cx| {
-            cx.stop_propagation();
-            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                && ed.canvas.hovered_node.take().is_some()
-            {
-                cx.notify();
-            }
-        }))
-        .child(loc.text("workflows.canvas.hint").to_owned());
-
     let app_ctx_bg = cx.entity().clone();
     let remove_edge_label = loc.text("workflows.canvas.remove_edge").to_owned();
     let fh_bg = focus_handle.clone();
@@ -569,12 +585,7 @@ pub fn render(
                 if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     picker::set_picker_open(ed, false, window, cx);
                     let scene = ed.canvas.screen_to_scene(ev.position);
-                    let cards = card_rects(&ed.form);
-                    let hit_edge = dependency_edges(&ed.form, &cards)
-                        .into_iter()
-                        .find(|(_, _, f, t)| edge_hit(*f, *t, scene, ed.canvas.zoom))
-                        .map(|(f, t, _, _)| (f, t));
-                    ed.canvas.edge = hit_edge;
+                    ed.canvas.edge = edge_at(&ed.form, scene, ed.canvas.zoom);
                     ed.selected = None;
                     ed.canvas.drag = Some(DragMode::Pan {
                         last_screen: Pt::new(ev.position.x.into(), ev.position.y.into()),
@@ -656,7 +667,7 @@ pub fn render(
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, ev: &MouseUpEvent, _, cx| {
+            cx.listener(move |app, ev: &MouseUpEvent, _, cx| {
                 let refused = {
                     let Some(ed) = app.workflows_ui.editing.as_mut() else {
                         return;
@@ -673,8 +684,10 @@ pub fn render(
                             drop_target_typed(&cards, &kinds, &from, scene, ed.canvas.zoom)
                                 .map(str::to_owned)
                         {
-                            let connected = ed.form.connect(&from, &target);
-                            if connected && ed.selected.as_deref() == Some(from.as_str()) {
+                            let connected = ed.form.connect_port(&from, ed.canvas.port, &target);
+                            if connected {
+                                let agents = ed.agents.clone().unwrap_or_default();
+                                ed.form.connected(&from, &target, &agents, loc);
                                 ed.step_inputs = None;
                             }
                             !connected
@@ -762,12 +775,7 @@ pub fn render(
                     .as_ref()
                     .map(|ed| {
                         let scene = ed.canvas.screen_to_scene(window.mouse_position());
-                        let cards = card_rects(&ed.form);
-                        let edge = dependency_edges(&ed.form, &cards)
-                            .into_iter()
-                            .find(|(_, _, f, t)| edge_hit(*f, *t, scene, ed.canvas.zoom))
-                            .map(|(f, t, _, _)| (f, t));
-                        (edge, scene)
+                        (edge_at(&ed.form, scene, ed.canvas.zoom), scene)
                     })
                     .unwrap_or((None, Pt::ZERO))
             };
@@ -788,38 +796,33 @@ pub fn render(
                         }),
                 );
             } else {
-                for (gi, group) in groups.iter().enumerate() {
+                for (gi, group) in catalog::grouped_catalog().into_iter().enumerate() {
                     if gi > 0 {
                         menu = menu.separator();
                     }
-                    menu = menu.label(group.title.clone());
-                    for item in &group.items {
+                    menu = menu.label(loc.text(group.title_key).to_owned());
+                    for kind in group.kinds {
                         let h = app_ctx_bg.clone();
-                        let kind = item.kind;
-                        let prof = item.profile.clone();
-                        let icon = shapes::node_icon(kind, item.agent.as_ref());
+                        let icon = shapes::node_icon(kind, None);
+                        let label = loc
+                            .text(&format!("workflows.kind.{}", kind.key()))
+                            .to_owned();
                         let sz = shapes::node_size(kind);
                         let at = [live_scene.x - sz.x * 0.5, live_scene.y - sz.y * 0.5];
-                        menu =
-                            menu.item(PopupMenuItem::new(item.label.clone()).icon(icon).on_click(
-                                move |_, _, cx| {
-                                    h.update(cx, |app, cx| {
-                                        let loc = app.locale;
-                                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                            let id = ed.form.add_node_localized(
-                                                kind,
-                                                prof.clone(),
-                                                at,
-                                                loc,
-                                            );
-                                            ed.selected = Some(id);
-                                            ed.canvas.edge = None;
-                                            ed.step_inputs = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                },
-                            ));
+                        menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(
+                            move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    let loc = app.locale;
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                        let id = ed.form.add_node_localized(kind, None, at, loc);
+                                        ed.selected = Some(id);
+                                        ed.canvas.edge = None;
+                                        ed.step_inputs = None;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ));
                     }
                 }
             }
@@ -847,7 +850,6 @@ pub fn render(
         })
         .child(floating_toolbar)
         .when_some(picker_el, |canvas_div, el| canvas_div.child(el))
-        .child(hint_bar)
         .child(zoom_bar)
         .into_any_element()
 }

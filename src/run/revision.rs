@@ -21,7 +21,7 @@ pub fn targets(run: &Run, gate: &str) -> Vec<String> {
     if !can_request(run, gate) {
         return Vec::new();
     }
-    super::engine::upstream(&run.flow.nodes, gate)
+    super::engine::upstream(&super::dynamic::race::graph(run), gate)
         .into_iter()
         .filter(|node| {
             node.kind == NodeKind::Agent && node.spawn.policy != SpawnPolicy::PerPlanItem

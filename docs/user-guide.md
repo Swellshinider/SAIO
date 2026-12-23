@@ -158,12 +158,23 @@ A run hands a task to a team of agents. Start one from a task, or choose **Workf
 conversation and press **Run**. Each agent works in its own Git worktree, and the run ends on a
 local branch.
 
-To publish a run, add an integration step and a source control step after it in **Workflows**.
-A source control step can run as a single **Full** step or be split into **Push & open/update PR**
-(so review runs on an open pull request) and **Wait for CI, merge PR & sync base** (which polls
-GitHub pull request checks, merges once checks pass, and fast-forwards the local base branch). In
-the step you can turn approvals off, set when they expire, choose a **Merge method** (merge commit,
-squash or rebase), configure CI poll interval and timeout, and turn on **Force push (with lease)**.
+If two agents changed the same lines, the step that joins their work stops and nothing is lost.
+The run shows the files and offers **Resolve with an agent**, **Open folder** (edit the files by
+hand, then press **Continue**), **Retry** (deletes the folder and its edits, after asking) and
+**Cancel run**. A resolution an agent makes for you is reviewed first: the run shows what it
+changed. **If two agents changed the same lines**, on an integration or source control step, sets
+whether the step asks you, has an agent resolve for your review, or has an agent resolve and goes on.
+
+To publish a run, add a **Source control** step after the agents in **Workflows**. It joins their
+work into the run's branch by itself, so no integration step is needed, and always commits it.
+Tick what else it does: **Push**, **Open a pull request**, **Wait for CI** (GitHub's automatic
+checks), **Merge the pull request** and **Update the local base branch**. Ticking a box also ticks
+what it needs. A later step can wait for the checks of, or merge, the pull request an earlier step
+opened. To have the commit message and the pull request written for you, write what you want, or
+click an example, and choose **Who writes the text**; the approval card shows the text before
+anything leaves your machine. SAIO runs Git itself. The step also lets you turn approvals off, set
+when they expire, choose a **Merge method**, and set how often and how long to wait for CI.
+**Force push** is under **Advanced**.
 To let an agent push by itself, set **Git push** to **Autonomous** in its profile.
 
 **Memory** lists what agents saved about the project in `.saio/memory/` and removes entries.
@@ -208,30 +219,43 @@ over Skills. Permissions and approvals apply to all of them.
 
 **Workflows**, in the sidebar, holds global workflow definitions shared across all projects.
 Use **New workflow** to start from a **Blank workflow** or from a starter template (**Plan, build
-& review**, **Conditional routing (Agent A / Agent B)**, or **Autonomous PR + CI pipeline (OpenBot
-style)**), duplicate an existing workflow, or click any workflow card to edit it on the visual
+& review**, **Conditional routing (Agent A / Agent B)**, or **Build, open and merge a pull request**), duplicate an existing workflow, or click any workflow card to edit it on the visual
 canvas:
 
 - **Shapes and colors on the canvas**: each step kind uses a distinct silhouette, icon and color
   (diamonds for **Condition (IF)**, role-colored cards for agents, amber octagonal gates for
-  **Human approval**, hexagons for **Split plan** and **Loop**, compact pills for **Join** and
+  **Human approval**, hexagons for **Split plan** and **Loop**, compact pills for
   **Integration**, folded documents for **File**, parallelograms for **Transform**, and top-striped
-  cards for tests, commands and external integrations). Edges inherit branch colors, rework loops
-  arc over the top of nodes, and active breakpoints show a red marker on the node.
-- **Searchable step catalog**: click **Add step** to search and insert agents or any step kind
-  from a grouped popover with matching icons and colors.
-- **How steps communicate**: selecting any step opens a summary at the top of the side panel
-  showing what the step receives (including the task prompt and any **Step instructions** for
-  agents, upstream outputs, incoming rework feedback and isolated Git worktree status) and what it
-  produces. Workers run directly from the task and **Step instructions** without requiring a
-  planner or approval gate. Canvas arrows also carry short badges for **Condition (IF)** branches
-  and key handoffs (`Plan`, `1 per item`, `Branch`).
+  cards for tests, commands and external integrations). Edges inherit branch colors, and ways back to fix
+  go over the top of nodes.
+- **Searchable step catalog**: click **Add step** to search and insert any step kind. Each one
+  says in a line what it does. An **Agent** step takes its agent profile in the side panel.
+  A step with several incoming connections waits for all of them, or, with **When to start** set
+  to **The first one finishes**, starts on the first and cancels the agents that only served it.
+- **What a step gets and hands on**: selecting a step opens its panel, which starts with what the
+  step does, what it **Receives** (the task and the **Instructions for the agent**, what the
+  steps before it hand on, the current item of a loop, what a way back to fix sends) and the data it
+  **Hands on**. Canvas arrows carry short badges for the ways out of a step and for key handoffs
+  (`Plan`, `1 per item`, `Branch`).
+- **Insert data**: the button beside a field lists what the earlier steps hand on, by name
+  (**Plan items · planner**), and puts it where the cursor is. Fields that a run guards, such as
+  command arguments, file paths and branch names, list only data that no agent or outside
+  service wrote.
 - **Split plan**: add a **Split plan** step after a Planner so a downstream Builder set to
-  **Parallel — one per plan item** runs one isolated agent per plan item.
-- **Condition (IF)**: route between different agents or loop back on rework. Choose **Rule on
-  previous step** (for example **Review approved?** or **Tests / checks passed?**) or **AI
-  decision** (pick a router agent and write **Routing criteria**), then pick a target step (or
-  **Finish workflow**) for each branch. Selecting an earlier step creates a bounded rework loop.
+  **Parallel — one per plan item** runs one isolated agent per plan item, all at the same time.
+- **Loop**: repeats steps once for each item of a list, one item at a time. Connect the step with
+  the list to the loop, and the port on the right, **For each item**, to the first step to
+  repeat. That step and all that follow it repeat, and they can use the **Current item**. The port
+  below, **After**, leads to what runs once at the end, with the **Result of each item**. A
+  planner before the loop fills in the list by itself.
+- **Condition (IF)**: goes one way for yes, by the port on the right, and another way for
+  anything else, by the port below (**Else**). **Else** can stay unconnected: the flow ends there.
+  Choose the question (**Did the reviewer approve?**, **Did the tests pass?** or **Compare some
+  data**, with the data, the comparison and the value), or let **An AI agent** answer. Connecting
+  either port to an earlier step creates a way back to fix, taken a limited number of times.
+- **Undo and redo**: `Ctrl+Z` and `Ctrl+Y` (or `Ctrl+Shift+Z`), or the two arrows on the canvas,
+  cover steps, connections, positions and settings, also after a save. In a text field, `Ctrl+Z`
+  undoes the text. **Discard changes** goes back to the saved workflow.
 - **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through nodes.
 
 Any valid workflow can run in any open project.
@@ -242,7 +266,7 @@ Each project can run open tasks automatically through the collapsible **Task aut
 the top of its **Runs** screen:
 
 1. Expand **Task automation** and choose a **Workflow** (for example, one created from the
-   **Autonomous PR + CI pipeline (OpenBot style)** template).
+   **Build, open and merge a pull request** template).
 2. Set the **Interval (minutes)** between idle checks and choose a **Task picker**:
    - **Highest priority (automatic)** picks the highest-priority Open task (oldest first) using zero
      tokens.

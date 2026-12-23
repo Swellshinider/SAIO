@@ -1,16 +1,20 @@
 //! Editable inspector sections for `File`, `Transform`, `Loop`, `Command`, `HttpRequest`,
 //! `GitHub`, `DiscordWebhook`, `Agent.prompt_template`, and `FileOutputPolicy`.
 
+use super::data_picker::{Fields, Takes, edit_step, insert_into, write_expression};
 use super::*;
 use crate::model::{
     DestinationKind, FileFormat, FileOp, FileOutputPolicy, GitHubOp, HttpMethod,
     ProjectDestination, TransformOp,
 };
+use crate::run::expr::Comparison;
 use crate::theme::px;
 
 pub(super) struct NodeConfigInputs {
     pub(super) prompt_template: Entity<TextareaState>,
     pub(super) cond_expression: Entity<InputState>,
+    /// The value a condition compares its data with.
+    pub(super) cond_value: Entity<InputState>,
     pub(super) file_path: Entity<InputState>,
     pub(super) file_content: Entity<TextareaState>,
     pub(super) transform_input: Entity<InputState>,
@@ -45,6 +49,8 @@ pub(super) fn create_node_config_inputs(
         cx.new(|cx| TextareaState::new(window, cx).default_value(c.prompt_template.clone()));
     let cond_expression =
         cx.new(|cx| InputState::new(window, cx).default_value(c.condition.expression.clone()));
+    let compared = Comparison::parse(&c.condition.expression).map_or(String::new(), |c| c.value);
+    let cond_value = cx.new(|cx| InputState::new(window, cx).default_value(compared));
     let file_path = cx.new(|cx| InputState::new(window, cx).default_value(c.file.path.clone()));
     let file_content =
         cx.new(|cx| TextareaState::new(window, cx).default_value(c.file.content_template.clone()));
@@ -185,6 +191,26 @@ pub(super) fn create_node_config_inputs(
         c.discord.message_template = v;
     });
 
+    subs.push(
+        cx.subscribe_in(&cond_value, window, |app, inp, ev: &InputEvent, _, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            let value = inp.read(cx).value().to_string();
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                return;
+            };
+            let agents = ed.agents.clone().unwrap_or_default();
+            let step = ed.step_inputs.as_ref();
+            if let Some(id) = step
+                .filter(|si| si.node_cfg.cond_value == *inp)
+                .map(|si| si.node_id.clone())
+            {
+                ed.form.compare(&id, &agents, |c| c.value = value);
+                cx.notify();
+            }
+        }),
+    );
     subs.push(cx.subscribe_in(
         &loop_max,
         window,
@@ -249,6 +275,7 @@ pub(super) fn create_node_config_inputs(
     NodeConfigInputs {
         prompt_template,
         cond_expression,
+        cond_value,
         file_path,
         file_content,
         transform_input,
@@ -294,7 +321,7 @@ pub(super) fn render_file_output_policy(
     let h = cx.entity().clone();
     widgets::field(
         loc.text("workflows.node.file_output").to_owned(),
-        None,
+        Some(loc.text("workflows.hint.file_output").to_owned().into()),
         Button::new("wf-node-file-output")
             .secondary()
             .small()
@@ -338,12 +365,19 @@ pub(super) fn render_node_kind_config(
     ed: &Editing,
     pos: usize,
     si: &StepInputs,
+    agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
     let loc = app.locale;
     let node = &ed.form.nodes[pos].node;
     let nc = &si.node_cfg;
     let h = cx.entity().clone();
+    let fields = Fields {
+        loc,
+        form: &ed.form,
+        agents,
+        step: &node.id,
+    };
 
     match node.kind {
         NodeKind::File => {
@@ -426,29 +460,21 @@ pub(super) fn render_node_kind_config(
                         h_flex()
                             .w_full()
                             .gap(px(8.0))
-                            .child(div().flex_1().child(widgets::field(
-                                loc.text("workflows.node.operation").to_owned(),
-                                None,
-                                op_btn,
-                                cx,
-                            )))
-                            .child(div().flex_1().child(widgets::field(
-                                loc.text("workflows.node.format").to_owned(),
-                                None,
-                                fmt_btn,
-                                cx,
-                            ))),
+                            .child(div().flex_1().child(fields.plain("operation", op_btn, cx)))
+                            .child(div().flex_1().child(fields.plain("format", fmt_btn, cx))),
                     )
-                    .child(widgets::field(
-                        loc.text("workflows.node.path").to_owned(),
-                        None,
+                    .child(fields.with_data(
+                        "path",
+                        Takes::Trusted,
+                        insert_into!(nc.file_path),
                         Input::new(&nc.file_path).small(),
                         cx,
                     ))
                     .when(cur_op == FileOp::Write, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.content_template").to_owned(),
-                            None,
+                        col.child(fields.with_data(
+                            "content_template",
+                            Takes::Anything,
+                            insert_into!(nc.file_content),
                             Textarea::new(&nc.file_content).h(px(72.0)),
                             cx,
                         ))
@@ -499,48 +525,42 @@ pub(super) fn render_node_kind_config(
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.node.operation").to_owned(),
-                        None,
-                        op_btn,
-                        cx,
-                    ))
+                    .child(fields.plain("operation", op_btn, cx))
                     .when(cur_op != TransformOp::Template, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.input_expr").to_owned(),
-                            None,
+                        col.child(fields.with_data(
+                            "input_expr",
+                            Takes::Anything,
+                            insert_into!(nc.transform_input),
                             Input::new(&nc.transform_input).small(),
                             cx,
                         ))
                     })
                     .when(show_field, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.field").to_owned(),
-                            None,
+                        col.child(fields.plain(
+                            "field",
                             Input::new(&nc.transform_field).small(),
                             cx,
                         ))
                     })
                     .when(show_value, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.value").to_owned(),
-                            None,
+                        col.child(fields.plain(
+                            "value",
                             Input::new(&nc.transform_value).small(),
                             cx,
                         ))
                     })
                     .when(cur_op == TransformOp::Template, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.template").to_owned(),
-                            None,
+                        col.child(fields.with_data(
+                            "template",
+                            Takes::Anything,
+                            insert_into!(nc.transform_template),
                             Textarea::new(&nc.transform_template).h(px(72.0)),
                             cx,
                         ))
                     })
                     .when(show_delim, |col| {
-                        col.child(widgets::field(
-                            loc.text("workflows.node.delimiter").to_owned(),
-                            None,
+                        col.child(fields.plain(
+                            "delimiter",
                             Input::new(&nc.transform_delimiter).small(),
                             cx,
                         ))
@@ -548,43 +568,68 @@ pub(super) fn render_node_kind_config(
                     .into_any_element(),
             )
         }
-        NodeKind::Loop => Some(
-            v_flex()
-                .w_full()
-                .gap(px(10.0))
-                .child(widgets::field(
-                    loc.text("workflows.node.items_expr").to_owned(),
-                    None,
-                    Input::new(&nc.loop_items).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    loc.text("workflows.node.max_iterations").to_owned(),
-                    None,
-                    NumberInput::new(&nc.loop_max).small(),
-                    cx,
-                ))
-                .into_any_element(),
-        ),
+        NodeKind::Loop => {
+            let list = node.config.loop_cfg.items_expr.trim();
+            let known = fields.data(Takes::List).iter().any(|d| d.path == list);
+            let raw = si.raw_expr || !(list.is_empty() || known);
+            let choose = fields.choose(
+                "items_expr",
+                Takes::List,
+                list,
+                |app, datum, window, cx| match datum {
+                    Some(datum) => {
+                        let path = datum.path.clone();
+                        edit_step(app, |n| n.config.loop_cfg.items_expr = path);
+                    }
+                    None => write_expression(app, window, cx),
+                },
+                cx,
+            );
+            Some(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(choose)
+                    .when(raw, |col| {
+                        col.child(fields.with_data(
+                            "expression",
+                            Takes::Anything,
+                            insert_into!(nc.loop_items),
+                            Input::new(&nc.loop_items).small(),
+                            cx,
+                        ))
+                    })
+                    .child(loop_target(&fields, node, cx))
+                    .child(fields.plain(
+                        "max_iterations",
+                        NumberInput::new(&nc.loop_max).small(),
+                        cx,
+                    ))
+                    .into_any_element(),
+            )
+        }
         NodeKind::Command => Some(
             v_flex()
                 .w_full()
                 .gap(px(10.0))
-                .child(widgets::field(
-                    loc.text("workflows.node.program").to_owned(),
-                    None,
+                .child(fields.with_data(
+                    "program",
+                    Takes::Trusted,
+                    insert_into!(nc.cmd_program),
                     Input::new(&nc.cmd_program).small(),
                     cx,
                 ))
-                .child(widgets::field(
-                    loc.text("workflows.node.args").to_owned(),
-                    None,
+                .child(fields.with_data(
+                    "args",
+                    Takes::Trusted,
+                    insert_into!(nc.cmd_args),
                     Textarea::new(&nc.cmd_args).h(px(64.0)),
                     cx,
                 ))
-                .child(widgets::field(
-                    loc.text("workflows.node.cwd").to_owned(),
-                    None,
+                .child(fields.with_data(
+                    "cwd",
+                    Takes::Trusted,
+                    insert_into!(nc.cmd_cwd),
                     Input::new(&nc.cmd_cwd).small(),
                     cx,
                 ))
@@ -668,32 +713,24 @@ pub(super) fn render_node_kind_config(
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.node.destination").to_owned(),
-                        None,
-                        dest_btn,
-                        cx,
-                    ))
+                    .child(fields.plain("destination", dest_btn, cx))
                     .child(
                         h_flex()
                             .w_full()
                             .gap(px(8.0))
-                            .child(widgets::field(
-                                loc.text("workflows.node.method").to_owned(),
-                                None,
-                                method_btn,
-                                cx,
-                            ))
-                            .child(div().flex_1().child(widgets::field(
-                                loc.text("workflows.node.path").to_owned(),
-                                None,
+                            .child(fields.plain("method", method_btn, cx))
+                            .child(div().flex_1().child(fields.with_data(
+                                "http_path",
+                                Takes::Trusted,
+                                insert_into!(nc.http_path),
                                 Input::new(&nc.http_path).small(),
                                 cx,
                             ))),
                     )
-                    .child(widgets::field(
-                        loc.text("workflows.node.body_template").to_owned(),
-                        None,
+                    .child(fields.with_data(
+                        "body_template",
+                        Takes::Anything,
+                        insert_into!(nc.http_body),
                         Textarea::new(&nc.http_body).h(px(72.0)),
                         cx,
                     ))
@@ -702,6 +739,10 @@ pub(super) fn render_node_kind_config(
         }
         NodeKind::GitHub => {
             let cur_op = node.config.github.op;
+            let writes = matches!(
+                cur_op,
+                GitHubOp::CreateIssue | GitHubOp::UpdateIssue | GitHubOp::OpenPr
+            );
             let op_btn = Button::new("wf-gh-op")
                 .secondary()
                 .small()
@@ -739,48 +780,72 @@ pub(super) fn render_node_kind_config(
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.node.operation").to_owned(),
-                        None,
-                        op_btn,
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.number").to_owned(),
-                        None,
-                        Input::new(&nc.gh_number).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.title_template").to_owned(),
-                        None,
-                        Input::new(&nc.gh_title).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.body_template").to_owned(),
-                        None,
-                        Textarea::new(&nc.gh_body).h(px(64.0)),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.branch").to_owned(),
-                        None,
-                        Input::new(&nc.gh_branch).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.labels").to_owned(),
-                        None,
-                        Input::new(&nc.gh_labels).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.state").to_owned(),
-                        None,
-                        Input::new(&nc.gh_state).small(),
-                        cx,
-                    ))
+                    .child(fields.plain("operation", op_btn, cx))
+                    .when(
+                        matches!(
+                            cur_op,
+                            GitHubOp::OpenPr | GitHubOp::GetPrChecks | GitHubOp::MergePr
+                        ),
+                        |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .child(loc.text("workflows.github_op.publish_hint").to_owned()),
+                            )
+                        },
+                    )
+                    .when(
+                        !matches!(
+                            cur_op,
+                            GitHubOp::CreateIssue | GitHubOp::CreateBranch | GitHubOp::OpenPr
+                        ),
+                        |col| {
+                            col.child(fields.with_data(
+                                "number",
+                                Takes::Trusted,
+                                insert_into!(nc.gh_number),
+                                Input::new(&nc.gh_number).small(),
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(writes, |col| {
+                        col.child(fields.with_data(
+                            "title_template",
+                            Takes::Anything,
+                            insert_into!(nc.gh_title),
+                            Input::new(&nc.gh_title).small(),
+                            cx,
+                        ))
+                    })
+                    .when(writes || cur_op == GitHubOp::AddComment, |col| {
+                        col.child(fields.with_data(
+                            "github_body",
+                            Takes::Anything,
+                            insert_into!(nc.gh_body),
+                            Textarea::new(&nc.gh_body).h(px(64.0)),
+                            cx,
+                        ))
+                    })
+                    .when(
+                        matches!(cur_op, GitHubOp::CreateBranch | GitHubOp::GetPrChecks),
+                        |col| {
+                            col.child(fields.with_data(
+                                "branch",
+                                Takes::Trusted,
+                                insert_into!(nc.gh_branch),
+                                Input::new(&nc.gh_branch).small(),
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(cur_op == GitHubOp::CreateIssue, |col| {
+                        col.child(fields.plain("labels", Input::new(&nc.gh_labels).small(), cx))
+                    })
+                    .when(cur_op == GitHubOp::UpdateIssue, |col| {
+                        col.child(fields.plain("state", Input::new(&nc.gh_state).small(), cx))
+                    })
                     .into_any_element(),
             )
         }
@@ -833,15 +898,11 @@ pub(super) fn render_node_kind_config(
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.node.destination").to_owned(),
-                        None,
-                        dest_btn,
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.node.message_template").to_owned(),
-                        None,
+                    .child(fields.plain("destination", dest_btn, cx))
+                    .child(fields.with_data(
+                        "message_template",
+                        Takes::Anything,
+                        insert_into!(nc.discord_message),
                         Textarea::new(&nc.discord_message).h(px(80.0)),
                         cx,
                     ))
@@ -850,4 +911,52 @@ pub(super) fn render_node_kind_config(
         }
         _ => None,
     }
+}
+
+/// The first step a loop repeats, the same link as its "for each item" port.
+fn loop_target(fields: &Fields<'_>, node: &FlowNode, cx: &mut Context<SaioApp>) -> Div {
+    let target = node.config.loop_cfg.target_node.clone();
+    let none = fields.loc.text("workflows.node.target_none").to_owned();
+    let label = if target.is_empty() {
+        none.clone()
+    } else {
+        target.clone()
+    };
+    let steps: Vec<String> = fields
+        .form
+        .ids()
+        .into_iter()
+        .filter(|id| *id != node.id)
+        .collect();
+    let (owner, h) = (node.id.clone(), cx.entity().clone());
+    let button = Button::new("wf-loop-target")
+        .debug_selector(|| "wf-loop-target".into())
+        .secondary()
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for step in std::iter::once(None).chain(steps.iter().map(Some)) {
+                let (h, owner, old, new) =
+                    (h.clone(), owner.clone(), target.clone(), step.cloned());
+                let label = step.unwrap_or(&none).clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(step.map_or("", String::as_str) == target)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                    match &new {
+                                        Some(id) => ed.form.connect_port(&owner, Port::Each, id),
+                                        None => ed.form.disconnect(&owner, &old),
+                                    };
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+    fields.plain("target", button, cx)
 }

@@ -284,7 +284,8 @@ fn integration_merges_the_writers_in_node_order_and_later_stages_start_from_the_
     let tests = vcs.tree("tests-0");
     assert_eq!(tests.branch, None);
     assert_eq!(tests.start.as_deref(), Some(run.branch.as_str()));
-    assert_eq!(tests.merge, merge.merge);
+    // The integration already put the writers on the run branch.
+    assert!(tests.merge.is_empty());
     let dirs = rig.fake.workdirs.lock().unwrap().clone();
     let tested = dirs.iter().find(|(node, _)| node == "tests").unwrap();
     assert_eq!(tested.1, fake_dir(&id, "tests-0"));

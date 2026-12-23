@@ -94,27 +94,9 @@ pub(super) fn top_port(rect: Rect2) -> Pt {
     Pt::new(rect.center().x, rect.min.y)
 }
 
-/// Anchor on each shape's actual top edge where the breakpoint indicator sits.
-pub(super) fn breakpoint_anchor(kind: NodeKind, rect: Rect2) -> Pt {
-    match shape_of(kind) {
-        NodeShape::Diamond => Pt::new(rect.center().x, rect.min.y),
-        NodeShape::Hexagon => {
-            let t = HEXAGON_TIP.min(rect.width() * 0.22);
-            Pt::new(rect.min.x + t + 10.0, rect.min.y)
-        }
-        NodeShape::OctagonGate => {
-            let c = OCTAGON_CHAMFER.min(rect.width().min(rect.height()) * 0.28);
-            Pt::new(rect.min.x + c + 8.0, rect.min.y)
-        }
-        NodeShape::Parallelogram => {
-            let s = PARALLELOGRAM_SKEW.min(rect.width() * 0.2);
-            Pt::new(rect.min.x + s + 10.0, rect.min.y)
-        }
-        NodeShape::StadiumPill => Pt::new(rect.min.x + rect.height() * 0.5, rect.min.y),
-        NodeShape::AgentCard | NodeShape::TechCard | NodeShape::Document => {
-            Pt::new(rect.min.x + 14.0, rect.min.y)
-        }
-    }
+/// Bottom anchor in scene coordinates, where the second way out of a step starts.
+pub(super) fn bottom_port(rect: Rect2) -> Pt {
+    Pt::new(rect.center().x, rect.max.y)
 }
 
 /// Safe inner padding `(left, right, top, bottom)` in scene units keeping all 4 inner corners

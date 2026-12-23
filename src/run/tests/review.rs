@@ -132,7 +132,7 @@ fn a_clean_up_that_is_trying_again_gives_up_once_the_run_is_live_again() {
 }
 
 #[test]
-fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
+fn a_source_control_step_needs_work_before_it_and_no_integration() {
     let rig = Rig::new();
     let store = rig.store();
     let w = writer(store);
@@ -152,14 +152,15 @@ fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
         plain("ship", NodeKind::SourceControl, &["work"]),
     ]);
     let bare = make(vec![plain("ship", NodeKind::SourceControl, &[])]);
-    for flow in [alone, bare] {
-        assert_eq!(
-            prepare(store, rig.fake.vcs(), &task.id, &flow).unwrap_err(),
-            Error::Validation("flow_invalid")
-        );
-    }
+    assert_eq!(
+        prepare(store, rig.fake.vcs(), &task.id, &bare).unwrap_err(),
+        Error::Validation("node_not_runnable")
+    );
     assert!(store.runs().unwrap().is_empty());
-    // Two steps apart still counts: the branch exists by then.
+    // It joins the work itself.
+    assert!(prepare(store, rig.fake.vcs(), &task.id, &alone).is_ok());
+    store.interrupt_runs().unwrap();
+    // An integration before it stays valid.
     let far = make(vec![
         agent("work", &w, &[]),
         plain("merge", NodeKind::Integration, &["work"]),

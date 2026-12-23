@@ -1,6 +1,7 @@
 //! Free helpers over a run and its flow graph.
 
 use super::*;
+use crate::run::dynamic::race;
 
 /// What an agent job cost, finished or failed: a cost that is not a number counts as nothing.
 pub(super) fn spent(outcome: &Outcome) -> (f64, u64) {
@@ -37,6 +38,7 @@ pub(super) fn checkpoint_worktrees(run: &Run) -> Vec<String> {
                 .enumerate()
                 .filter(|(_, instance)| instance.checkpoint.is_some())
                 .map(|(index, _)| tree_name(&node.node_id, index as u32))
+                .chain(node.conflict.iter().map(|c| c.tree.clone()))
         })
         .collect()
 }
@@ -62,10 +64,53 @@ pub(super) fn node_actor(run: &Run, i: usize) -> Actor {
 }
 
 /// Every node `id` waits for, directly or not, in flow order.
-fn ancestors<'a>(run: &'a Run, id: &str) -> Vec<&'a FlowNode> {
-    let mut found = upstream(&run.flow.nodes, id);
+fn ancestors<'a>(nodes: &'a [FlowNode], id: &str) -> Vec<&'a FlowNode> {
+    let mut found = upstream(nodes, id);
     found.retain(|node| node.id != id);
     found
+}
+
+/// A step that puts the writers' work on the run branch: an integration, or a source control
+/// step that commits.
+pub(in crate::run) fn joins(node: &FlowNode) -> bool {
+    match node.kind {
+        NodeKind::Integration => true,
+        NodeKind::SourceControl => node.config.commits(),
+        _ => false,
+    }
+}
+
+/// A source control step with instructions for its commit message and pull request. The editor
+/// asks it for an agent.
+pub(crate) fn has_instructions(node: &FlowNode) -> bool {
+    node.kind == NodeKind::SourceControl
+        && joins(node)
+        && !node.config.prompt_template.trim().is_empty()
+}
+
+/// Such a step with its agent named, which the engine runs. A stored step may hold a template
+/// left from another kind and no agent: it publishes without one.
+pub(crate) fn writes_text(node: &FlowNode) -> bool {
+    has_instructions(node) && node.profile_id.is_some()
+}
+
+/// The steps whose work `id` builds on: its ancestors and what the loops among them repeated.
+pub(super) fn work_before<'a>(
+    nodes: &'a [FlowNode],
+    drawn: &[FlowNode],
+    id: &str,
+) -> Vec<&'a FlowNode> {
+    let before = ancestors(nodes, id);
+    let repeated: Vec<String> = before
+        .iter()
+        .map(|n| dynamic::loops::body(drawn, n))
+        .filter(|body| !body.iter().any(|b| b == id))
+        .flatten()
+        .collect();
+    nodes
+        .iter()
+        .filter(|n| repeated.contains(&n.id) || before.iter().any(|b| b.id == n.id))
+        .collect()
 }
 
 /// `from` and the nodes it depends on, directly or not.
@@ -92,7 +137,7 @@ pub(in crate::run) fn upstream<'a>(nodes: &'a [FlowNode], from: &str) -> Vec<&'a
 
 /// The reports of the steps `id` comes after, in flow order, for its prompt.
 pub(super) fn upstream_reports(run: &Run, id: &str) -> Vec<(String, Vec<String>)> {
-    ancestors(run, id)
+    ancestors(&race::graph(run), id)
         .iter()
         .filter_map(|node| {
             let reports = &run.node(&node.id)?.reports;
@@ -260,15 +305,16 @@ fn decision_reason_text(reports: &[String]) -> String {
 /// Rework feedback carried onto the run when a `Condition` branch loops back to an ancestor.
 pub(super) fn condition_rework_feedback(run: &Run, node: &FlowNode) -> String {
     let cond = &node.config.condition;
+    let graph = race::graph(run);
     match (cond.mode, cond.rule) {
         (ConditionMode::Rule, ConditionRule::ReviewApproved) => {
-            let reports = dynamic::review_source(&run.flow.nodes, &run.profiles, &node.id)
+            let reports = dynamic::review_source(&graph, &run.profiles, &node.id)
                 .and_then(|s| run.node(&s.id))
                 .map_or(&[][..], |s| s.reports.as_slice());
             findings_text(reports)
         }
         (ConditionMode::Rule, ConditionRule::ChecksPassed) => {
-            let source = dynamic::checks_source(&run.flow.nodes, &node.id);
+            let source = dynamic::checks_source(&graph, &node.id);
             let reports = source
                 .and_then(|s| run.node(&s.id))
                 .map_or(&[][..], |s| s.reports.as_slice());
@@ -283,7 +329,7 @@ pub(super) fn condition_rework_feedback(run: &Run, node: &FlowNode) -> String {
             decision_reason_text(reports)
         }
         _ => {
-            let reports = dynamic::decision_source(&run.flow.nodes, &run.profiles, &node.id)
+            let reports = dynamic::decision_source(&graph, &run.profiles, &node.id)
                 .and_then(|s| run.node(&s.id))
                 .map_or(&[][..], |s| s.reports.as_slice());
             decision_reason_text(reports)
@@ -302,11 +348,11 @@ pub(super) fn budget_left(run: &Run) -> Option<f64> {
     (left.is_finite() && left > 0.0).then_some(left)
 }
 
-/// An integration comes before this node, so the run branch exists for it.
-pub(super) fn after_integration(run: &Run, id: &str) -> bool {
-    ancestors(run, id)
+/// A join comes before this node, so the run branch exists for it.
+pub(super) fn after_join(run: &Run, id: &str) -> bool {
+    work_before(&race::graph(run), &run.flow.nodes, id)
         .iter()
-        .any(|n| n.kind == NodeKind::Integration)
+        .any(|n| joins(n))
 }
 
 /// A profile that may write or delete files has its changes kept, whatever its role.
@@ -346,21 +392,87 @@ pub(super) fn author(profile: &AgentProfile) -> Author {
     }
 }
 
-/// Branches of the writing instances upstream of `id`, in flow order.
+/// Branches of the writing instances upstream of `id` that succeeded, on this item or an earlier
+/// one of their loop, in flow order.
 pub(super) fn writer_branches(run: &Run, id: &str) -> Vec<String> {
     let mut branches = Vec::new();
-    for node in ancestors(run, id) {
+    let beaten = race::beaten(run);
+    for node in work_before(&race::graph(run), &run.flow.nodes, id) {
         let profile = run
             .profiles
             .iter()
             .find(|p| Some(&p.id) == node.profile_id.as_ref());
         let writer = node.kind == NodeKind::Agent && profile.is_some_and(writes);
-        let instances = run.node(&node.id).map_or(0, |n| n.instances);
+        // A step left out on this item still has the work of the earlier ones, unless its whole
+        // loop was left out.
+        let loop_left_out = || {
+            dynamic::loops::owner(&run.flow.nodes, &node.id)
+                .and_then(|owner| run.node(&owner.id))
+                .is_some_and(|s| s.status == NodeStatus::Skipped)
+        };
+        // A step that only served the losing side of a race keeps what earlier items did.
+        let lost = beaten.contains(&node.id);
+        let instances = run.node(&node.id).map_or(0, |n| match n.status {
+            NodeStatus::Succeeded if lost => n.loop_instances,
+            NodeStatus::Succeeded => n.instances.max(n.loop_instances),
+            NodeStatus::Skipped if !loop_left_out() => n.loop_instances,
+            _ => 0,
+        });
         if writer {
             branches.extend((0..instances).map(|n| worker_branch(&run.id, &node.id, n)));
         }
     }
     branches
+}
+
+/// The writer branches `id` does not already get from the run branch: those no join before it
+/// has merged. A join that did not succeed merged nothing.
+pub(super) fn unjoined_branches(run: &Run, id: &str) -> Vec<String> {
+    let joined: Vec<String> = work_before(&race::graph(run), &run.flow.nodes, id)
+        .iter()
+        .filter(|n| joins(n))
+        .filter(|n| {
+            run.node(&n.id)
+                .is_some_and(|s| s.status == NodeStatus::Succeeded)
+        })
+        .flat_map(|n| writer_branches(run, &n.id))
+        .collect();
+    let mut branches = writer_branches(run, id);
+    branches.retain(|b| !joined.contains(b));
+    branches
+}
+
+/// What the next start of `target` builds on when `from` sends the run back to it: how many
+/// instances of a writer that succeeded, and whether a join already put their work on the run
+/// branch. Read before the reset that follows.
+pub(super) fn kept_work(run: &Run, target: &str, from: &str) -> (u32, bool) {
+    let writer = run.flow_node(target).is_some_and(|n| {
+        let mut profiles = run.profiles.iter();
+        n.kind == NodeKind::Agent
+            && profiles
+                .find(|p| Some(&p.id) == n.profile_id.as_ref())
+                .is_some_and(writes)
+    });
+    let Some(state) = run.node(target) else {
+        return (0, false);
+    };
+    if !writer
+        || run.workspace_mode != WorkspaceMode::GitWorktree
+        || state.status != NodeStatus::Succeeded
+    {
+        return (0, false);
+    }
+    let branch = worker_branch(&run.id, target, 0);
+    // The step sending the run back has joined already: a source control step whose CI failed.
+    let joined = run.flow.nodes.iter().any(|n| {
+        joins(n)
+            && (n.id == from
+                || run
+                    .node(&n.id)
+                    .is_some_and(|s| s.status == NodeStatus::Succeeded))
+            && writer_branches(run, &n.id).contains(&branch)
+    });
+    (state.instances, joined)
 }
 
 pub(super) fn flow_node(run: &Run, i: usize) -> Result<FlowNode> {
@@ -378,12 +490,16 @@ pub(super) fn concurrency_limit(run: &Run) -> usize {
         .max(1) as usize
 }
 
-/// Every dependency is done or left out. A dependency that is not in the flow cannot block.
+/// Every dependency is done or left out, or is a loop that is on an item of this repeated step.
+/// A dependency that is not in the flow cannot block.
 pub(super) fn dependencies_done(run: &Run, i: usize) -> bool {
     run.flow_node(&run.nodes[i].node_id).is_some_and(|node| {
-        node.depends_on
-            .iter()
-            .all(|id| run.node(id).is_none_or(|n| n.status.satisfies_dependents()))
+        node.depends_on.iter().all(|id| {
+            run.node(id).is_none_or(|n| n.status.satisfies_dependents())
+                || (dynamic::loops::repeating(run, id)
+                    && dynamic::loops::owner(&run.flow.nodes, &node.id)
+                        .is_some_and(|owner| owner.id == *id))
+        })
     })
 }
 

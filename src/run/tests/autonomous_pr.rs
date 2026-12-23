@@ -195,6 +195,14 @@ fn autonomous_pr_ci_template_runs_review_rework_ci_rework_merge_and_base_sync() 
     assert_eq!(rig.node(&id, "ci_merge").ci_passed, Some(true));
 }
 
+/// A step that has already opened the pull request a merging step needs.
+fn published() -> FlowNode {
+    let mut node = plain("merge", NodeKind::SourceControl, &["work"]);
+    node.config.sc_action = SourceControlAction::PublishPr;
+    node.config.skip_approval = true;
+    node
+}
+
 #[test]
 fn ci_wait_blocks_with_ci_failed_when_no_downstream_condition_or_rework() {
     let mut rig = Rig::new();
@@ -214,11 +222,7 @@ fn ci_wait_blocks_with_ci_failed_when_no_downstream_condition_or_rework() {
         })]);
 
     let id = rig.start_with(
-        vec![
-            agent("work", &w, &[]),
-            plain("merge", NodeKind::Integration, &["work"]),
-            sc,
-        ],
+        vec![agent("work", &w, &[]), published(), sc],
         vec![],
         automatic(),
     );
@@ -251,11 +255,7 @@ fn ci_wait_times_out_and_can_be_cancelled() {
     let fake_clock = rig.fake.clone();
     // Advance clock once the first poll starts waiting.
     let id = rig.prepare(
-        vec![
-            agent("work", &w, &[]),
-            plain("merge", NodeKind::Integration, &["work"]),
-            sc.clone(),
-        ],
+        vec![agent("work", &w, &[]), published(), sc.clone()],
         vec![],
         automatic(),
     );
@@ -274,11 +274,7 @@ fn ci_wait_times_out_and_can_be_cancelled() {
     *rig2.fake.vcs.pr_checks_results.lock().unwrap() =
         VecDeque::from([Ok(PrChecksStatus::Pending), Ok(PrChecksStatus::Pending)]);
     let id2 = rig2.prepare(
-        vec![
-            agent("work", &w2, &[]),
-            plain("merge", NodeKind::Integration, &["work"]),
-            sc,
-        ],
+        vec![agent("work", &w2, &[]), published(), sc],
         vec![],
         automatic(),
     );

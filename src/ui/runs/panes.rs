@@ -178,6 +178,8 @@ pub(super) fn render_stream_column(
 
     let center_mode = if inspector_open { Tab::Agent } else { tab };
 
+    super::conflict::load_changes(app, index, run, root, cx);
+    let conflict_cards = super::conflict::render_conflicts(run, root, locale, cx);
     let approval_cards = render_approvals(app, index, run, root, locale, cx);
     let question_dock = render_questions(app, index, run, root, locale, cx);
 
@@ -209,10 +211,7 @@ pub(super) fn render_stream_column(
         column = column.child(div().text_xs().text_color(s.muted).child(more));
     }
 
-    if let Some(bp_card) = render_breakpoint_card(run, root, locale, cx) {
-        column = column.child(bp_card);
-    }
-    for card in approval_cards {
+    for card in conflict_cards.into_iter().chain(approval_cards) {
         column = column.child(card);
     }
     column = column.child(crate::ui::plan_revision::render_history(app, run, cx));

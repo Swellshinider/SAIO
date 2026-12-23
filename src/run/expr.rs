@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use super::report;
 use super::session::{default_redactor, sanitize_multiline};
 use crate::model::{
-    AgentProfile, FlowNode, NodeKind, PortSpec, Run, RunTriggerKind, Taint, TypedValue, ValueType,
+    AgentProfile, FileOp, FlowNode, GitHubOp, NodeKind, Run, RunTriggerKind, Taint, TypedValue,
+    ValueType,
 };
 
 const MAX_TOKENS: usize = 256;
@@ -45,11 +46,14 @@ pub struct ExprContext {
     pub run_inputs: BTreeMap<String, Value>,
     pub run_inputs_taint: Taint,
     pub loop_item: Option<TypedValue>,
+    /// Counted from 1.
     pub loop_index: Option<usize>,
 }
 
 impl ExprContext {
-    pub fn from_run(run: &Run) -> Self {
+    /// What the step `id` can read: the outputs so far and, for a step a loop repeats, its item.
+    pub fn from_run(run: &Run, id: &str) -> Self {
+        let item = super::dynamic::loops::current_item(run, id);
         let mut outputs = BTreeMap::new();
         for state in &run.nodes {
             if !state.outputs.is_empty() {
@@ -82,11 +86,12 @@ impl ExprContext {
             outputs,
             run_inputs: run.run_inputs.clone(),
             run_inputs_taint,
-            loop_item: None,
-            loop_index: None,
+            loop_index: item.as_ref().map(|(index, ..)| index + 1),
+            loop_item: item.map(|(.., value)| value),
         }
     }
 
+    #[cfg(test)]
     pub fn from_maps(
         outputs: BTreeMap<String, BTreeMap<String, TypedValue>>,
         run_inputs: BTreeMap<String, Value>,
@@ -117,20 +122,12 @@ impl ExprContext {
             };
             let rest = if path.len() >= 2 { &path[2..] } else { &[] };
             (walk(v, rest), self.run_inputs_taint)
-        } else if root == "loop" {
-            let Some(PathSeg::Field(sub)) = path.get(1) else {
-                return TypedValue::new(ValueType::Any, Value::Null, Taint::Trusted);
-            };
-            if sub == "index" {
-                let idx = self.loop_index.unwrap_or(0);
-                return TypedValue::new(ValueType::Number, Value::from(idx as u64), Taint::Trusted);
-            }
-            if sub == "item" {
-                let item = self.loop_item.clone().unwrap_or_default();
-                (walk(item.value, &path[2..]), item.taint)
-            } else {
-                (Value::Null, Taint::Trusted)
-            }
+        } else if root == "loop" && is_field(path, "index") {
+            let idx = self.loop_index.unwrap_or(0);
+            return TypedValue::new(ValueType::Number, Value::from(idx as u64), Taint::Trusted);
+        } else if root == "loop" && is_field(path, "item") {
+            let item = self.loop_item.clone().unwrap_or_default();
+            (walk(item.value, &path[2..]), item.taint)
         } else if let Some(ports) = self.outputs.get(root) {
             if path.len() == 1 {
                 let mut obj = Map::new();
@@ -160,6 +157,10 @@ impl ExprContext {
         }
         typed_from_value(val, taint)
     }
+}
+
+fn is_field(path: &[PathSeg], name: &str) -> bool {
+    matches!(path.get(1), Some(PathSeg::Field(sub)) if sub == name)
 }
 
 fn walk(mut val: Value, segs: &[PathSeg]) -> Value {
@@ -250,6 +251,228 @@ fn check_sink(sink: SinkKind, taint: Taint) -> Result<(), &'static str> {
             }
         }
     }
+}
+
+/// The steps an expression reads: the first name of each path in it.
+pub fn references(expr: &str) -> Vec<String> {
+    let tokens = tokenize(strip_braces(expr.trim())).unwrap_or_default();
+    let mut found = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let starts = i == 0 || tokens[i - 1] != Tok::Dot;
+        if let Tok::Ident(name) | Tok::Str(name) = token
+            && starts
+            && tokens.get(i + 1) == Some(&Tok::Dot)
+            && !found.contains(name)
+        {
+            found.push(name.clone());
+        }
+    }
+    found
+}
+
+/// How an expression names the step `id`: as it is, or quoted when it is not a plain word.
+pub fn step_name(id: &str) -> String {
+    match tokenize(id).as_deref() {
+        Ok([Tok::Ident(word)]) if word == id => id.to_owned(),
+        _ => quoted(id),
+    }
+}
+
+/// `expr` reading the step `new` wherever it read the step `old`.
+pub fn rename_step(expr: &str, old: &str, new: &str) -> String {
+    let (from, to) = (
+        format!("{}.", step_name(old)),
+        format!("{}.", step_name(new)),
+    );
+    let mut out = String::with_capacity(expr.len());
+    let mut rest = expr;
+    while let Some(at) = rest.find(&from) {
+        let part_of_a_word = |c: char| c.is_alphanumeric() || "_-.\"'".contains(c);
+        let before = rest[..at].chars().next_back().or(out.chars().next_back());
+        out.push_str(&rest[..at]);
+        out.push_str(if before.is_some_and(part_of_a_word) {
+            &from
+        } else {
+            &to
+        });
+        rest = &rest[at + from.len()..];
+    }
+    out + rest
+}
+
+/// `template` with `rename_step` applied inside each `{{...}}`.
+pub fn rename_in_template(template: &str, old: &str, new: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once("{{") {
+        let Some((expr, tail)) = after.split_once("}}") else {
+            break;
+        };
+        out.push_str(before);
+        out.push_str("{{");
+        out.push_str(&rename_step(expr, old, new));
+        out.push_str("}}");
+        rest = tail;
+    }
+    out + rest
+}
+
+/// How a condition compares one piece of data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Test {
+    Is,
+    IsNot,
+    Contains,
+    Greater,
+    Less,
+    Empty,
+    NotEmpty,
+    True,
+    False,
+}
+
+impl Test {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Is => "is",
+            Self::IsNot => "is_not",
+            Self::Contains => "contains",
+            Self::Greater => "greater",
+            Self::Less => "less",
+            Self::Empty => "empty",
+            Self::NotEmpty => "not_empty",
+            Self::True => "true",
+            Self::False => "false",
+        }
+    }
+
+    /// The comparisons that make sense for data of this type, the usual one first.
+    pub fn of(value_type: ValueType) -> &'static [Test] {
+        match value_type {
+            ValueType::Boolean => &[Self::True, Self::False],
+            ValueType::Number => &[Self::Is, Self::IsNot, Self::Greater, Self::Less],
+            ValueType::List => &[Self::NotEmpty, Self::Empty, Self::Contains],
+            _ => &[
+                Self::Is,
+                Self::IsNot,
+                Self::Contains,
+                Self::Empty,
+                Self::NotEmpty,
+            ],
+        }
+    }
+
+    pub fn takes_value(self) -> bool {
+        matches!(
+            self,
+            Self::Is | Self::IsNot | Self::Contains | Self::Greater | Self::Less
+        )
+    }
+}
+
+/// An expression simple enough to edit as data, comparison and value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparison {
+    /// The path without braces, such as `review.verdict`.
+    pub data: String,
+    pub test: Test,
+    pub value: String,
+}
+
+impl Comparison {
+    /// Reads `expr`, or `None` when it says more than one comparison can.
+    pub fn parse(expr: &str) -> Option<Self> {
+        let tokens = tokenize(strip_braces(expr.trim())).ok()?;
+        let plain = |data: &[Tok], test| {
+            Some(Self {
+                data: path_text(data)?,
+                test,
+                value: String::new(),
+            })
+        };
+        let is_empty = Tok::Ident("is_empty".into());
+        match tokens.as_slice() {
+            [Tok::Not, name, Tok::LParen, data @ .., Tok::RParen] if *name == is_empty => {
+                return plain(data, Test::NotEmpty);
+            }
+            [name, Tok::LParen, data @ .., Tok::RParen] if *name == is_empty => {
+                return plain(data, Test::Empty);
+            }
+            [Tok::Not, data @ ..] => return plain(data, Test::False),
+            _ => {}
+        }
+        let (data, op, value) = match tokens.as_slice() {
+            [data @ .., op, Tok::Minus, Tok::Num(n)] => (data, op, (-n).to_string()),
+            [data @ .., op, Tok::Num(n)] => (data, op, n.to_string()),
+            [data @ .., op, Tok::Str(s)] => (data, op, s.clone()),
+            [data @ .., Tok::EqEq, Tok::Bool(b)] => {
+                return plain(data, if *b { Test::True } else { Test::False });
+            }
+            all => return plain(all, Test::True),
+        };
+        let test = match op {
+            Tok::EqEq => Test::Is,
+            Tok::NotEq => Test::IsNot,
+            Tok::Contains => Test::Contains,
+            Tok::Gt => Test::Greater,
+            Tok::Lt => Test::Less,
+            _ => return None,
+        };
+        Some(Self {
+            value,
+            ..plain(data, test)?
+        })
+    }
+
+    /// The expression. `number` says that the data is a number, so the value is one too.
+    pub fn to_expr(&self, number: bool) -> String {
+        let data = &self.data;
+        let value = self.value.trim();
+        let number = number || matches!(self.test, Test::Greater | Test::Less);
+        let value = if number && value.parse::<f64>().is_ok_and(f64::is_finite) {
+            value.to_owned()
+        } else {
+            quoted(value)
+        };
+        match self.test {
+            Test::Is => format!("{data} == {value}"),
+            Test::IsNot => format!("{data} != {value}"),
+            Test::Contains => format!("{data} contains {value}"),
+            Test::Greater => format!("{data} > {value}"),
+            Test::Less => format!("{data} < {value}"),
+            Test::Empty => format!("is_empty({data})"),
+            Test::NotEmpty => format!("!is_empty({data})"),
+            Test::True => data.clone(),
+            Test::False => format!("!{data}"),
+        }
+    }
+}
+
+/// `tokens` as text when they are one path that reads a step or an item.
+fn path_text(tokens: &[Tok]) -> Option<String> {
+    let mut text = match tokens.first()? {
+        Tok::Ident(name) | Tok::Str(name) => step_name(name),
+        _ => return None,
+    };
+    let mut rest = tokens.get(1..).filter(|rest| !rest.is_empty())?;
+    while !rest.is_empty() {
+        rest = match rest {
+            [Tok::Dot, Tok::Ident(field), rest @ ..] => {
+                text += &format!(".{field}");
+                rest
+            }
+            [Tok::LBracket, Tok::Num(n), Tok::RBracket, rest @ ..] => {
+                text += &format!("[{n}]");
+                rest
+            }
+            _ => return None,
+        };
+    }
+    Some(text)
+}
+
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Validates expression syntax without evaluating any external data.
@@ -675,6 +898,8 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Result<TypedValue, &'static str> {
         match self.bump() {
+            // A step whose name is not a plain word: `"My step".summary`.
+            Some(Tok::Str(name)) if self.peek() == Some(&Tok::Dot) => self.parse_path(name),
             Some(Tok::Str(s)) => Ok(TypedValue::new(
                 ValueType::Text,
                 Value::String(s),
@@ -740,43 +965,46 @@ impl<'a> Parser<'a> {
                     arg.taint,
                 ))
             }
-            Some(Tok::Ident(name)) => {
-                let mut path = vec![PathSeg::Field(name)];
-                loop {
-                    match self.peek() {
-                        Some(Tok::Dot) => {
-                            self.bump();
-                            match self.bump() {
-                                Some(Tok::Ident(field)) => path.push(PathSeg::Field(field)),
-                                Some(Tok::Contains) => path.push(PathSeg::Field("contains".into())),
-                                _ => return Err("expression_invalid"),
-                            }
-                        }
-                        Some(Tok::LBracket) => {
-                            self.bump();
-                            let idx = match self.bump() {
-                                Some(Tok::Num(n)) if n >= 0.0 && n.fract() == 0.0 => n as usize,
-                                Some(Tok::Str(k)) => {
-                                    path.push(PathSeg::Field(k));
-                                    if self.bump() != Some(Tok::RBracket) {
-                                        return Err("expression_invalid");
-                                    }
-                                    continue;
-                                }
-                                _ => return Err("expression_invalid"),
-                            };
+            Some(Tok::Ident(name)) => self.parse_path(name),
+            _ => Err("expression_invalid"),
+        }
+    }
+
+    /// The rest of a path that starts at the step or scope `name`.
+    fn parse_path(&mut self, name: String) -> Result<TypedValue, &'static str> {
+        let mut path = vec![PathSeg::Field(name)];
+        loop {
+            match self.peek() {
+                Some(Tok::Dot) => {
+                    self.bump();
+                    match self.bump() {
+                        Some(Tok::Ident(field)) => path.push(PathSeg::Field(field)),
+                        Some(Tok::Contains) => path.push(PathSeg::Field("contains".into())),
+                        _ => return Err("expression_invalid"),
+                    }
+                }
+                Some(Tok::LBracket) => {
+                    self.bump();
+                    let idx = match self.bump() {
+                        Some(Tok::Num(n)) if n >= 0.0 && n.fract() == 0.0 => n as usize,
+                        Some(Tok::Str(k)) => {
+                            path.push(PathSeg::Field(k));
                             if self.bump() != Some(Tok::RBracket) {
                                 return Err("expression_invalid");
                             }
-                            path.push(PathSeg::Index(idx));
+                            continue;
                         }
-                        _ => break,
+                        _ => return Err("expression_invalid"),
+                    };
+                    if self.bump() != Some(Tok::RBracket) {
+                        return Err("expression_invalid");
                     }
+                    path.push(PathSeg::Index(idx));
                 }
-                Ok(self.ctx.resolve_path(&path))
+                _ => break,
             }
-            _ => Err("expression_invalid"),
         }
+        Ok(self.ctx.resolve_path(&path))
     }
 }
 
@@ -827,12 +1055,6 @@ pub fn extract_agent_outputs(schema: &str, report_text: &str) -> BTreeMap<String
                             TypedValue::new(ValueType::List, f.clone(), taint),
                         );
                     }
-                    if let Some(s) = obj.get("summary") {
-                        out.insert(
-                            "summary".into(),
-                            TypedValue::new(ValueType::Text, s.clone(), taint),
-                        );
-                    }
                 }
                 report::PLAN => {
                     if let Some(items) = obj.get("items") {
@@ -855,9 +1077,9 @@ pub fn extract_agent_outputs(schema: &str, report_text: &str) -> BTreeMap<String
                             TypedValue::new(ValueType::Text, c.clone(), taint),
                         );
                     }
-                    if let Some(r) = obj.get("rationale") {
+                    if let Some(r) = obj.get("reason") {
                         out.insert(
-                            "rationale".into(),
+                            "reason".into(),
                             TypedValue::new(ValueType::Text, r.clone(), taint),
                         );
                     }
@@ -866,6 +1088,8 @@ pub fn extract_agent_outputs(schema: &str, report_text: &str) -> BTreeMap<String
                     for (k, v) in obj {
                         out.insert(k.clone(), typed_from_value(v.clone(), taint));
                     }
+                    out.entry("summary".into())
+                        .or_insert_with(|| typed_from_value(report_text.into(), taint));
                 }
             }
         }
@@ -883,97 +1107,96 @@ pub fn extract_agent_outputs(schema: &str, report_text: &str) -> BTreeMap<String
     out
 }
 
-/// Declares the typed output ports exposed by `node` for autocomplete and canvas rendering.
-pub fn output_ports(node: &FlowNode, profiles: &[AgentProfile]) -> Vec<PortSpec> {
-    let p = |name: &str, vt: ValueType| PortSpec {
-        name: name.to_owned(),
-        label: name.to_owned(),
-        value_type: vt,
-        required: false,
-    };
+/// The data `node` hands on once it succeeds. Every port here is one a run records.
+pub fn output_ports(
+    node: &FlowNode,
+    profiles: &[AgentProfile],
+) -> &'static [(&'static str, ValueType)] {
+    use ValueType as T;
     match node.kind {
         NodeKind::Agent => {
             let schema = node
                 .profile_id
                 .as_ref()
                 .and_then(|id| profiles.iter().find(|pr| &pr.id == id))
-                .map(|pr| pr.output_schema.as_str())
-                .unwrap_or("");
+                .map_or("", |pr| pr.output_schema.trim());
             match schema {
-                report::REVIEW => vec![
-                    p("verdict", ValueType::Text),
-                    p("findings", ValueType::List),
-                    p("summary", ValueType::Text),
-                ],
-                report::PLAN => vec![p("items", ValueType::List), p("summary", ValueType::Text)],
-                report::DECISION => {
-                    vec![
-                        p("choice", ValueType::Text),
-                        p("rationale", ValueType::Text),
-                    ]
-                }
-                _ => vec![p("summary", ValueType::Text), p("json", ValueType::Json)],
+                report::REVIEW => &[("verdict", T::Text), ("findings", T::List)],
+                report::PLAN => &[("items", T::List), ("summary", T::Text)],
+                report::DECISION => &[("choice", T::Text), ("reason", T::Text)],
+                report::WORKER => &[("summary", T::Text), ("changed_paths", T::List)],
+                _ => &[("summary", T::Text)],
             }
         }
-        NodeKind::TestPipeline => vec![
-            p("passed", ValueType::Boolean),
-            p("report", ValueType::Text),
+        NodeKind::TestPipeline => &[("passed", T::Boolean), ("report", T::Text)],
+        NodeKind::SourceControl if super::dynamic::is_ci_checks_node(node) => {
+            &[("branch", T::Branch), ("ci_status", T::CiStatus)]
+        }
+        NodeKind::SourceControl | NodeKind::Integration => &[("branch", T::Branch)],
+        NodeKind::DynamicFanout => &[("items", T::List)],
+        NodeKind::OrchestratorDecision => &[("choice", T::Text)],
+        NodeKind::Loop if node.config.loop_cfg.target_node.is_empty() => {
+            &[("items", T::List), ("count", T::Number)]
+        }
+        NodeKind::Loop => &[
+            ("results", T::List),
+            ("items", T::List),
+            ("count", T::Number),
         ],
-        NodeKind::SourceControl => vec![
-            p("branch", ValueType::Branch),
-            p("pr_url", ValueType::Pr),
-            p("pr_number", ValueType::Number),
-            p("ci_status", ValueType::CiStatus),
+        NodeKind::File => match node.config.file.op {
+            FileOp::Read => &[("text", T::Text), ("data", T::Json), ("path", T::File)],
+            FileOp::Write => &[("text", T::Text), ("path", T::File)],
+            FileOp::List => &[("files", T::List)],
+        },
+        NodeKind::Transform => &[("data", T::Json), ("text", T::Text), ("count", T::Number)],
+        NodeKind::Command => &[
+            ("stdout", T::Text),
+            ("stderr", T::Text),
+            ("exit_code", T::Number),
         ],
-        NodeKind::Integration => vec![p("branch", ValueType::Branch)],
-        NodeKind::DynamicFanout => vec![p("items", ValueType::List)],
-        NodeKind::OrchestratorDecision => vec![p("choice", ValueType::Text)],
-        NodeKind::Condition => node
-            .config
-            .condition
-            .branches
-            .iter()
-            .map(|b| p(&b.when, ValueType::Any))
-            .collect(),
-        NodeKind::Loop => vec![p("items", ValueType::List), p("count", ValueType::Number)],
-        NodeKind::File => vec![
-            p("text", ValueType::Text),
-            p("data", ValueType::Json),
-            p("path", ValueType::File),
-            p("files", ValueType::List),
+        NodeKind::HttpRequest => &[
+            ("body", T::Text),
+            ("json", T::Json),
+            ("status", T::Number),
+            ("ok", T::Boolean),
         ],
-        NodeKind::Transform => vec![
-            p("data", ValueType::Json),
-            p("text", ValueType::Text),
-            p("count", ValueType::Number),
-        ],
-        NodeKind::Command => vec![
-            p("stdout", ValueType::Text),
-            p("stderr", ValueType::Text),
-            p("exit_code", ValueType::Number),
-        ],
-        NodeKind::HttpRequest => vec![
-            p("status", ValueType::Number),
-            p("ok", ValueType::Boolean),
-            p("body", ValueType::Text),
-            p("json", ValueType::Json),
-        ],
-        NodeKind::GitHub => vec![
-            p("issue_number", ValueType::Number),
-            p("issue_url", ValueType::Text),
-            p("pr_number", ValueType::Number),
-            p("pr_url", ValueType::Pr),
-            p("ci_status", ValueType::CiStatus),
-            p("merged", ValueType::Boolean),
-            p("json", ValueType::Json),
-        ],
-        NodeKind::DiscordWebhook => vec![
-            p("sent", ValueType::Boolean),
-            p("status", ValueType::Number),
-            p("preview", ValueType::Text),
-        ],
-        NodeKind::HumanApproval | NodeKind::Join => vec![],
+        NodeKind::GitHub => match node.config.github.op {
+            GitHubOp::GetIssue => &[
+                ("issue_number", T::Number),
+                ("issue_url", T::Text),
+                ("json", T::Json),
+            ],
+            GitHubOp::CreateIssue => &[("issue_url", T::Text)],
+            GitHubOp::UpdateIssue | GitHubOp::AddComment => &[("issue_number", T::Number)],
+            GitHubOp::CreateBranch => &[("branch", T::Branch)],
+            GitHubOp::OpenPr => &[("pr_url", T::Pr)],
+            GitHubOp::GetPrChecks => &[("json", T::Json)],
+            GitHubOp::MergePr => &[("merged", T::Boolean), ("pr_number", T::Number)],
+        },
+        NodeKind::DiscordWebhook => &[("sent", T::Boolean)],
+        NodeKind::HumanApproval | NodeKind::Join | NodeKind::Condition => &[],
     }
+}
+
+/// Whether a run accepts this output in a command, a path or an address: no agent and no outside
+/// service wrote it.
+pub fn is_trusted(node: &FlowNode, port: &str) -> bool {
+    match port {
+        "passed" | "exit_code" | "status" | "ok" | "branch" | "ci_status" | "files" | "path"
+        | "merged" | "issue_number" | "pr_number" | "sent" => true,
+        "count" => node.kind == NodeKind::Loop,
+        _ => false,
+    }
+}
+
+/// One output of an earlier step that a step can read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub step: String,
+    pub port: &'static str,
+    /// The `{{step.port}}` that reads it.
+    pub path: String,
+    pub value_type: ValueType,
 }
 
 /// Returns `{{node.port}}` suggestions from strict upstream ancestors compatible with `expected`.
@@ -982,7 +1205,7 @@ pub fn compatible_suggestions(
     profiles: &[AgentProfile],
     expected: ValueType,
     exclude_node: &str,
-) -> Vec<(String, String, ValueType)> {
+) -> Vec<Suggestion> {
     let by_id: std::collections::HashMap<&str, &FlowNode> =
         nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut ancestors = std::collections::HashSet::new();
@@ -1004,13 +1227,14 @@ pub fn compatible_suggestions(
         if !ancestors.contains(node.id.as_str()) {
             continue;
         }
-        for port in output_ports(node, profiles) {
-            if port.value_type.is_compatible_with(expected) {
-                out.push((
-                    node.id.clone(),
-                    format!("{{{{{}.{}}}}}", node.id, port.name),
-                    port.value_type,
-                ));
+        for (port, value_type) in output_ports(node, profiles) {
+            if value_type.is_compatible_with(expected) {
+                out.push(Suggestion {
+                    step: node.id.clone(),
+                    port,
+                    path: format!("{{{{{}.{port}}}}}", step_name(&node.id)),
+                    value_type: *value_type,
+                });
             }
         }
     }
@@ -1083,6 +1307,56 @@ mod tests {
     }
 
     #[test]
+    fn a_simple_expression_reads_as_a_comparison_and_back() {
+        for (text, number) in [
+            ("review.verdict == \"approved\"", false),
+            ("\"My step\".summary contains \"a \\\"b\\\"\"", false),
+            ("build.exit_code > 3", true),
+            ("build.exit_code != -1", true),
+            ("is_empty(review.findings)", false),
+            ("!is_empty(loop.item.paths[0])", false),
+            ("tests.passed", false),
+            ("!tests.passed", false),
+        ] {
+            let read = Comparison::parse(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(read.to_expr(number), text);
+        }
+        assert_eq!(
+            Comparison::parse("{{tests.passed == false}}").unwrap().test,
+            Test::False
+        );
+        for text in [
+            "",
+            "a.b && c.d",
+            "a.b == c.d",
+            "!(a.b)",
+            "verdict",
+            "a.b >= 2",
+        ] {
+            assert_eq!(Comparison::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_step_is_renamed_in_what_reads_it() {
+        let text = "a {{plan.items}} {{my-plan.items}} {{x.plan.y}} plan.items {{ plan.summary }}";
+        assert_eq!(
+            rename_in_template(text, "plan", "Meu plano"),
+            "a {{\"Meu plano\".items}} {{my-plan.items}} {{x.plan.y}} plan.items {{ \"Meu plano\".summary }}"
+        );
+        assert_eq!(
+            rename_step("\"Meu plano\".items", "Meu plano", "plan"),
+            "plan.items"
+        );
+        let mut ctx = sample_ctx();
+        let review = ctx.outputs["review"].clone();
+        ctx.outputs.insert("Minha revisão".into(), review);
+        let expr = "\"Minha revisão\".findings.length == 2";
+        assert!(eval_bool(expr, &ctx).unwrap().0);
+        assert_eq!(references(expr), ["Minha revisão"]);
+    }
+
+    #[test]
     fn enforces_sink_taint_rules() {
         let ctx = sample_ctx();
         // Prompt accepts untrusted agent findings.
@@ -1142,7 +1416,7 @@ mod tests {
         c.depends_on = vec!["b".into()];
         let suggestions = compatible_suggestions(&[a, b, c], &[], ValueType::Any, "b");
         assert!(!suggestions.is_empty());
-        assert!(suggestions.iter().all(|(id, _, _)| id == "a"));
+        assert!(suggestions.iter().all(|s| s.step == "a"));
     }
 
     #[test]

@@ -117,16 +117,20 @@ fn render_flow_inspector(
             )
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                for m in FlowMode::ALL {
+                // `recommended` and `automatic` run the same way, so they are one choice.
+                for m in [FlowMode::Manual, FlowMode::Recommended] {
                     let h = h1.clone();
                     menu = menu.item(
                         PopupMenuItem::new(
                             loc.text(&format!("workflows.mode.{}", m.key())).to_owned(),
                         )
-                        .checked(mode == m)
+                        .checked((mode == FlowMode::Manual) == (m == FlowMode::Manual))
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                    && (ed.form.settings.mode == FlowMode::Manual)
+                                        != (m == FlowMode::Manual)
+                                {
                                     ed.form.settings.mode = m;
                                     cx.notify();
                                 }
@@ -205,13 +209,13 @@ fn render_flow_inspector(
                     ))
                     .child(widgets::field(
                         loc.text("workflows.max_loops").to_owned(),
-                        None,
+                        Some(loc.text("workflows.max_loops_hint").to_owned().into()),
                         NumberInput::new(&fi.max_loops).small(),
                         cx,
                     ))
                     .child(widgets::field(
                         loc.text("workflows.budget").to_owned(),
-                        None,
+                        Some(loc.text("workflows.budget_hint").to_owned().into()),
                         NumberInput::new(&fi.budget_usd).small(),
                         cx,
                     ))
@@ -223,7 +227,7 @@ fn render_flow_inspector(
                     ))
                     .child(widgets::field(
                         loc.text("workflows.default_failure").to_owned(),
-                        None,
+                        Some(loc.text("workflows.default_failure_hint").to_owned().into()),
                         fail_select,
                         cx,
                     )),

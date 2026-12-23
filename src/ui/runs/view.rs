@@ -63,7 +63,7 @@ pub(crate) fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>,
                 "runs.failure.node",
                 &[
                     ("node", &logs::plain(&node.node_id)),
-                    ("cause", &lookup(locale, "runs.code", code)),
+                    ("cause", &super::conflict::failure_text(locale, node, code)),
                 ],
             )
         })
@@ -129,6 +129,8 @@ pub(crate) enum ApprovalBlock {
 pub(crate) struct ApprovalSubjectView {
     pub(crate) pr_title: Option<String>,
     pub(crate) step_line: Option<String>,
+    /// The text that is about to leave the machine, as (label, plain text).
+    pub(crate) publication: Vec<(String, String)>,
     pub(crate) blocks: Vec<ApprovalBlock>,
     pub(crate) no_output: Option<String>,
     pub(crate) budget_used: Option<String>,
@@ -189,14 +191,23 @@ pub(crate) fn build_approval_subject(
     let mut view = ApprovalSubjectView {
         pr_title: None,
         step_line: None,
+        publication: Vec::new(),
         blocks: Vec::new(),
         no_output: None,
         budget_used: None,
     };
 
     match approval.action {
-        ApprovalAction::OpenPullRequest | ApprovalAction::MergePullRequest => {
-            let title = logs::plain(&run.display_title());
+        ApprovalAction::Push | ApprovalAction::OpenPullRequest => {
+            publication_of(locale, run, approval, &mut view);
+        }
+        ApprovalAction::MergePullRequest => {
+            // The pull request may be an earlier step's: its title is the one an agent wrote.
+            let written = run.nodes.iter().rev().find_map(|n| {
+                let text = n.publishing.text.as_ref()?;
+                Some(text.title.clone())
+            });
+            let title = logs::plain(&written.unwrap_or_else(|| run.display_title()));
             view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
         }
         ApprovalAction::ApplyFiles | ApprovalAction::ResolveFileConflict => {
@@ -234,7 +245,21 @@ pub(crate) fn build_approval_subject(
                 }
             }
         }
-        ApprovalAction::Budget | ApprovalAction::Push => {}
+        ApprovalAction::Budget => {}
+        ApprovalAction::ReviewConflict => {
+            let conflict = approval.node_id.as_deref().and_then(|id| run.node(id));
+            if let Some(conflict) = conflict.and_then(|n| n.conflict.as_ref()) {
+                let files: Vec<String> = conflict
+                    .files
+                    .iter()
+                    .take(SHOWN_ITEMS)
+                    .map(|f| logs::plain(&f.path))
+                    .collect();
+                let files = files.join(", ");
+                view.step_line =
+                    Some(locale.format("runs.conflict.review_files", &[("files", &files)]));
+            }
+        }
         ApprovalAction::Gate | ApprovalAction::StartNode => {
             if let Some(node) = approval
                 .node_id
@@ -337,6 +362,36 @@ pub(crate) fn build_approval_subject(
     }
 
     view
+}
+
+/// The commit message, title and description of the step asking to push or to open the pull
+/// request.
+fn publication_of(locale: Locale, run: &Run, approval: &Approval, view: &mut ApprovalSubjectView) {
+    let Some(id) = approval.node_id.as_deref() else {
+        return;
+    };
+    let opens = run
+        .flow_node(id)
+        .is_some_and(|n| n.kind == NodeKind::SourceControl && n.config.opens_pr());
+    let text = crate::run::publication(run, id);
+    if let Some(message) = text.commit_message {
+        view.publication.push((
+            locale.text("runs.approvals.commit_message").to_owned(),
+            logs::plain(&message),
+        ));
+    }
+    if opens || approval.action == ApprovalAction::OpenPullRequest {
+        let title = logs::plain(&text.title);
+        view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+        let (mut body, cut) = bounded_description(&text.body);
+        if cut {
+            let max = SHOWN_DESCRIPTION.to_string();
+            body.push('\n');
+            body.push_str(&locale.format("runs.text.cut", &[("count", &max)]));
+        }
+        view.publication
+            .push((locale.text("runs.approvals.pr_body").to_owned(), body));
+    }
 }
 
 pub(super) struct DynamicStepView {

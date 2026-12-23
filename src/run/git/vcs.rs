@@ -463,6 +463,42 @@ impl Vcs for Git {
         Ok(dir)
     }
 
+    fn reword(&self, branch: &str, commit: &str, message: &str) -> Result<bool, Failure> {
+        self.reword_tip(branch, commit, message)
+    }
+
+    fn join(&self, spec: &TreeSpec) -> Result<(PathBuf, Option<MergeConflict>), Failure> {
+        self.join_keeping_conflicts(spec)
+    }
+
+    fn conflict_tree(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<PathBuf, Failure> {
+        self.reopen(run_id, branch, conflict)
+    }
+
+    fn check_merge(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<(), Failure> {
+        let dir = self.reopen(run_id, branch, conflict)?;
+        self.check_resolution(&dir, conflict)
+    }
+
+    fn conclude_merge(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<(PathBuf, Option<MergeConflict>), Failure> {
+        self.conclude(run_id, branch, conflict)
+    }
+
     fn checkpoint_worktree(&self, dir: &Path) -> Result<String, Failure> {
         let _gate = self.lock();
         Ok(self.tree(dir)?.dot_git)

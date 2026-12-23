@@ -152,9 +152,43 @@ pub struct AgentInstance {
     pub stopped_at_limit: bool,
 }
 
+/// What a source control step's agent wrote, and what is left to do with it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Publishing {
+    pub pending: Option<PublishPhase>,
+    /// Untrusted agent text, redacted and bounded.
+    pub text: Option<PublishText>,
+    /// What the join changed, held until the agent that writes the text starts.
+    pub changes: String,
+    /// The merge commit this step's join made, while its message may still be replaced.
+    pub reword: Option<String>,
+    /// The merge commit has the agent's message.
+    pub reworded: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishPhase {
+    /// An agent has to write the text.
+    Write,
+    /// The merge commit has to take the message.
+    Reword,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublishText {
+    pub commit_message: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// The progress of one flow node inside a run.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeState {
+    /// What a source control step with instructions has written and still has to do.
+    #[serde(default)]
+    pub publishing: Publishing,
     pub node_id: String,
     pub status: NodeStatus,
     /// Automatic retries used since the node last started fresh.
@@ -208,11 +242,91 @@ pub struct NodeState {
     /// Typed runtime outputs produced by this node, keyed by port name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub outputs: std::collections::BTreeMap<String, TypedValue>,
+    /// The item a `Loop` is on, while it repeats the steps linked to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_pass: Option<LoopPass>,
+    /// For a step a `Loop` repeats: the most instances that succeeded on an earlier item of this
+    /// round of the loop. Their branches hold work that is still to be joined.
+    #[serde(default)]
+    pub loop_instances: u32,
+    /// Set by a rework that targets this writer: the instances whose work of the round being
+    /// corrected the next start builds on.
+    #[serde(default)]
+    pub kept_instances: u32,
+    /// A join put that work on the run branch, so they find it there and not only on their own.
+    #[serde(default)]
+    pub kept_joined: bool,
+    /// The merge a join could not make, open in SAIO's worktree until it is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<MergeConflict>,
+    /// The dependency a `StartWhen::First` step started on. The steps after it see no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<String>,
+}
+
+/// The most conflicted files a join keeps open for. More fail the join.
+pub const MAX_CONFLICT_FILES: usize = 200;
+
+/// A join's open merge. `files` are untrusted names from Git, relative to the worktree.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MergeConflict {
+    /// The worktree's folder name under `.saio/worktrees/<run>`.
+    pub tree: String,
+    /// The branch being merged, and those still to merge after it.
+    pub branch: String,
+    pub remaining: Vec<String>,
+    pub files: Vec<ConflictFile>,
+    pub state: ConflictState,
+    /// The two commits being merged, and the tree Git made of them, markers included.
+    pub ours: String,
+    pub theirs: String,
+    pub expected: String,
+    /// The worktree's `.git` file as Git made it, to verify it after a restart.
+    pub checkpoint: String,
+    /// The agent asked to resolve it.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// An agent made the resolution that is in the folder.
+    #[serde(default)]
+    pub by_agent: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConflictFile {
+    pub path: String,
+    /// Git wrote conflict markers in it. Without them (modify/delete, binary) the file as
+    /// it is in the folder is the choice: present is kept, absent is deleted.
+    pub markers: bool,
+    /// What Git left there, `None` when nothing.
+    pub initial: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictState {
+    /// Waiting for the operator.
+    Open,
+    /// An agent is resolving it, or waits to start.
+    Resolving,
+    /// The agent's resolution waits for the operator's approval.
+    Review,
+    /// Being committed, or waiting to be.
+    Concluding,
+}
+
+/// Where a running `Loop` is in its list. The items are in the step's `items` output.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoopPass {
+    pub index: u32,
+    pub total: u32,
+    /// What each finished item produced, in order.
+    pub results: Vec<String>,
 }
 
 impl NodeState {
     pub fn new(node_id: &str) -> Self {
         Self {
+            publishing: Publishing::default(),
             node_id: node_id.to_owned(),
             status: NodeStatus::Pending,
             attempts: 0,
@@ -228,6 +342,7 @@ impl NodeState {
             items: Vec::new(),
             decision: None,
             skip_reason: None,
+            winner: None,
             question: None,
             answer: None,
             asked: 0,
@@ -236,6 +351,11 @@ impl NodeState {
             agent_log_round: 0,
             ci_passed: None,
             outputs: std::collections::BTreeMap::new(),
+            loop_pass: None,
+            loop_instances: 0,
+            kept_instances: 0,
+            kept_joined: false,
+            conflict: None,
         }
     }
 
@@ -244,12 +364,20 @@ impl NodeState {
         *self = Self {
             round: self.round + 1,
             dispatch: self.dispatch,
+            loop_instances: self.loop_instances,
             ..Self::new(&self.node_id)
         };
     }
 
     /// Retry the node's work while keeping decisions the operator already made.
     pub fn reset_for_retry(&mut self) {
+        // The text was paid for, and the merge commit it may reword is still there.
+        let mut publishing = std::mem::take(&mut self.publishing);
+        publishing.pending = None;
+        // A retry of a correction still corrects the same work.
+        let (kept_instances, kept_joined) = (self.kept_instances, self.kept_joined);
+        // A retry does not change sides.
+        let winner = self.winner.take();
         let mut instances = std::mem::take(&mut self.agent_instances);
         for instance in &mut instances {
             *instance = AgentInstance {
@@ -258,6 +386,9 @@ impl NodeState {
             };
         }
         self.reset();
+        self.publishing = publishing;
+        self.winner = winner;
+        (self.kept_instances, self.kept_joined) = (kept_instances, kept_joined);
         self.agent_instances = instances;
     }
 
@@ -339,6 +470,9 @@ pub struct PlanRevision {
     pub feedback: String,
     /// The target's latest result, which its next start revises.
     pub previous_reports: Vec<String>,
+    /// It was about a loop item that is done, so later items are not shown it.
+    #[serde(default)]
+    pub settled: bool,
 }
 
 /// How a run isolates agent and test working directories.
@@ -537,9 +671,6 @@ pub struct Run {
     /// External effect ledger (HTTP, GitHub, Discord, Command) for uncertainty tracking.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectRecord>,
-    /// Per-run interactive debugger state (breakpoints, step mode, simulation default).
-    #[serde(default)]
-    pub debug: DebugState,
     /// Why the run failed, as a code.
     pub cause: Option<String>,
     pub created_at: Iso8601,
@@ -553,6 +684,7 @@ pub struct Run {
 pub enum EffectStatus {
     #[default]
     Planned,
+    /// Found in stored runs only; nothing records it.
     Simulated,
     Uncertain,
     Succeeded,
@@ -569,59 +701,6 @@ pub struct EffectRecord {
     pub status: EffectStatus,
     pub external_ref: Option<String>,
     pub recorded_at: Iso8601,
-}
-
-/// Interactive debugging configuration and pause state scoped to a single run.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct DebugState {
-    pub enabled: bool,
-    pub breakpoints: Vec<String>,
-    pub paused_at_node: Option<String>,
-    /// Node allowed to proceed once after `DebugStepOver` or `DebugContinue`.
-    pub resume_node: Option<String>,
-    pub step_mode: bool,
-    /// Simulate external actions by default during debugging so no unintended messages/PRs fire.
-    pub simulate_external: bool,
-    /// One-shot override permitting a single real external send on this node id.
-    pub real_once_node: Option<String>,
-}
-
-impl Default for DebugState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            breakpoints: Vec::new(),
-            paused_at_node: None,
-            resume_node: None,
-            step_mode: false,
-            simulate_external: true,
-            real_once_node: None,
-        }
-    }
-}
-
-/// Request to execute one node in isolation with editable or replayed upstream outputs.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct NodeTestRequest {
-    pub node_id: String,
-    pub inputs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, TypedValue>>,
-    pub run_inputs: std::collections::BTreeMap<String, serde_json::Value>,
-    pub simulate_external: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct NodeTestResult {
-    pub node_id: String,
-    pub ok: bool,
-    pub simulated: bool,
-    pub error_code: Option<String>,
-    pub outputs: std::collections::BTreeMap<String, TypedValue>,
-    pub effect: Option<EffectRecord>,
-    pub file_changes: Vec<PendingFileWrite>,
-    pub preview: String,
 }
 
 impl Run {
@@ -750,6 +829,10 @@ pub enum EventKind {
     FileConflict,
     FileKeptBoth,
     FileRejected,
+    /// A join's branches conflict. The detail is how many files.
+    MergeConflict,
+    /// A conflict was resolved and committed, by the actor of the event.
+    ConflictResolved,
 }
 
 impl EventKind {
@@ -796,6 +879,8 @@ impl EventKind {
             Self::FileConflict => "file_conflict",
             Self::FileKeptBoth => "file_kept_both",
             Self::FileRejected => "file_rejected",
+            Self::MergeConflict => "merge_conflict",
+            Self::ConflictResolved => "conflict_resolved",
         }
     }
 }
@@ -832,6 +917,8 @@ pub enum ApprovalAction {
     ApplyFiles,
     /// Resolve a conflict where an original file changed on disk during the run.
     ResolveFileConflict,
+    /// Commit an agent's resolution of a merge conflict.
+    ReviewConflict,
 }
 
 impl ApprovalAction {
@@ -846,6 +933,7 @@ impl ApprovalAction {
             Self::MergePullRequest => "merge_pull_request",
             Self::ApplyFiles => "apply_files",
             Self::ResolveFileConflict => "resolve_file_conflict",
+            Self::ReviewConflict => "review_conflict",
         }
     }
 }

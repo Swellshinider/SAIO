@@ -1,4 +1,5 @@
 use super::*;
+use crate::run::dynamic::race;
 
 impl Engine {
     pub(super) fn request_changes(
@@ -45,10 +46,14 @@ impl Engine {
             round,
             feedback: crate::run::redact_answer(text),
             previous_reports,
+            settled: false,
         });
         let extra = run.plan_revisions.len().saturating_sub(MAX_REWORK_NOTES);
         run.plan_revisions.drain(..extra);
-        for id in downstream(&run.flow.nodes, target) {
+        let kept = kept_work(run, target, node);
+        let ids = downstream(&run.flow.nodes, target);
+        let held = race::held_winners(run, &ids);
+        for id in ids {
             if let Some(j) = run.node_index(&id) {
                 self.cancel_flights(&run.id, Some(&id));
                 self.withdraw_approvals(run, Some(&id))?;
@@ -61,8 +66,13 @@ impl Engine {
                 } else {
                     run.nodes[j].reset_for_retry();
                 }
+                run.nodes[j].winner = None;
+                // What the other steps did answered the result that is being revised.
+                (run.nodes[j].kept_instances, run.nodes[j].kept_joined) =
+                    if id == target { kept } else { (0, false) };
             }
         }
+        race::hold(run, held);
         self.event(
             run,
             Actor::Operator,

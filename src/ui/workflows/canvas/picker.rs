@@ -53,7 +53,6 @@ pub(super) fn ensure_picker_input(
 
 pub(super) fn render_picker(
     app: &SaioApp,
-    agents: &[AgentProfile],
     query_input: &Entity<InputState>,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
@@ -61,96 +60,13 @@ pub(super) fn render_picker(
     let s = theme::surfaces(cx);
     let dark = cx.theme().is_dark();
     let query = query_input.read(cx).value().to_string();
-    let needle = query.trim().to_ascii_lowercase();
-
-    let matching_agents: Vec<&AgentProfile> = agents
-        .iter()
-        .filter(|a| a.enabled)
-        .filter(|a| {
-            needle.is_empty()
-                || a.name.to_ascii_lowercase().contains(&needle)
-                || a.role.to_ascii_lowercase().contains(&needle)
-        })
-        .collect();
-    let show_no_profile = needle.is_empty()
-        || loc
-            .text("workflows.canvas.no_profile")
-            .to_ascii_lowercase()
-            .contains(&needle)
-        || loc
-            .text("workflows.kind.agent")
-            .to_ascii_lowercase()
-            .contains(&needle);
-
     let groups = catalog::filter_catalog(&query, loc);
     let mut item_idx: usize = 0;
 
     let mut list = v_flex().w_full().gap(px(4.0));
     let mut any_match = false;
 
-    if !matching_agents.is_empty() || show_no_profile {
-        any_match = true;
-        list = list.child(
-            div()
-                .px(px(8.0))
-                .pt(px(4.0))
-                .pb(px(2.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.muted)
-                .child(loc.text("workflows.add_group.agents").to_owned()),
-        );
-        for agent in matching_agents {
-            let accent = shapes::agent_role_accent(Some(agent), dark);
-            let icon = shapes::node_icon(NodeKind::Agent, Some(agent));
-            let label = loc.format("workflows.canvas.add_agent", &[("name", &agent.name)]);
-            let role_chip = agent.role.clone();
-            let pid = Some(agent.id.clone());
-            let id_key = item_idx;
-            item_idx += 1;
-            list = list.child(picker_row(
-                id_key,
-                icon,
-                accent,
-                label,
-                Some(role_chip),
-                NodeKind::Agent,
-                pid,
-                dark,
-                s,
-                cx,
-            ));
-        }
-        if show_no_profile {
-            let accent = shapes::kind_accent(NodeKind::Agent, dark);
-            let icon = shapes::node_icon(NodeKind::Agent, None);
-            let label = loc.text("workflows.canvas.no_profile").to_owned();
-            let id_key = item_idx;
-            item_idx += 1;
-            list = list.child(picker_row(
-                id_key,
-                icon,
-                accent,
-                label,
-                None,
-                NodeKind::Agent,
-                None,
-                dark,
-                s,
-                cx,
-            ));
-        }
-    }
-
     for group in groups {
-        let kinds: Vec<NodeKind> = group
-            .kinds
-            .into_iter()
-            .filter(|k| !matches!(k, NodeKind::Agent | NodeKind::OrchestratorDecision))
-            .collect();
-        if kinds.is_empty() {
-            continue;
-        }
         any_match = true;
         list = list.child(
             div()
@@ -162,14 +78,24 @@ pub(super) fn render_picker(
                 .text_color(s.muted)
                 .child(loc.text(group.title_key).to_owned()),
         );
-        for kind in kinds {
+        for kind in group.kinds {
             let accent = shapes::kind_accent(kind, dark);
             let icon = shapes::node_icon(kind, None);
-            let label = loc.text(&catalog::display_label_key(kind)).to_owned();
+            let label = loc
+                .text(&format!("workflows.kind.{}", kind.key()))
+                .to_owned();
             let id_key = item_idx;
             item_idx += 1;
             list = list.child(picker_row(
-                id_key, icon, accent, label, None, kind, None, dark, s, cx,
+                id_key,
+                icon,
+                accent,
+                label,
+                loc.text(&catalog::about_key(kind)).to_owned(),
+                kind,
+                dark,
+                s,
+                cx,
             ));
         }
     }
@@ -189,9 +115,9 @@ pub(super) fn render_picker(
         .id("wf-catalog-picker")
         .debug_selector(|| "wf-catalog-picker".into())
         .absolute()
-        .top(px(54.0))
+        .top(px(44.0))
         .left(px(12.0))
-        .w(px(292.0))
+        .w(px(320.0))
         .max_h(px(420.0))
         .p(px(8.0))
         .gap(px(8.0))
@@ -219,9 +145,8 @@ fn picker_row(
     icon: gpui_kit::assets::IconName,
     accent: Hsla,
     label: String,
-    subtitle: Option<String>,
+    about: String,
     kind: NodeKind,
-    profile: Option<String>,
     dark: bool,
     s: theme::SurfacePalette,
     cx: &mut Context<SaioApp>,
@@ -246,7 +171,7 @@ fn picker_row(
                 let sz = shapes::node_size(kind);
                 let existing = card_rects(&ed.form);
                 let at = place_new_node(&existing, center, sz);
-                let id = ed.form.add_node_localized(kind, profile.clone(), at, loc);
+                let id = ed.form.add_node_localized(kind, None, at, loc);
                 ed.selected = Some(id);
                 ed.canvas.edge = None;
                 set_picker_open(ed, false, window, cx);
@@ -268,27 +193,17 @@ fn picker_row(
                 .child(Icon::new(icon).xsmall().text_color(accent_fg)),
         )
         .child(
-            div()
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.text)
-                .truncate()
-                .child(label),
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.text)
+                        .child(label),
+                )
+                .child(div().text_xs().text_color(s.muted).child(about)),
         )
-        .when_some(subtitle, |row, sub| {
-            row.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded_full()
-                    .bg(well_bg)
-                    .text_size(px(10.0))
-                    .text_color(accent_fg)
-                    .flex_shrink_0()
-                    .child(sub),
-            )
-        })
         .into_any_element()
 }

@@ -25,7 +25,7 @@ pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Blocked,
 ];
 
-pub const EVENT_KINDS: [EventKind; 40] = [
+pub const EVENT_KINDS: [EventKind; 42] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -66,9 +66,11 @@ pub const EVENT_KINDS: [EventKind; 40] = [
     EventKind::FileConflict,
     EventKind::FileKeptBoth,
     EventKind::FileRejected,
+    EventKind::MergeConflict,
+    EventKind::ConflictResolved,
 ];
 
-pub const APPROVAL_ACTIONS: [ApprovalAction; 8] = [
+pub const APPROVAL_ACTIONS: [ApprovalAction; 9] = [
     ApprovalAction::StartNode,
     ApprovalAction::Gate,
     ApprovalAction::Budget,
@@ -77,11 +79,12 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 8] = [
     ApprovalAction::MergePullRequest,
     ApprovalAction::ApplyFiles,
     ApprovalAction::ResolveFileConflict,
+    ApprovalAction::ReviewConflict,
 ];
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 47] = [
+pub const CODES: [&str; 51] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
@@ -104,6 +107,7 @@ pub const CODES: [&str; 47] = [
     "changes_requested",
     "commit_failed",
     "merge_conflict",
+    "conflict_unresolved",
     "git_missing",
     "not_a_git_repo",
     "git_failed",
@@ -128,16 +132,20 @@ pub const CODES: [&str; 47] = [
     "invalid_decision",
     "no_plan_items",
     "not_chosen",
-    "breakpoint_paused",
+    "empty_list",
+    "other_first",
+    "loop_not_a_list",
+    "loop_too_many_items",
 ];
 
 /// What an event's detail can be, besides a code or a number.
-pub const NOTES: [&str; 11] = [
+pub const NOTES: [&str; 12] = [
     "integration",
     "push",
     "pull_request",
     "merge",
     "after_stop",
+    "loser_on_run_branch",
     "uncommitted_changes",
     "updated",
     "up_to_date",

@@ -7,6 +7,7 @@
 
 mod attention;
 mod automation;
+mod conflict;
 mod overview;
 mod panes;
 mod queue;
@@ -125,6 +126,7 @@ pub struct State {
     task: Option<String>,
     flow: Option<String>,
     confirm_cancel: bool,
+    conflicts: conflict::UiState,
     confirm_cancel_queued: Option<(String, String)>,
     /// The catalog key of the last refusal or failure, until it is dismissed.
     problem: Option<String>,
@@ -177,6 +179,7 @@ impl Default for State {
             task: None,
             flow: None,
             confirm_cancel: false,
+            conflicts: conflict::UiState::default(),
             confirm_cancel_queued: None,
             problem: None,
             problem_node: String::new(),
@@ -307,6 +310,8 @@ impl State {
         if self.start_open {
             self.start_open = false;
             true
+        } else if self.conflicts.confirm.take().is_some() {
+            true
         } else if self.confirm_cancel {
             self.confirm_cancel = false;
             true
@@ -360,6 +365,7 @@ impl State {
                         // Another run is on screen: what was pending for the last one is not
                         // for this one.
                         self.confirm_cancel = false;
+                        self.conflicts.confirm = None;
                         self.log_file = None;
                         self.node = None;
                         self.last_shown = shown;
@@ -598,6 +604,8 @@ pub enum Act {
     Older,
     Send(Command),
     AskCancel,
+    /// Confirm the retry, or the skip, of a step stopped on a conflict: (run, step, skip).
+    AskDrop(String, String, bool),
     Dismiss,
 }
 
@@ -740,6 +748,7 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::AskCancel => state.confirm_cancel = true,
+        Act::AskDrop(run, node, skip) => state.conflicts.confirm = Some((run, node, skip)),
         Act::Send(command) => {
             state.confirm_cancel = false;
             state.stale = true;
@@ -810,6 +819,9 @@ pub(crate) fn render_confirm(
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
     if let Some(dialog) = triggers::render_delete_confirm(app, index, cx) {
+        return Some(dialog);
+    }
+    if let Some(dialog) = conflict::render_confirm(app, index, cx) {
         return Some(dialog);
     }
     let state = &app.projects[index].screens.runs;

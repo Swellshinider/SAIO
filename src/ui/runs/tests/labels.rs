@@ -65,6 +65,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "base_sync_skipped_dirty",
         "base_sync_diverged",
         "base_sync_detached",
+        "loser_on_run_branch",
         "invalid_state",
         "run_active",
         "approval_decided",

@@ -7,6 +7,8 @@ use crate::model::{
     AgentProfile, ConditionMode, ConditionRule, FileOp, FlowInput, NodeKind, SpawnPolicy,
     TransformOp,
 };
+use crate::run::dynamic::{self, loops};
+use crate::run::expr::{Comparison, Test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -38,12 +40,23 @@ pub enum IssueCode {
     InvalidCondition,
     /// A node configuration field is missing, unsafe, or invalid.
     InvalidNodeConfig,
+    /// A loop has no step linked to "for each item", so it repeats nothing (warning), or it
+    /// names one that does not follow it.
+    LoopNoTarget,
+    /// A loop is among the steps another loop repeats.
+    LoopNested,
+    /// A step follows both sides of a loop: the repeated one and the one after it.
+    LoopShared,
+    /// A repeated step sends the flow back to its own loop, which goes on by itself.
+    LoopBack,
+    /// A step lacks what it reads, so a run would refuse to start. `rule` names the refusal.
+    WillNotStart,
     EmptyFlow,
 }
 
 impl IssueCode {
     #[cfg(test)]
-    pub const ALL: [IssueCode; 12] = [
+    pub const ALL: [IssueCode; 17] = [
         Self::Cycle,
         Self::NoTerminal,
         Self::ReworkUnbounded,
@@ -55,6 +68,11 @@ impl IssueCode {
         Self::InvalidSettings,
         Self::InvalidCondition,
         Self::InvalidNodeConfig,
+        Self::LoopNoTarget,
+        Self::LoopNested,
+        Self::LoopShared,
+        Self::LoopBack,
+        Self::WillNotStart,
         Self::EmptyFlow,
     ];
 
@@ -71,6 +89,11 @@ impl IssueCode {
             Self::InvalidSettings => "invalid_settings",
             Self::InvalidCondition => "invalid_condition",
             Self::InvalidNodeConfig => "invalid_node_config",
+            Self::LoopNoTarget => "loop_no_target",
+            Self::LoopNested => "loop_nested",
+            Self::LoopShared => "loop_shared",
+            Self::LoopBack => "loop_back",
+            Self::WillNotStart => "will_not_start",
             Self::EmptyFlow => "empty_flow",
         }
     }
@@ -244,6 +267,63 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
         }
     }
 
+    // Loops. The steps on the "after" side start once the repeated ones are done, so they count
+    // as later stages.
+    let mut stage_deps = deps.clone();
+    for node in nodes.iter().filter(|n| n.kind == NodeKind::Loop) {
+        let target = node.config.loop_cfg.target_node.as_str();
+        let body = loops::body(nodes, node);
+        if body.is_empty() {
+            let severity = if target.is_empty() {
+                Severity::Warning
+            } else {
+                Severity::Error
+            };
+            add(IssueCode::LoopNoTarget, severity, Some(&node.id), vec![]);
+            continue;
+        }
+        let mut shared = HashSet::new();
+        for after in nodes {
+            if after.id == target || !after.depends_on.contains(&node.id) {
+                continue;
+            }
+            shared.extend(
+                loops::following(nodes, &after.id)
+                    .into_iter()
+                    .filter(|id| body.contains(id)),
+            );
+            if let Some(waits) = stage_deps.get_mut(after.id.as_str()) {
+                let repeated = nodes.iter().filter(|n| body.contains(&n.id));
+                waits.extend(repeated.map(|n| n.id.as_str()));
+            }
+        }
+        for inside in nodes.iter().filter(|n| body.contains(&n.id)) {
+            let mut inside_issue = |code| {
+                add(
+                    code,
+                    Severity::Error,
+                    Some(&inside.id),
+                    vec![("loop", node.id.clone())],
+                );
+            };
+            if shared.contains(&inside.id) {
+                inside_issue(IssueCode::LoopShared);
+            }
+            if inside.kind == NodeKind::Loop {
+                inside_issue(IssueCode::LoopNested);
+            }
+            let branches = &inside.config.condition.branches;
+            if (inside.kind == NodeKind::Condition && branches.iter().any(|b| b.target == node.id))
+                || flow
+                    .rework_edges
+                    .iter()
+                    .any(|e| e.from == inside.id && e.to == node.id)
+            {
+                inside_issue(IssueCode::LoopBack);
+            }
+        }
+    }
+
     // Stage = longest dependency chain below the node. Agents in one stage can start together.
     fn stage<'a>(
         id: &'a str,
@@ -271,15 +351,16 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     for node in nodes {
         let instances = if node.kind == NodeKind::Agent {
             node.spawn.max_instances
-        } else if node.kind == NodeKind::Condition
-            && node.config.condition.mode == ConditionMode::AgentDecision
-            && node.profile_id.is_some()
+        } else if crate::run::step_writes_text(node)
+            || (node.kind == NodeKind::Condition
+                && node.config.condition.mode == ConditionMode::AgentDecision
+                && node.profile_id.is_some())
         {
             1
         } else {
             continue;
         };
-        let s = stage(&node.id, &deps, &mut memo, &mut HashSet::new());
+        let s = stage(&node.id, &stage_deps, &mut memo, &mut HashSet::new());
         match totals.iter_mut().find(|t| t.0 == s) {
             Some(total) => total.2 += instances,
             None => totals.push((s, &node.id, instances)),
@@ -336,6 +417,34 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     }
 
     for node in nodes {
+        // The agent chosen to resolve a join's conflicts has to exist too.
+        let resolver = node
+            .config
+            .conflict_profile_id
+            .as_deref()
+            .filter(|_| matches!(node.kind, NodeKind::Integration | NodeKind::SourceControl));
+        if let Some(id) = resolver {
+            let severity = match profiles_by_id.get(id) {
+                None => Some(Severity::Error),
+                Some(profile) => (!profile.enabled).then_some(Severity::Warning),
+            };
+            if let Some(severity) = severity {
+                let params = vec![("profile", id.to_owned())];
+                add(IssueCode::MissingProfile, severity, Some(&node.id), params);
+            }
+        }
+        // The agent a source control step's instructions are for.
+        if crate::run::step_has_instructions(node) {
+            let id = node.profile_id.clone().unwrap_or_default();
+            let severity = match profiles_by_id.get(id.as_str()) {
+                None => Some(Severity::Error),
+                Some(profile) => (!profile.enabled).then_some(Severity::Warning),
+            };
+            if let Some(severity) = severity {
+                let params = vec![("profile", id)];
+                add(IssueCode::MissingProfile, severity, Some(&node.id), params);
+            }
+        }
         let profile = node
             .profile_id
             .as_deref()
@@ -456,7 +565,31 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
             if cond.mode == ConditionMode::Rule && cond.rule == ConditionRule::Expression {
                 let expr = cond.expression.trim();
                 if expr.is_empty() || crate::run::expr::validate_expr(expr).is_err() {
-                    condition_invalid = true;
+                    add(
+                        IssueCode::InvalidCondition,
+                        Severity::Error,
+                        Some(&node.id),
+                        vec![("field", "expression".to_owned())],
+                    );
+                } else if let Some(asked) = Comparison::parse(expr) {
+                    let ordered = matches!(asked.test, Test::Greater | Test::Less);
+                    let severity = if ordered && asked.value.trim().parse::<f64>().is_err() {
+                        Some(Severity::Error)
+                    } else if asked.test.takes_value() && asked.value.trim().is_empty() {
+                        // Valid, but almost always a value still to be typed.
+                        Some(Severity::Warning)
+                    } else {
+                        None
+                    };
+                    if let Some(severity) = severity {
+                        let field = if ordered { "number_value" } else { "value" };
+                        add(
+                            IssueCode::InvalidCondition,
+                            severity,
+                            Some(&node.id),
+                            vec![("field", field.to_owned())],
+                        );
+                    }
                 }
             }
             if condition_invalid {
@@ -634,6 +767,18 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     }
 
     let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    // What a run checks before it starts, once nothing else is wrong.
+    if !has_errors(&issues)
+        && let Err(refusal) = dynamic::check(nodes, profiles)
+    {
+        issues.push(FlowIssue {
+            code: IssueCode::WillNotStart,
+            severity: Severity::Warning,
+            node_id: Some(refusal.node),
+            params: vec![("rule", refusal.rule.to_owned())],
+        });
+    }
+
     sorted(issues, &ids)
 }
 
@@ -924,14 +1069,64 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_repeats_a_side_of_its_own() {
+        let owner = |id: &str, target: &str, deps: &[&str]| {
+            let mut node = FlowNode::new(id, NodeKind::Loop);
+            node.depends_on = deps.iter().map(|d| d.to_string()).collect();
+            node.config.loop_cfg.items_expr = "{{plan.items}}".into();
+            node.config.loop_cfg.target_node = target.into();
+            node
+        };
+        let profiles = [profile("m", "manager", false)];
+        let codes = |nodes: Vec<FlowNode>| -> Vec<(IssueCode, Option<String>)> {
+            validate(&flow(nodes, vec![]), &profiles)
+                .into_iter()
+                .map(|i| (i.code, i.node_id))
+                .collect()
+        };
+        let plan = || agent("plan", "m", &[]);
+        let each = || agent("each", "m", &["loop"]);
+        let at = |code, id: &str| (code, Some(id.to_owned()));
+
+        let good = vec![plan(), owner("loop", "each", &["plan"]), each()];
+        assert_eq!(codes(good), []);
+        let unlinked = vec![plan(), owner("loop", "", &["plan"]), each()];
+        assert!(codes(unlinked).contains(&at(IssueCode::LoopNoTarget, "loop")));
+        let nested = vec![
+            plan(),
+            owner("loop", "again", &["plan"]),
+            owner("again", "each", &["loop"]),
+            agent("each", "m", &["again"]),
+        ];
+        assert!(codes(nested).contains(&at(IssueCode::LoopNested, "again")));
+        let shared = vec![
+            plan(),
+            owner("loop", "each", &["plan"]),
+            each(),
+            agent("after", "m", &["loop"]),
+            agent("both", "m", &["each", "after"]),
+        ];
+        assert!(codes(shared).contains(&at(IssueCode::LoopShared, "both")));
+        let mut back = flow(
+            vec![plan(), owner("loop", "each", &["plan"]), each()],
+            vec![],
+        );
+        back.rework_edges.push(ReworkEdge {
+            from: "each".into(),
+            to: "loop".into(),
+            max_loops: 1,
+        });
+        let issues = validate(&back, &profiles);
+        assert!(issues.iter().any(|i| i.code == IssueCode::LoopBack));
+    }
+
+    #[test]
     fn condition_validates_branches_targets_loop_bounds_and_profiles() {
         let mut disabled = profile("off", "orchestrator", false);
         disabled.enabled = false;
-        let profiles = [
-            profile("m", "manager", false),
-            profile("r", "reviewer", false),
-            disabled,
-        ];
+        let mut reviewer = profile("r", "reviewer", false);
+        reviewer.output_schema = crate::run::report::REVIEW.into();
+        let profiles = [profile("m", "manager", false), reviewer, disabled];
 
         // Valid rule condition with bounded ancestor rework loop and empty finish target.
         let valid_rule = vec![
@@ -1156,7 +1351,7 @@ mod tests {
                 .contains(&IssueCode::InvalidNodeConfig)
         );
 
-        let bad_expr = condition(
+        let mut bad_expr = condition(
             "expr_cond",
             ConditionMode::Rule,
             ConditionRule::Expression,
@@ -1168,8 +1363,32 @@ mod tests {
             ],
         );
         assert!(
-            codes(&validate(&flow(vec![bad_expr], vec![]), &[]))
+            codes(&validate(&flow(vec![bad_expr.clone()], vec![]), &[]))
                 .contains(&IssueCode::InvalidCondition)
         );
+
+        // A comparison without its value is pointed out, and one that never works is refused.
+        for (expr, severity) in [
+            ("build.exit_code == \"\"", Some(Severity::Warning)),
+            ("build.exit_code > \"many\"", Some(Severity::Error)),
+            ("build.exit_code > 3", None),
+            ("is_empty(build.stdout)", None),
+        ] {
+            bad_expr.config.condition.expression = expr.into();
+            let issues = validate(&flow(vec![bad_expr.clone()], vec![]), &[]);
+            let found = issues
+                .iter()
+                .find(|i| i.code == IssueCode::InvalidCondition)
+                .map(|i| i.severity);
+            assert_eq!(found, severity, "{expr}");
+        }
+    }
+
+    #[test]
+    fn a_saved_join_step_still_loads() {
+        let node = FlowNode::new("join", NodeKind::Join);
+        let saved = serde_json::to_string(&node).unwrap();
+        assert!(saved.contains(r#""kind":"join""#), "{saved}");
+        assert_eq!(serde_json::from_str::<FlowNode>(&saved).unwrap(), node);
     }
 }

@@ -1,4 +1,4 @@
-//! Interactive transparent content overlays, semantic icons, role badges, breakpoint indicators,
+//! Interactive transparent content overlays, semantic icons, role badges,
 //! and shape-aligned connection ports rendered over the GPU-painted workflow node silhouettes.
 
 use super::shapes::{self, NodeShape, with_alpha};
@@ -14,8 +14,8 @@ pub(super) struct NodeRenderCtx<'a> {
     pub(super) selected_id: Option<&'a str>,
     pub(super) hovered_id: Option<&'a str>,
     pub(super) connecting: Option<&'a str>,
+    pub(super) connecting_port: Port,
     pub(super) snap_target: Option<&'a str>,
-    pub(super) breakpoints: &'a [String],
     pub(super) danger_color: Hsla,
     pub(super) warn_color: Hsla,
     pub(super) focus_handle: &'a FocusHandle,
@@ -38,7 +38,6 @@ pub(super) fn render_nodes(
     let hint_size = (11.0 * zoom).clamp(8.5, 12.5);
     let icon_well = (22.0 * zoom).clamp(14.0, 26.0);
     let body_gap = (3.5 * zoom).clamp(1.5, 4.5);
-    let bp_size = (10.0 * zoom).clamp(6.0, 12.0);
     let show_kind_chip = zoom >= 0.56;
     let show_pill_subtitle = zoom >= 0.68;
     let show_full = zoom >= 0.78;
@@ -65,7 +64,6 @@ pub(super) fn render_nodes(
         let is_hovered = ctx.hovered_id == Some(meta.id.as_str());
         let is_snap = ctx.snap_target == Some(meta.id.as_str());
         let is_connecting_from = ctx.connecting == Some(meta.id.as_str());
-        let has_bp = ctx.breakpoints.iter().any(|b| b == &meta.id);
 
         let icon_name = shapes::node_icon(meta.kind, meta.profile.as_ref());
         let accent_fg = shapes::accent_text_color(accent, s.text, ctx.dark);
@@ -74,16 +72,10 @@ pub(super) fn render_nodes(
         let well_bg = with_alpha(accent, if ctx.dark { 0.24 } else { 0.16 });
         let mono_hint = matches!(meta.kind, NodeKind::Command | NodeKind::TestPipeline);
 
-        // Compute exact port and breakpoint offsets relative to the node overlay's top-left corner.
+        // Compute exact port offsets relative to the node overlay's top-left corner.
         let in_pt = shapes::input_port(meta.kind, rect);
-        let out_pt = shapes::output_port(meta.kind, rect);
-        let bp_pt = shapes::breakpoint_anchor(meta.kind, rect);
         let in_x = (in_pt.x - rect.min.x) * zoom;
         let in_y = (in_pt.y - rect.min.y) * zoom;
-        let out_x = (out_pt.x - rect.min.x) * zoom;
-        let out_y = (out_pt.y - rect.min.y) * zoom;
-        let bp_x = (bp_pt.x - rect.min.x) * zoom;
-        let bp_y = (bp_pt.y - rect.min.y) * zoom;
 
         let issue_badge = meta.worst.map(|sev| {
             let col = if sev == Severity::Error {
@@ -370,7 +362,6 @@ pub(super) fn render_nodes(
         };
 
         let id_card = meta.id.clone();
-        let id_port = meta.id.clone();
         let id_ctx = meta.id.clone();
         let hit_kind = meta.kind;
         let hit_rect = rect;
@@ -432,18 +423,22 @@ pub(super) fn render_nodes(
                 )
             })
             .child(inner)
-            // Optional breakpoint indicator anchored to the shape's actual top edge.
-            .when(has_bp, |el| {
-                el.child(
+            .when(meta.starts_first, |card| {
+                let id = meta.id.clone();
+                card.child(
                     div()
+                        .debug_selector(move || format!("wf-node-first-{id}"))
                         .absolute()
-                        .left(px(bp_x - bp_size * 0.5))
-                        .top(px(bp_y - bp_size * 0.5))
-                        .size(px(bp_size))
+                        .left(px(in_x - port_r))
+                        .top(px(in_y + port_r))
+                        .px(px(chip_px))
                         .rounded_full()
-                        .bg(ctx.danger_color)
-                        .border_2()
-                        .border_color(s.surface),
+                        .bg(s.elevated)
+                        .border_1()
+                        .border_color(s.border_strong)
+                        .text_size(px(chip_text))
+                        .text_color(s.secondary)
+                        .child(loc.text("workflows.canvas.first_badge").to_owned()),
                 )
             })
             // Left input port aligned to the shape's actual edge.
@@ -464,55 +459,98 @@ pub(super) fn render_nodes(
                         s.secondary
                     }),
             )
-            // Right interactive output port (drag to connect).
-            .child(
-                div()
-                    .id(("wf-port-out", idx))
-                    .absolute()
-                    .left(px(out_x - port_hit * 0.5))
-                    .top(px(out_y - port_hit * 0.5))
-                    .size(px(port_hit))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_crosshair()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                super::picker::set_picker_open(ed, false, window, cx);
-                                ed.canvas.connecting = Some(id_port.clone());
-                                ed.canvas.pointer_scene =
-                                    Some(ed.canvas.screen_to_scene(ev.position));
-                                ed.canvas.drag = Some(DragMode::Connect {
-                                    from: id_port.clone(),
-                                });
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .size(px(port_r * 2.0))
-                            .rounded_full()
-                            .bg(if is_connecting_from {
-                                accent
-                            } else {
-                                s.surface
-                            })
-                            .border_2()
-                            .border_color(if is_connecting_from {
-                                s.accent_text
-                            } else {
-                                accent
-                            }),
-                    ),
-            )
+            .children(meta.ports.iter().enumerate().map(|(n, out)| {
+                let from_here = is_connecting_from && ctx.connecting_port == out.port;
+                let at = exit_point(meta.kind, rect, out.below);
+                let at = Pt::new((at.x - rect.min.x) * zoom, (at.y - rect.min.y) * zoom);
+                output_port(
+                    (idx * 2 + n, &meta.id, out),
+                    (at, port_hit, port_r, chip_text),
+                    show_kind_chip,
+                    (accent, from_here),
+                    s,
+                    cx,
+                )
+            }))
             .into_any_element();
 
         elements.push(card_el);
     }
 
     elements
+}
+
+/// One way out of a card, dragged onto another step to connect them. A port that is not connected
+/// yet shows what it is for.
+fn output_port(
+    (index, id, out): (usize, &str, &CardPort),
+    (at, hit, radius, text): (Pt, f32, f32, f32),
+    show_label: bool,
+    (accent, active): (Hsla, bool),
+    s: &theme::SurfacePalette,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let (from, port) = (id.to_owned(), out.port);
+    let selector = format!("wf-port-{id}-{}", if out.below { "below" } else { "right" });
+    let label = out
+        .label
+        .clone()
+        .filter(|_| show_label && !out.connected)
+        .map(|label| {
+            let gap = radius + 3.0;
+            let place = div().absolute().whitespace_nowrap();
+            let place = if out.below {
+                place.left(px(at.x + gap)).top(px(at.y + 1.0))
+            } else {
+                place.left(px(at.x + gap)).top(px(at.y - text * 0.75))
+            };
+            place
+                .text_size(px(text))
+                .text_color(s.secondary)
+                .child(label)
+        });
+    let tip = out.label.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .children(label)
+        .child(
+            div()
+                .id(("wf-port-out", index))
+                .debug_selector(move || selector.clone())
+                .absolute()
+                .left(px(at.x - hit * 0.5))
+                .top(px(at.y - hit * 0.5))
+                .size(px(hit))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_crosshair()
+                .when_some(tip, |port, tip| {
+                    port.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                            super::picker::set_picker_open(ed, false, window, cx);
+                            ed.canvas.connecting = Some(from.clone());
+                            ed.canvas.port = port;
+                            ed.canvas.pointer_scene = Some(ed.canvas.screen_to_scene(ev.position));
+                            ed.canvas.drag = Some(DragMode::Connect { from: from.clone() });
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(radius * 2.0))
+                        .rounded_full()
+                        .bg(if active { accent } else { s.surface })
+                        .border_2()
+                        .border_color(if active { s.accent_text } else { accent }),
+                ),
+        )
+        .into_any_element()
 }

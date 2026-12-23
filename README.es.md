@@ -75,9 +75,9 @@ trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
   paso del flujo de trabajo define si hace push, abre un pull request, espera las comprobaciones
   de CI, hace merge y sincroniza la rama base local con o sin tu aprobación.
 - **Encargar una tarea o una entrada ad hoc a flujos de trabajo** con ramificación visual
-  **Condición (IF)**, bucles acotados, expresiones tipadas `{{step.field}}`, catálogo de nodos con
-  búsqueda, edición en línea de pasos y un panel plegable **Datos y depuración** con pruebas
-  simuladas aisladas y puntos de interrupción.
+  **Condición (IF)**, pasos de **Bucle** que se repiten una vez por elemento, datos de pasos
+  anteriores insertados por nombre, catálogo de pasos con búsqueda, edición en línea de pasos y
+  deshacer y rehacer.
 - **Automatizar con o sin Git:** los flujos de trabajo que no tocan el control de versiones se
   ejecutan en instantáneas aisladas en `.saio/workspaces/`, con políticas de salida de archivos por
   nodo (`RunOnly`, `AutoWrite`, `AwaitDiffReview`) y preservación de conflictos. Combina agentes,

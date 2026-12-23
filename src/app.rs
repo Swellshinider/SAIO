@@ -80,7 +80,9 @@ actions!(
         FindInThread,
         ToggleSidebarSearch,
         DismissOverlay,
-        SubmitComposer
+        SubmitComposer,
+        UndoFlowEdit,
+        RedoFlowEdit
     ]
 );
 
@@ -111,6 +113,11 @@ pub fn bind_keys(cx: &mut App) {
         "ctrl-enter",
     );
 
+    #[cfg(target_os = "macos")]
+    let (undo_key, redo_key, redo_shift_key) = ("cmd-z", "cmd-y", "cmd-shift-z");
+    #[cfg(not(target_os = "macos"))]
+    let (undo_key, redo_key, redo_shift_key) = ("ctrl-z", "ctrl-y", "ctrl-shift-z");
+
     cx.bind_keys([
         KeyBinding::new(palette_key, OpenCommandPalette, None),
         KeyBinding::new(sidebar_key, ToggleSidebar, None),
@@ -119,6 +126,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sidebar_search_key, ToggleSidebarSearch, None),
         KeyBinding::new("escape", DismissOverlay, None),
         KeyBinding::new(submit_key, SubmitComposer, None),
+        // A focused text field takes these first, for its own text.
+        KeyBinding::new(undo_key, UndoFlowEdit, None),
+        KeyBinding::new(redo_shift_key, RedoFlowEdit, None),
+        KeyBinding::new(redo_key, RedoFlowEdit, None),
     ]);
 }
 

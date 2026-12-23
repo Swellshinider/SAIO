@@ -21,6 +21,7 @@ pub const REVIEW: &str = "ReviewReport.v1";
 pub const DECISION: &str = "DecisionReport.v1";
 pub const TASK_PICK: &str = "TaskPickReport.v1";
 pub const TEST: &str = "TestReport.v1";
+pub const PUBLISH: &str = "PublishReport.v1";
 
 /// The most instances a decision may ask for. A bigger number is an invalid report.
 pub const MAX_DECISION_COUNT: u32 = 32;
@@ -102,6 +103,16 @@ pub struct TaskPickReport {
     pub reason: String,
 }
 
+/// The text a source control step's agent writes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishReport {
+    pub version: String,
+    pub commit_message: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// What a `TestPipeline` node records. SAIO writes it, no client does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +155,7 @@ pub enum Report {
     Review(ReviewReport),
     Decision(DecisionReport),
     TaskPick(TaskPickReport),
+    Publish(PublishReport),
 }
 
 impl Report {
@@ -202,6 +214,12 @@ impl Report {
                 task_id: f(&r.task_id),
                 reason: f(&r.reason),
             }),
+            Self::Publish(r) => Self::Publish(PublishReport {
+                version: r.version.clone(),
+                commit_message: f(&r.commit_message),
+                title: f(&r.title),
+                body: f(&r.body),
+            }),
         }
     }
 
@@ -213,6 +231,7 @@ impl Report {
             Self::Review(r) => serde_json::to_string(r),
             Self::Decision(r) => serde_json::to_string(r),
             Self::TaskPick(r) => serde_json::to_string(r),
+            Self::Publish(r) => serde_json::to_string(r),
         };
         text.unwrap_or_default()
     }
@@ -222,7 +241,7 @@ impl Report {
 /// `output_schema` is free-form: the client is given no schema and its final
 /// message is kept as text.
 pub fn known(name: &str) -> bool {
-    [PLAN, WORKER, REVIEW, DECISION, TASK_PICK].contains(&name)
+    [PLAN, WORKER, REVIEW, DECISION, TASK_PICK, PUBLISH].contains(&name)
 }
 
 /// The text of a report, without the code fence a model sometimes wraps it in.
@@ -253,6 +272,7 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
         REVIEW => Report::Review(read(text)?),
         DECISION => Report::Decision(read(text)?),
         TASK_PICK => Report::TaskPick(read(text)?),
+        PUBLISH => Report::Publish(read(text)?),
         _ => return Err(INVALID),
     };
     let (version, in_bounds) = match &report {
@@ -267,6 +287,11 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
             &r.version,
             r.task_id.chars().count() <= MAX_TASK_PICK_ID
                 && r.reason.chars().count() <= MAX_TASK_PICK_REASON,
+        ),
+        // Longer text is cut where it is used. Blank text names nothing.
+        Report::Publish(r) => (
+            &r.version,
+            !r.commit_message.trim().is_empty() && !r.title.trim().is_empty(),
         ),
     };
     if version == name && in_bounds {
@@ -321,6 +346,7 @@ pub fn read_asking(name: &str, text: &str) -> Result<Asked, &'static str> {
                 REVIEW => read::<ReviewReport>(text),
                 DECISION => read::<DecisionReport>(text),
                 TASK_PICK => read::<TaskPickReport>(text),
+                PUBLISH => read::<PublishReport>(text),
                 _ => Err(INVALID),
             }
         }
@@ -494,6 +520,21 @@ pub fn schema(name: &str) -> Option<Value> {
                 }),
             ),
         ]),
+        PUBLISH => object(vec![
+            ("version", version(PUBLISH)),
+            (
+                "commit_message",
+                json!({"type": "string", "description": "One line, at most 200 characters."}),
+            ),
+            (
+                "title",
+                json!({"type": "string", "description": "Pull request title: one line, at most 200 characters."}),
+            ),
+            (
+                "body",
+                json!({"type": "string", "description": "Pull request description, in Markdown."}),
+            ),
+        ]),
         _ => return None,
     })
 }
@@ -537,6 +578,15 @@ mod tests {
             version: TASK_PICK.into(),
             task_id: "t-0123456789abcdef".into(),
             reason: "Highest impact bug".into(),
+        }
+    }
+
+    fn publish() -> PublishReport {
+        PublishReport {
+            version: PUBLISH.into(),
+            commit_message: "Add it".into(),
+            title: "Add it".into(),
+            body: String::new(),
         }
     }
 
@@ -596,6 +646,7 @@ mod tests {
                 serde_json::to_value(review(Verdict::ChangesRequested)).unwrap(),
             ),
             (DECISION, serde_json::to_value(decision()).unwrap()),
+            (PUBLISH, serde_json::to_value(publish()).unwrap()),
             (TASK_PICK, serde_json::to_value(task_pick()).unwrap()),
         ];
         for (name, sample) in samples {

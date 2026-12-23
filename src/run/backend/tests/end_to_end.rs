@@ -129,9 +129,12 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     assert_eq!(run.rework_loops, vec![1]);
     assert_eq!(run.totals.agent_runs, 4);
 
-    // The last attempt's work is committed on the worker's branch, by the profile.
+    // Both attempts' work is committed on the worker's branch, by the profile.
     let files = git(&["ls-tree", "-r", "--name-only", &format!("saio/{id}/work-0")]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "done-2.txt"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["a.txt", "done-1.txt", "done-2.txt"]
+    );
     assert_eq!(
         git(&["log", "-1", "--format=%an", &format!("saio/{id}/work-0")]),
         "Wanda Worker"

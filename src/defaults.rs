@@ -173,7 +173,7 @@ pub fn template_plan_build_review(agents: &[AgentProfile]) -> FlowInput {
     }
 }
 
-/// Starter template: `route` (`Condition` in `AgentDecision` mode) -> `agent_a` / `agent_b` -> `join`.
+/// Starter template: `route` (`Condition` in `AgentDecision` mode) -> `agent_a` / `agent_b`.
 pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
     let router = find_agent(agents, |a| a.role.eq_ignore_ascii_case("orchestrator"))
         .or_else(|| find_agent(agents, |a| a.output_schema.trim() == report::DECISION))
@@ -219,9 +219,7 @@ pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
     FlowInput {
         name: "Conditional routing".into(),
         description:
-            "An AI condition inspects the task, routes work to the matching agent branch, \
-                      and rejoins the flow cleanly."
-                .into(),
+            "An AI condition inspects the task and routes work to the matching agent branch.".into(),
         nodes: vec![
             route,
             node(
@@ -236,7 +234,6 @@ pub fn template_conditional_routing(agents: &[AgentProfile]) -> FlowInput {
                 worker_b.map(|a| a.id.as_str()),
                 &["route"],
             ),
-            node("join", NodeKind::Join, None, &["agent_a", "agent_b"]),
         ],
         rework_edges: Vec::new(),
         settings: FlowSettings::default(),

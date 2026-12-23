@@ -22,11 +22,16 @@ use super::{
     Author, ChangedFile, Changes, Failure, FileDiff, Merged, PrChecksStatus, Repo, SyncOutcome,
     TreeSpec, Vcs,
 };
-use crate::model::{FileChangeKind, MergeMethod, ToolPolicy};
+use crate::model::{
+    ConflictFile, ConflictState, FileChangeKind, MAX_CONFLICT_FILES, MergeConflict, MergeMethod,
+    ToolPolicy,
+};
 
 mod config;
+mod conflicts;
 mod exec;
 mod names;
+mod reword;
 mod vcs;
 
 use config::{
@@ -34,6 +39,7 @@ use config::{
     parse_pull_requests, pr_checks_args, pr_create_args, pr_list_args, pr_merge_args,
     pr_merge_lookup_args, pr_merged_args, repo_pairs, safe_driver,
 };
+pub use conflicts::{SHOWN_RESOLUTION_FILES, conflict_folder, resolution_diffs};
 use names::is_commit_id;
 pub use names::{
     ad_hoc_run_branch, is_safe_branch, is_safe_name, is_safe_remote, one_line, run_branch,
@@ -50,7 +56,7 @@ const PROTOCOLS: &str = "file:https:http:ssh";
 
 /// Commands that can reach what the repository's own configuration defines:
 /// a filter, a merge driver, a credential helper.
-const CHECKED: [&str; 14] = [
+const CHECKED: [&str; 15] = [
     "credential",
     "worktree",
     "add",
@@ -65,6 +71,7 @@ const CHECKED: [&str; 14] = [
     "diff",
     "diff-index",
     "ls-files",
+    "update-index",
 ];
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(300);

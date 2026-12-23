@@ -14,6 +14,8 @@ use super::report::{self, Report};
 use crate::model::*;
 
 pub mod condition;
+pub mod loops;
+pub mod race;
 pub use condition::*;
 
 /// The most options a decision node can have, and the longest one.
@@ -29,6 +31,8 @@ const MAX_PATH: usize = 300;
 /// it reads from was left out.
 pub const NOT_CHOSEN: &str = "not_chosen";
 pub const SOURCE_SKIPPED: &str = "source_skipped";
+/// Why a step was stopped or left out: another connection finished first.
+pub const OTHER_FIRST: &str = "other_first";
 
 /// The option a decision may offer to say that none of the nodes it chooses between is wanted.
 pub const NONE_OPTION: &str = "none";
@@ -43,7 +47,7 @@ pub struct Refusal {
 
 /// Every rule `check` can refuse a workflow for.
 #[cfg(test)]
-pub const RULES: [&str; 12] = [
+pub const RULES: [&str; 14] = [
     "policy_not_agent",
     "per_item_fanout",
     "orchestrated_decision",
@@ -56,6 +60,8 @@ pub const RULES: [&str; 12] = [
     "decision_option_unread",
     "decision_shared",
     "condition_source",
+    "merge_needs_publish",
+    "publish_needs_writer",
 ];
 
 /// The node nearest upstream of `from` that `wanted` accepts: by the fewest dependency
@@ -150,8 +156,8 @@ fn same_options(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().all(|o| b.contains(o))
 }
 
-/// Whether every dynamic step of a workflow is wired so it can run. Nothing else about a
-/// workflow is looked at. The rule that fails is named, with the node that breaks it.
+/// Whether every dynamic and source control step of a workflow is wired so it can run. Nothing
+/// else about a workflow is looked at. The rule that fails is named, with the node that breaks it.
 ///
 /// - A spawn policy other than `fixed` is for agent nodes only (`policy_not_agent`).
 /// - `per_plan_item` needs a fan-out upstream (`per_item_fanout`), `orchestrator` a decision
@@ -167,6 +173,9 @@ fn same_options(a: &[String], b: &[String]) -> bool {
 ///   out by accident.
 /// - Two decisions that read the same agent must offer the same options
 ///   (`decision_shared`), because the agent gives one `choice` for both.
+/// - A source control step that only merges needs one before it that publishes
+///   (`merge_needs_publish`), and every one needs an agent before it that may change files
+///   (`publish_needs_writer`).
 pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), Refusal> {
     for node in nodes {
         let policy = node.spawn.policy;
@@ -252,7 +261,7 @@ pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), Refusa
             _ => return refuse("policy_not_agent"),
         }
     }
-    Ok(())
+    super::engine::check_publishing(nodes, profiles)
 }
 
 // ---- Deciding at run time ----------------------------------------------------
@@ -274,26 +283,34 @@ pub enum Instances {
 ///   and `conditional` nodes that read one that was, so a path that was not taken ends
 ///   cleanly instead of blocking on a report that never came.
 /// - A `conditional` node the decision did not choose is skipped with `not_chosen`.
+/// - The repeated steps of a loop whose list is empty are skipped with `empty_list`.
 pub fn left_out(run: &Run, node: &FlowNode) -> Option<&'static str> {
-    let nodes = &run.flow.nodes;
+    let graph = race::graph(run);
+    let nodes: &[FlowNode] = &graph;
+    // A step that started on the first of its connections is judged by that one alone.
+    let won = run.node(&node.id).is_some_and(|s| s.winner.is_some());
     let state = |n: Option<&FlowNode>| n.and_then(|n| run.node(&n.id));
     let skipped = |n: Option<&FlowNode>| state(n).is_some_and(|s| s.status == NodeStatus::Skipped);
     let auto_skipped = |s: &NodeState| {
         s.status == NodeStatus::Skipped
             && matches!(
                 s.skip_reason.as_deref(),
-                Some(NOT_CHOSEN) | Some(SOURCE_SKIPPED)
+                Some(NOT_CHOSEN | SOURCE_SKIPPED | OTHER_FIRST | loops::EMPTY_LIST)
             )
     };
     let because_of_source = |n: Option<&FlowNode>| {
         state(n).is_some_and(|s| s.skip_reason.as_deref() == Some(SOURCE_SKIPPED))
     };
 
+    if let Some(reason) = loops::left_out(run, &node.id) {
+        return Some(reason);
+    }
+
     // Inspect incoming dependency edges for Condition routing and chain/diamond propagation.
     let mut deps_seen = 0usize;
     let mut inactive_deps = 0usize;
     let mut direct_condition_skip: Option<&'static str> = None;
-    for dep_id in &node.depends_on {
+    for dep_id in node.depends_on.iter().filter(|_| !won) {
         let Some(dep_node) = nodes.iter().find(|n| n.id == *dep_id) else {
             continue;
         };
@@ -364,7 +381,8 @@ pub fn left_out(run: &Run, node: &FlowNode) -> Option<&'static str> {
 ///   `min_instances` when it gave none.
 /// - `conditional`: `min_instances` (the node was chosen, see `left_out`).
 pub fn instances(run: &Run, node: &FlowNode) -> Instances {
-    let nodes = &run.flow.nodes;
+    let graph = race::graph(run);
+    let nodes: &[FlowNode] = &graph;
     let min = node.spawn.min_instances.max(1);
     let max = node.spawn.max_instances.max(min);
     match node.spawn.policy {
@@ -386,10 +404,11 @@ pub fn instances(run: &Run, node: &FlowNode) -> Instances {
 
 /// The plan items a `per_plan_item` node works through: those of the fan-out it follows.
 pub fn items_of<'a>(run: &'a Run, node: &FlowNode) -> &'a [WorkItem] {
+    let graph = race::graph(run);
     if node.spawn.policy != SpawnPolicy::PerPlanItem {
         return &[];
     }
-    fanout_of(&run.flow.nodes, &node.id)
+    fanout_of(&graph, &node.id)
         .and_then(|fanout| run.node(&fanout.id))
         .map_or(&[], |state| &state.items)
 }
@@ -398,7 +417,8 @@ pub fn items_of<'a>(run: &'a Run, node: &FlowNode) -> &'a [WorkItem] {
 /// the items, whose report holds every one, and the other `per_plan_item` nodes before it,
 /// whose reports belong to items that are not tied to this instance's.
 pub fn hidden_from_item(run: &Run, node: &FlowNode) -> Vec<String> {
-    let nodes = &run.flow.nodes;
+    let graph = race::graph(run);
+    let nodes: &[FlowNode] = &graph;
     let mut hidden: Vec<String> = fanout_of(nodes, &node.id)
         .and_then(|fanout| plan_source(nodes, &run.profiles, &fanout.id))
         .map(|n| n.id.clone())
@@ -419,9 +439,10 @@ pub fn hidden_from_item(run: &Run, node: &FlowNode) -> Vec<String> {
 /// orchestrator behind a decision, and, for a per-item node that has too many items or none,
 /// its fan-out and that fan-out's planner. Only for a block these can mend (`invalid_report`,
 /// `empty_plan`, `too_many_items`, `invalid_decision`, `no_plan_items`), and only a source that
-/// finished or was skipped.
+/// finished or was skipped. A loop that could not use its list has the steps it reads run again.
 pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
-    let nodes = &run.flow.nodes;
+    let graph = race::graph(run);
+    let nodes: &[FlowNode] = &graph;
     let (Some(node), Some(state)) = (run.flow_node(blocked), run.node(blocked)) else {
         return Vec::new();
     };
@@ -440,6 +461,10 @@ pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
         }
         NodeKind::Condition if ["invalid_report", "invalid_decision"].contains(&code) => {
             ids.extend(condition::condition_source(nodes, &run.profiles, node));
+        }
+        NodeKind::Loop if ["loop_too_many_items", "loop_not_a_list"].contains(&code) => {
+            let read = super::expr::references(&node.config.loop_cfg.items_expr);
+            ids.extend(nodes.iter().filter(|n| read.contains(&n.id)));
         }
         NodeKind::Agent
             if node.spawn.policy == SpawnPolicy::PerPlanItem
@@ -464,14 +489,13 @@ pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
 /// What the agent `node` may answer as `choice`: the options of the decision nodes that read
 /// its report.
 pub fn options_for(run: &Run, node: &FlowNode) -> Vec<String> {
+    let graph = race::graph(run);
     let mut options: Vec<String> = Vec::new();
-    for decision in run
-        .flow
-        .nodes
+    for decision in graph
         .iter()
         .filter(|n| n.kind == NodeKind::OrchestratorDecision)
     {
-        let source = decision_source(&run.flow.nodes, &run.profiles, &decision.id);
+        let source = decision_source(&graph, &run.profiles, &decision.id);
         if source.is_some_and(|s| s.id == node.id) {
             for option in &decision.config.options {
                 if !options.contains(option) {
@@ -499,7 +523,8 @@ fn report_of<'a>(run: &'a Run, source: Option<&FlowNode>) -> Option<&'a str> {
 /// item, and `too_many_items` for more than the project's `Budget::max_plan_items`. A
 /// planner that ran several instances is read at its first report.
 pub fn plan_items(run: &Run, node: &FlowNode) -> Result<Vec<WorkItem>, &'static str> {
-    let source = plan_source(&run.flow.nodes, &run.profiles, &node.id);
+    let graph = race::graph(run);
+    let source = plan_source(&graph, &run.profiles, &node.id);
     let text = report_of(run, source).ok_or("invalid_report")?;
     let Report::Plan(plan) = report::validate(report::PLAN, text)? else {
         return Err("invalid_report");
@@ -536,7 +561,8 @@ pub fn plan_items(run: &Run, node: &FlowNode) -> Result<Vec<WorkItem>, &'static 
 /// `invalid_report` when there is none, and `invalid_decision` when the choice is not one of
 /// the node's options (compared exactly). A count of `0` is no count.
 pub fn decision(run: &Run, node: &FlowNode) -> Result<NodeDecision, &'static str> {
-    let source = decision_source(&run.flow.nodes, &run.profiles, &node.id);
+    let graph = race::graph(run);
+    let source = decision_source(&graph, &run.profiles, &node.id);
     let text = report_of(run, source).ok_or("invalid_report")?;
     let Report::Decision(made) = report::validate(report::DECISION, text)? else {
         return Err("invalid_report");
@@ -700,6 +726,8 @@ mod tests {
             "decision_option_unread",
             "decision_shared",
             "condition_source",
+            "merge_needs_publish",
+            "publish_needs_writer",
         ] {
             assert!(RULES.contains(&rule), "{rule}");
         }
@@ -919,7 +947,6 @@ mod tests {
             budget_noticed: false,
             budget_approval: None,
             effects: vec![],
-            debug: Default::default(),
             cause: None,
             created_at: String::new(),
             updated_at: String::new(),

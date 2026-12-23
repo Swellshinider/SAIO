@@ -23,6 +23,8 @@ pub mod icon {
     pub const ARROW_LEFT: IconName = IconName::ArrowLeft;
     pub const PLUS: IconName = IconName::Plus;
     pub const MINUS: IconName = IconName::Minus;
+    pub const UNDO: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Undo2;
+    pub const REDO: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Redo2;
     pub const TRASH: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Trash;
     pub const ARCHIVE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Archive;
     pub const CLOSE: IconName = IconName::Close;

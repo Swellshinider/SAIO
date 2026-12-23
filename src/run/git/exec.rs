@@ -30,7 +30,7 @@ impl Git {
         }
     }
 
-    fn settings(&self) -> Settings {
+    pub(super) fn settings(&self) -> Settings {
         self.settings.clone()
     }
 
@@ -636,6 +636,28 @@ impl Git {
 
     /// Merges `branch` into the worktree at `dir`. A conflict is aborted.
     pub(super) fn merge(&self, dir: &Path, branch: &str) -> Result<(), Failure> {
+        if self.merge_leaving_conflicts(dir, branch)? {
+            return Ok(());
+        }
+        self.abort_merge(dir)?;
+        Err("merge_conflict")
+    }
+
+    pub(super) fn abort_merge(&self, dir: &Path) -> Result<(), Failure> {
+        let tree = self.tree(dir)?;
+        match self.in_tree(dir, &tree, &["merge", "--abort"], None) {
+            Some(done) if done.success() => Ok(()),
+            _ => Err("git_failed"),
+        }
+    }
+
+    /// Merges `branch` into the worktree at `dir`. `false` when the merge stopped and is
+    /// still open there.
+    pub(super) fn merge_leaving_conflicts(
+        &self,
+        dir: &Path,
+        branch: &str,
+    ) -> Result<bool, Failure> {
         let tree = self.tree(dir)?;
         let who = Author {
             name: "SAIO".into(),
@@ -648,15 +670,14 @@ impl Git {
         args.extend(["--quiet", "-m", &message, &reference]);
         let merged = self.in_tree(dir, &tree, &args, Some(&who));
         if merged.is_some_and(|d| d.success()) {
-            return Ok(());
+            return Ok(true);
         }
         let probe = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
         let conflicted = self
             .in_tree(dir, &tree, &probe, None)
             .is_some_and(|d| d.success());
         if conflicted {
-            let _ = self.in_tree(dir, &tree, &["merge", "--abort"], None);
-            Err("merge_conflict")
+            Ok(false)
         } else {
             Err("git_failed")
         }

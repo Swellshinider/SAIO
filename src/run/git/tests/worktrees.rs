@@ -544,3 +544,150 @@ fn removing_a_runs_worktrees_keeps_every_branch() {
     assert!(fx.git.remove_worktrees("run-9", &|| true));
     assert!(fx.git.remove_worktrees("..", &|| true));
 }
+
+#[test]
+fn work_built_on_the_run_branch_joins_it_again_without_a_conflict() {
+    let fx = Fx::new("rejoin");
+    fx.committing("one-0", "a.txt", "one\n");
+    let branch = "saio/t-1-run-1";
+    let first = fx.spec("ship-0", Some(branch), &["saio/run-1/one-0"]);
+    fx.git.worktree(&first).unwrap();
+
+    // The second writer starts from the run branch and changes the same line.
+    let mut second = fx.spec("two-0", Some("saio/run-1/two-0"), &[]);
+    second.start = Some(branch.into());
+    let dir = fx.git.worktree(&second).unwrap();
+    fs::write(dir.join("a.txt"), "two\n").unwrap();
+    let who = Author {
+        name: "Worker Two".into(),
+        email: "ag-2@saio.invalid".into(),
+    };
+    fx.git.commit(&dir, &who, "work").unwrap();
+
+    let mut join = fx.spec("again-0", Some(branch), &["saio/run-1/two-0"]);
+    join.start = Some(branch.into());
+    let dir = fx.git.worktree(&join).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap().trim(), "two");
+
+    // A retried or resumed join leaves the branch where it is, so nothing is pushed twice.
+    let tip = fx.sh(&["rev-parse", branch]);
+    fx.git.worktree(&join).unwrap();
+    assert_eq!(fx.sh(&["rev-parse", branch]), tip);
+}
+
+/// One turn of a repeated writer, as the engine asks for it: its branch from `start`, with
+/// `merge` merged in, then the one line of `a.txt` rewritten.
+fn turn(fx: &Fx, name: &str, start: Option<&str>, merge: &[&str], text: &str) {
+    let branch = format!("saio/run-1/{name}");
+    let mut spec = fx.spec(name, Some(&branch), merge);
+    spec.start = start.map(str::to_owned);
+    let dir = fx.git.worktree(&spec).unwrap();
+    fs::write(dir.join("a.txt"), text).unwrap();
+    let who = Author {
+        name: "Worker".into(),
+        email: "ag@saio.invalid".into(),
+    };
+    fx.git.commit(&dir, &who, "work").unwrap();
+}
+
+#[test]
+fn two_writers_taking_turns_on_one_line_never_conflict() {
+    let fx = Fx::new("turns");
+    let (a, b) = ("saio/run-1/a-0", "saio/run-1/b-0");
+    turn(&fx, "a-0", None, &[], "a1\n");
+    turn(&fx, "b-0", None, &[a], "b1\n");
+    turn(&fx, "a-0", Some(a), &[b], "a2\n");
+    turn(&fx, "b-0", Some(b), &[a], "b2\n");
+    let end = fx.spec("end-0", Some("saio/t-1-run-1"), &[a, b]);
+    let dir = fx.git.worktree(&end).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap().trim(), "b2");
+}
+
+#[test]
+fn writers_taking_turns_around_a_join_never_conflict() {
+    let fx = Fx::new("turns-joined");
+    let (a, b) = ("saio/run-1/a-0", "saio/run-1/b-0");
+    let shared = "saio/t-1-run-1";
+    let join = |merge: &[&str]| {
+        let mut spec = fx.spec("mid-0", Some(shared), merge);
+        spec.start = Some(shared.into());
+        fx.git.worktree(&spec).unwrap()
+    };
+    turn(&fx, "a-0", None, &[], "a1\n");
+    join(&[a]);
+    turn(&fx, "b-0", Some(shared), &[], "b1\n");
+    turn(&fx, "a-0", Some(a), &[shared, b], "a2\n");
+    join(&[a]);
+    turn(&fx, "b-0", Some(b), &[shared], "b2\n");
+    let dir = join(&[b]);
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap().trim(), "b2");
+}
+
+#[test]
+fn a_writer_keeps_its_branch_whether_or_not_the_join_ran() {
+    let fx = Fx::new("own-branch");
+    let (a, shared) = ("saio/run-1/a-0", "saio/t-1-run-1");
+    turn(&fx, "a-0", None, &[], "a1\n");
+    // The join was left out: there is no run branch to merge, and the own branch keeps item 1.
+    turn(&fx, "a-0", Some(a), &[shared], "a2\n");
+    assert_eq!(fx.sh(&["rev-list", "--count", &format!("main..{a}")]), "2");
+
+    // The join ran and its worktree still has the run branch checked out.
+    let join = fx.spec("mid-0", Some(shared), &[a]);
+    let joined = fx.git.worktree(&join).unwrap();
+    turn(&fx, "a-0", Some(a), &[shared], "a3\n");
+    assert_eq!(
+        fs::read_to_string(joined.join("a.txt")).unwrap().trim(),
+        "a2"
+    );
+    let mut again = fx.spec("end-0", Some(shared), &[a]);
+    again.start = Some(shared.into());
+    let dir = fx.git.worktree(&again).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap().trim(), "a3");
+}
+
+#[test]
+fn a_join_commit_is_reworded_only_while_nothing_else_depends_on_it() {
+    let fx = Fx::new("reword");
+    fx.committing("one-0", "a.txt", "one\n");
+    let branch = "saio/t-1-run-1";
+    let join = fx.spec("ship-0", Some(branch), &["saio/run-1/one-0"]);
+    let dir = fx.git.worktree(&join).unwrap();
+    let parts = |at: &str| fx.sh(&["log", "-1", "--format=%T %P", at]);
+    let tip = fx.sh(&["rev-parse", branch]);
+    let before = parts(&tip);
+
+    // Another branch built on it, and a commit that is not the tip or not a merge.
+    fx.sh(&["branch", "saio/run-1/holder", branch]);
+    assert_eq!(fx.git.reword(branch, &tip, "Add a file"), Ok(false));
+    fx.sh(&["branch", "-D", "saio/run-1/holder"]);
+    let worker = fx.sh(&["rev-parse", "saio/run-1/one-0"]);
+    assert_eq!(fx.git.reword(branch, &worker, "No"), Ok(false));
+    assert_eq!(fx.git.reword("saio/run-1/one-0", &worker, "No"), Ok(false));
+    assert_eq!(fx.sh(&["rev-parse", branch]), tip);
+
+    assert_eq!(fx.git.reword(branch, &tip, "Add a file\n$(x)"), Ok(true));
+    assert_eq!(parts(branch), before, "same tree and parents");
+    assert_eq!(
+        fx.sh(&["log", "-1", "--format=%s %an", branch]),
+        "Add a file $(x) SAIO"
+    );
+    assert_eq!(fx.sh_in(&dir, &["status", "--porcelain"]), "");
+    assert_eq!(fx.git.reword(branch, &tip, "Again"), Ok(false));
+
+    // A later join merges the same writer's new work without a conflict.
+    let branch_one = "saio/run-1/one-0";
+    let mut resumed = fx.spec("one-0", Some(branch_one), &[]);
+    resumed.start = Some(branch_one.into());
+    let dir = fx.git.worktree(&resumed).unwrap();
+    fs::write(dir.join("a.txt"), "two\n").unwrap();
+    let who = Author {
+        name: "Worker".into(),
+        email: "ag@saio.invalid".into(),
+    };
+    fx.git.commit(&dir, &who, "work").unwrap();
+    let mut again = fx.spec("again-0", Some(branch), &["saio/run-1/one-0"]);
+    again.start = Some(branch.into());
+    let dir = fx.git.worktree(&again).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap().trim(), "two");
+}

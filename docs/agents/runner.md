@@ -42,10 +42,11 @@ checks:
   repository with at least one commit (`not_a_git_repo`). A project in a sub folder of a
   repository is refused, and so is a repository Git itself calls unsafe (`safe.directory`),
   which SAIO never overrides.
-- A workflow with a `SourceControl` node needs `gh` on the PATH (`gh_missing`), an
-  Integration node before that node (`flow_invalid`), because the run branch is made there,
-  and a valid remote name in the tool policy (`remote_invalid`).
-- The id of every Agent, TestPipeline and Integration node is a plain name (lowercase
+- A `SourceControl` node that opens a pull request, waits for CI or merges needs `gh` on the
+  PATH (`gh_missing`), and one that pushes or does any of those needs a valid remote name in the
+  tool policy (`remote_invalid`). The node also needs work to publish, see
+  [Start refusals](dynamic-nodes.md#start-refusals).
+- The id of every Agent, TestPipeline, Integration and committing SourceControl node is a plain name (lowercase
   letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`), and so is
   the folder name derived from it, `<node>-<n>` for the highest instance number the node
   can have. Each is at most 64 characters, so a node id of 63 or 64 characters is refused
@@ -97,12 +98,12 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Agent | Runs the profile's client in a worktree and validates its report. |
 | HumanApproval | Waits for the operator, with the optional expiry in hours (`expiry_hours`). |
 | TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](agent-execution.md#denied-commands). |
-| Join | Succeeds when all dependencies have. |
+| Join | Succeeds when all dependencies have. The editor does not offer it, and saved workflows that have it run: any step with several incoming connections waits for all of them, unless it [starts on the first](#starting-on-the-first). |
 | Integration | Builds the run branch from the base commit (or resumes the existing run branch on rework rounds) and merges the worker branches into it. |
-| SourceControl | Pushes the run branch, opens a pull request with `gh`, optionally waits for GitHub CI checks, merges the pull request and fast-forwards the local base branch. Supports `full`, `publish_pr` and `wait_ci_and_merge` actions. Each mutating step asks for its own approval unless the step skips approvals. |
+| SourceControl | Joins the writers' work into the run branch and, as its action says, pushes it, opens a pull request with `gh`, waits for GitHub CI checks, merges the pull request and fast-forwards the local base branch. Each mutating step asks for its own approval unless the step skips approvals. With instructions, an agent writes the commit message and the pull request. |
 | DynamicFanout | Split plan: reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
 | Condition | Condition (IF): evaluates a rule (`ReviewApproved`, `ChecksPassed`, `DecisionChoice`, `Expression`) or runs an inline read-only router agent (`AgentDecision`), activates the matching branch (or bounded ancestor rework loop), and skips unchosen branches. |
-| Loop | Evaluates a list expression up to `max_iterations` (`1..=500`) and exposes `items` and `count`. |
+| Loop | Repeats the steps from `target_node` on once per item of a list of at most `max_iterations` (`1..=500`) items, one item at a time, then exposes `results`, `items` and `count`. See [Loops](dynamic-nodes.md#loops). |
 | File | Reads, writes, or lists JSON, CSV/TSV, TXT, and MD files inside the project/workspace subject to `denied_paths` and `FileOutputPolicy`. |
 | Transform | Runs pure structured data operations (`ParseJson`, `ParseCsv`, `FormatJson`, `FormatCsv`, `Filter`, `MapFields`, `Template`, `Aggregate`). |
 | Command | Runs an argv command inside the workspace against `ToolPolicy::denied_commands` and taint-checked arguments. |
@@ -118,9 +119,40 @@ against the concurrency limit. The other policies, `Orchestrator`, `PerPlanItem`
 start. The fan-out and decision steps and these policies are specified in [Dynamic
 nodes](dynamic-nodes.md#dynamic-nodes).
 
+### Starting on the first
+
+A node with `start_when: first` and two or more dependencies is ready as soon as one of them
+succeeds. The default, `all`, waits for every one.
+
+- A skipped dependency never wins, nor does a `Condition` that took another branch. When none
+  can win, the node waits for all of them and is left out or runs as with `all`.
+- Of dependencies that have succeeded, the first in flow order wins. The winner is recorded on
+  the node (`winner`) before anything of the node starts. A retry keeps it.
+- The losers are the unfinished steps before the node, blocked ones included, from which
+  nothing can be reached except through it, with the body of a losing loop. Each is stopped:
+  its agents are cancelled, its approvals withdrawn, its pending file changes rejected, and it
+  is `skipped` with `other_first`. A step that also feeds another path goes on. A cancelled
+  agent's cost is still charged.
+- The node and the steps after it see the winning connection only: they get no reports and no
+  branches from the others, finished ones included.
+- A loop that repeats the node is not one of its competitors: the node races the others once
+  per item.
+- A rework that resets the node and none of its other dependencies keeps the winner: the node
+  waits for it if it runs again, and does not change sides. A rework that resets another
+  dependency races the node again.
+- What a loser already did outside the run stays done. A push, pull request or merge that
+  still reaches the remote is recorded with the detail `after_stop`, as is an action that ends
+  successfully after it was stopped. An action that failed, or never reported back, keeps an
+  `uncertain` record. Files a `File` step or a finished agent wrote in the project stay.
+- When a join on a losing path has started, the next join starts the run branch again from the
+  base commit, if no other join has started, the branch was never pushed and the node is not
+  repeated by a loop. Otherwise the losing work stays on the run branch and the run warns with
+  `loser_on_run_branch`. A join that is cancelled while it runs may still finish its merge.
+
 ### Scheduling
 
-- A node is ready when every dependency has succeeded or been skipped.
+- A node is ready when every dependency has succeeded or been skipped, unless it
+  [starts on the first](#starting-on-the-first).
 - At most the flow's `max_concurrency` agent instances run at once, never more than the
   project budget's "Max concurrent agents" (`Budget::max_concurrency`, default 8, 1 to 64), and
   at least one. A node's own `concurrency_cap` limits its instances. A flow sets no upper bound
@@ -160,6 +192,13 @@ nodes](dynamic-nodes.md#dynamic-nodes).
     downstream `Condition` handling it, the review node blocks as `changes_requested`. When a
     node has several rework edges, the first with loops left is used. Every loop starts its
     nodes fresh, retries included.
+  - A writer that the run goes back to, by either loop or by **Request changes**, builds on what
+    it did in the round being corrected: it starts from its own branch, with the run branch
+    merged in when there is one. When a join already put that work on the run branch, it starts
+    from the run branch. Its prompt says the earlier work is in the folder. This holds for its
+    retries and resumes of that round too. The steps after the target start as on their first
+    round, because what they did answered the earlier result, and so does every step of a loop
+    that starts over. A `DirectorySnapshot` run has no branches to go on from.
   - What the reviewer asked for is kept on the run (`rework_notes`, the findings as lines of
     `path: message`, the loop number, the reviewing node and the node the run went back to; at
     most 8 notes of 4 KiB, the oldest dropped, which bounds the prompt), and a reset does not
@@ -188,7 +227,7 @@ nodes](dynamic-nodes.md#dynamic-nodes).
 An approval records the action, its scope (the run and the node, and the branch for a push, a
 pull request or a merge), the operator's decision and the time. The event trail records that it was
 requested with the action as its detail (`start_node`, `gate`, `budget`, `push`,
-`open_pull_request` or `merge_pull_request`). It covers that one action. A retry, a rework loop or a resume that repeats
+`open_pull_request`, `merge_pull_request` or `review_conflict`). It covers that one action. A retry, a rework loop or a resume that repeats
 the action asks again. A human approval gate, a source control step's push, pull request and
 merge approvals, and the approval of a step set to ask before it starts expire after the
 step's `expiry_hours` when it is set. An approval that passes its expiry is treated as
@@ -196,7 +235,7 @@ rejected. An approval
 that is withdrawn (the run ended or was interrupted) is recorded in the event trail.
 
 A rejection blocks the node. The operator can then retry it, which asks again, or cancel the
-run.
+run. A rejected or expired `review_conflict` goes back to the [open conflict](#merge-conflicts).
 
 **Request changes** sends feedback to an upstream agent while keeping a human approval gate
 unapproved. It is available on pending gates and gates blocked by `approval_rejected`, in Runs
@@ -213,6 +252,8 @@ The restarted agents keep the answers the operator gave to their questions, exce
 steps, whose items come from the new plan. Every later start of the revised agent gets the
 requests and its latest successful result, with its own 64 KiB of the prompt and a notice if
 the result is cut.
+
+A revised writer builds on its earlier work, as after a rework loop.
 
 The revised result waits for another approval before dependent work continues. A rejected
 approval keeps its recorded decision when the operator requests changes. Costs accumulate across
@@ -288,6 +329,7 @@ types and their schemas are in `src/run/report.rs`.
 | `WorkerReport.v1` | Worker | `summary`, `changed_paths` and `notes`. |
 | `ReviewReport.v1` | Reviewer | A `verdict` (`approved` or `changes_requested`) and `findings`, each with a `path` (empty for the change as a whole) and a `message`. |
 | `DecisionReport.v1` | Orchestrator | A `choice` (one of the options of the decision step after it), a `count` (a whole number from 0 to 32, the instances to run, where 0 is no count) and a `reason` of at most 512 characters. |
+| `PublishReport.v1` | A source control step's writer | `commit_message`, `title` and `body` of the pull request. The message and title may not be blank. |
 | `TestReport.v1` | TestPipeline | `passed`, one result per command (`command`, `exit_code`, `passed` and a bounded `output` excerpt) and `not_run`, the commands after the first failure. SAIO writes it, no client does. |
 
 A report has a `version` field that holds the report's own name, and no unknown fields.
@@ -299,7 +341,7 @@ is built next to the type, so there is one definition, and a test checks that th
 
 The profile's `output_schema` names the report the agent returns:
 
-- `PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1` are validated,
+- `PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1`, `DecisionReport.v1` and `PublishReport.v1` are validated,
   and the schema is handed to the client (Claude Code and Antigravity `--json-schema`, Codex `--output-schema`).
 - Any other name, including an empty one and `TestReport.v1`, is **free-form**. Nothing is refused at start,
   because profiles with names such as `ManagerAnalysis.v1` already exist. The client is
@@ -319,10 +361,15 @@ after. A node that starts again starts without them.
 
 - Each agent instance gets a worktree in `.saio/worktrees/<run>/<node>-<n>` on its own
   branch, `saio/<run>/<node>-<n>`, created from the base commit, or from the run branch for
-  later stages (an Integration node comes before them) and for rework rounds of writer agents
-  once Integration has created the run branch. A retry, a rework loop or a resume
+  later stages (a join comes before them) and for rework rounds of writer agents once a join
+  has created the run branch. A writer sent back for a correction starts from its own branch,
+  see **Rework** above. A **join** is an Integration node, or a SourceControl node that
+  commits. Every agent, writer or reader, sees the work of the writers that succeeded before
+  it: the branches no join before it has put on the run branch are merged into its worktree. A
+  conflict there fails it with `merge_conflict`. A retry,
+  a rework loop or a resume
   makes the worktree again and resets that branch to its start point, so an earlier
-  attempt's commits are no longer on it. The job carries the worktree as its working
+  attempt's commits are no longer on it, unless the start point is the branch itself. The job carries the worktree as its working
   directory. A job told to stop before its thread started makes no worktree.
 - Before it commits, discards or merges in a worktree, the runner checks that the worktree
   is still the one it made: the same Git folder, the same `.git` file and the same branch.
@@ -336,27 +383,57 @@ after. A node that starts again starts without them.
   changed. The agent itself never needs commit rights. A profile with `git.commit` set does
   not change this. The changes of every other profile are discarded when it finishes. A
   node's `write_override` field is accepted and ignored.
-- **Integration** creates the run branch `saio/<task>-<run>` from the base commit, in its own
-  worktree, and merges the branches of the writers upstream of it, in flow order and instance
-  order, with `--no-ff`. The merge is Git's own three-way text merge whatever merge drivers the
+- A **join** creates the run branch `saio/<task>-<run>` from the base commit, or resumes it,
+  in its own worktree, and merges the branches of the writers that succeeded upstream of it and
+  are not on it yet, in flow order and instance order, with `--no-ff`. A run does one join at a
+  time, and none while another has an open conflict. The merge is Git's own three-way text merge whatever merge drivers the
   repository names ([Security](../security/git.md#git-and-gh)), so a clean merge is clean
-  whatever the repository's attributes say. A merge conflict fails the node with
-  `merge_conflict` and aborts the merge. Nothing is resolved automatically. The project's own
-  branch and files are never touched, because nothing is merged there. A second Integration node
-  rebuilds the same branch: the first one's worktree is removed, and only a worktree of ours can
-  be, never the project's own.
-- A **TestPipeline** runs in a detached worktree of its own: the run branch when an
-  Integration node comes before it, otherwise the base commit, and in both cases with the
-  branches of the writers upstream of it merged in. It never commits.
+  whatever the repository's attributes say. A conflict leaves the merge open, see
+  [Merge conflicts](#merge-conflicts). The project's own
+  branch and files are never touched, because nothing is merged there. A later join continues
+  the same branch: the earlier one's worktree is removed, and only a worktree of ours can be,
+  never the project's own.
+- A **TestPipeline** runs in a detached worktree of its own: the run branch when a join comes
+  before it, otherwise the base commit, and in both cases with the writers' branches that are
+  not on it merged in. It never commits.
 - **Drift.** If the project's `HEAD` is not the base commit when integration or push is
   reached, the run records a `drift` event (`integration` or `push`) and shows it. It does
   not rebase, and the work still starts from the base commit.
-- **SourceControl** needs an Integration node before it, because that is what makes the run
-  branch, and a workflow without one is refused at start with `flow_invalid`.
-  - The step's settings, all off or default unless set: **action** (`sc_action`: `full`, the
-    default, `publish_pr` to only push and open/update the PR, or `wait_ci_and_merge` to wait
-    for CI, merge and optionally sync the local base branch); **skip approval** (`skip_approval`),
-    so it acts without asking; **merge** (`merge_pr`), so it also merges its pull request,
+- **SourceControl** joins first, unless its action is `wait_ci_and_merge` or `wait_ci`, then
+  works on the remote. It needs no Integration node before it.
+  - The **action** (`sc_action`) says what the step does:
+
+    | Action | Does | Needs |
+    | --- | --- | --- |
+    | `commit` | Joins only. The remote is never contacted. | Git |
+    | `push` | Joins and pushes. | A remote |
+    | `publish_pr` | Joins, pushes and opens or updates the pull request. | A remote and `gh` |
+    | `full` (default) | As `publish_pr`, then waits for CI when `wait_for_ci` and merges when `merge_pr`. | A remote and `gh` |
+    | `wait_ci_and_merge` | Waits for CI when `wait_for_ci`, then merges the pull request an earlier step opened. | A remote and `gh` |
+    | `wait_ci` | Waits for the CI checks of the pull request an earlier step opened. | A remote and `gh` |
+
+    Waiting without merging ends the step once the checks pass. `wait_ci_and_merge` and
+    `wait_ci` need an earlier source control step that opens the pull request.
+  - **Instructions** (`prompt_template`, with `{{step.field}}` references) have the agent named by
+    `profile_id` write the commit message and the pull request title and body. The profile is
+    required only then. SAIO still runs every Git and `gh` command and asks for the same
+    approvals. After the join the agent runs once, read-only, in its own worktree of the run
+    branch, with no tools of the project and no questions. Its prompt holds the task, the
+    instructions, and as delimited data the earlier reports and the changed files and patch of
+    the run branch (at most 64 KiB). It counts as an agent run for the budget, the concurrency
+    limits and Cancel, and a flow set to ask before every agent asks before it.
+    - The answer is a `PublishReport.v1`. SAIO redacts it, keeps the message and title on one
+      line of at most 200 characters, and cuts the body at 8 KiB. `SAIO run <id>` follows the body.
+    - The message replaces SAIO's on the merge commit the step's own join made, keeping its
+      tree and parents, while that commit is the tip of the run branch, no other branch has it
+      and no push of the run was started since or is waiting in another step. Otherwise the text
+      serves the pull request only,
+      and a `commit` or `push` step with nothing new to commit runs no agent. Commits are never
+      squashed.
+    - The text is kept on the node: a retry after a failed push uses it again. A rework, or a
+      join that brings new work, writes it again.
+  - The step's other settings, all off or default unless set: **skip approval** (`skip_approval`),
+    so it acts without asking; **merge** (`merge_pr`), so a `full` step also merges its pull request,
     with the **merge method** (`merge_method`: `merge`, the default, `squash` or `rebase`);
     **wait for CI** (`wait_for_ci`), polling `gh pr checks` every `ci_poll_seconds` (default 30,
     max 3600) up to `ci_timeout_minutes` (default 30, max 1440); **update base branch**
@@ -418,7 +495,7 @@ minute per question. The app never calls it on the UI thread:
 [`Runner::start`](desktop-app.md#starting-from-the-app) does it on a worker.
 
 Failures carry codes on the node and in the event trail: `worktree_failed`, `commit_failed`,
-`merge_conflict`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed`, `pr_merge_failed`,
+`merge_conflict`, `conflict_unresolved`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed`, `pr_merge_failed`,
 `ci_failed`, `ci_timeout` and `ci_check_failed`. Starting a
 run can also be refused with `git_missing`, `git_failed`, `git_timeout` (Git did not answer
 in time), `git_setup_unsafe` (SAIO's empty hooks folder, used while the policy does not run
@@ -427,6 +504,57 @@ settings than can be checked) and `remote_invalid`. The events this adds
 are `warning`, `drift`, `reconciled`, `branch_pushed`, `pull_request_opened`,
 `pull_request_merged`, `ci_waiting`, `ci_passed`, `ci_failed` and `base_branch_synced`,
 whose details are codes.
+
+## Merge conflicts
+
+This covers a join. A conflict in the merge of an agent's or a test pipeline's own worktree
+fails that step with `merge_conflict` and aborts the merge: a join before the step is what
+makes it resolvable.
+
+A join that conflicts keeps the merge open in its worktree, markers and all, and records on
+the node the branch, the unmerged files (at most 200, more fail the join), the branches still
+to merge and the worktree's folder. The node is `blocked` with `merge_conflict`, the event is
+`merge_conflict` with the file count, and no other join of the run starts meanwhile. The
+worktree outlives an interruption and a restart, and is removed when the run ends.
+
+The step's `on_conflict` decides who resolves it:
+
+| Value | Behavior |
+| --- | --- |
+| `ask` (default) | The run waits for the operator. |
+| `agent_review` | An agent resolves it, and the operator approves (`review_conflict`) before the commit. |
+| `agent_auto` | An agent resolves it, and it is committed at once. |
+
+In a `manual` flow no resolver starts by itself: the conflict stays open until the operator
+asks for one.
+
+The operator sends `ResolveConflict` with `Continue`, after editing the files in the folder, or
+with `Agent`, whose resolution is reviewed unless the step is `agent_auto`. `Retry` starts the
+join over, dropping the edits, and `Skip` and `Cancel` leave the conflict behind.
+
+The agent is the one the operator picks, else the step's `conflict_profile_id`, else the
+profile of the step whose branch conflicted. It has to be one of the run's agents and able to
+change files (`conflict_no_agent`, also at start for a `conflict_profile_id` that cannot). It counts as an agent run, under the budget, concurrency,
+time and turn limits. With no agent run left the conflict stays open for the operator
+(`budget_exceeded`). It runs in the open worktree with a free-form answer, no questions and no
+Git permission, and its prompt holds the conflicted files and the reports of both sides as
+delimited data. A failed or stopped agent leaves the conflict open. Its edits stay in the
+folder.
+
+Before the merge is committed, whoever resolved it:
+
+- the worktree is still the one made, and `HEAD` and `MERGE_HEAD` are the recorded commits,
+- no file keeps a `<<<<<<<` or `>>>>>>>` line of this merge, also in a commit made by hand,
+- nothing outside the conflicted files differs from the merge as Git made it, in the folder or
+  in the index, and there is no new untracked file (ignored files are left out).
+
+A file with no markers (changed on one side and deleted on the other, or binary) is taken as
+it is in the folder: present is kept, absent is deleted. From an agent it counts only when it
+changed, deleted or staged the file. Otherwise the step is blocked with `conflict_unresolved`.
+SAIO then stages the conflicted files, commits the merge as `SAIO` and merges what is left,
+which can conflict again. The event is `conflict_resolved`, and the step goes on as after a
+clean join. A commit made but not recorded, for example because the app closed, is recognised
+and not made twice.
 
 ## Recovery
 
@@ -481,7 +609,7 @@ commands belong to the project and a pull request needs `gh`: the run ends on it
 A plan of more than 4 items blocks `build` with `too_many_items`, and Retry plans again.
 
 `src/defaults.rs` also provides a **Conditional routing** template (`route` as a `Condition` in
-`AgentDecision` mode routing between `agent_a` and `agent_b`, followed by `join`) and an
+`AgentDecision` mode routing between `agent_a` and `agent_b`) and an
 **Autonomous PR & CI** template (`plan` -> `split_plan` -> `build` -> `integrate` -> `open_pr`
 -> `review` -> `review_check` -> `ci_merge` -> `ci_check`, with bounded rework loops back to
 `build` on review changes or CI failures).
@@ -498,14 +626,14 @@ so a new project needs nothing more.
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `tool_git_forbidden`, `tool_command_invalid`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
 `gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
-`merge_conflict`, `approval_decided` and `approval_expired`.
+`merge_conflict`, `conflict_unresolved`, `conflict_no_agent`, `budget_exceeded`, `approval_decided` and `approval_expired`.
 
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,
 `command_unsupported`, `command_missing`, `tests_failed`,
 `command_denied`, `approval_rejected`, `rework_exhausted`, `changes_requested`, and for the
 dynamic steps `empty_plan`, `too_many_items`, `invalid_decision`, `no_plan_items`,
-`not_chosen` and `source_skipped` (the reasons a step was left out). They are
+`not_chosen`, `source_skipped` and `other_first` (the reasons a step was left out). They are
 stored on the node and in the event trail, never as prose, and the Runs screen translates
 each one as `runs.code.<code>`, showing a code it does not know as it is.
 
@@ -527,11 +655,12 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 - Hitting a budget limit stops the agents and fails the run, with the cause recorded.
 - After a restart, an interrupted run resumes without repeating finished nodes, a push or a
   pull request.
-- A merge conflict fails integration and leaves the project's branch and files untouched.
+- A merge conflict blocks the join with the merge open, loses neither side and leaves the
+  project's branch and files untouched.
 - No test needs a provider account or a paid call. A fake agent covers the engine.
 
 ## Out of scope
 
 Docker or other container isolation, API providers, several runs at once in a project,
-rebase or automatic conflict resolution, external task sources, and provider sign-in
+rebase, external task sources, and provider sign-in
 checks.
