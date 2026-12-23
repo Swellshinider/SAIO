@@ -85,6 +85,7 @@ impl Engine {
     pub(super) fn after_remote(&mut self, run: &mut Run, i: usize, remote: Remote) -> Result<()> {
         let id = run.nodes[i].node_id.clone();
         let config = flow_node(run, i)?.config;
+        run.nodes[i].publishing.head = remote.head.filter(|_| !config.skip_approval);
         if remote.drift {
             self.drift(run, &id, "push")?;
         }
@@ -198,6 +199,7 @@ impl Engine {
                     branch: run.branch.clone(),
                     force: node.config.force_push,
                     pull_request: node.config.opens_pr(),
+                    approved: run.nodes[i].publishing.head.clone(),
                 }
             }
             ApprovalAction::MergePullRequest => Launch::Merge {

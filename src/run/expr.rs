@@ -582,6 +582,11 @@ pub fn render_template(
         check_sink(sink, tv.taint)?;
         taint = taint.merge(tv.taint);
         let text = value_to_display(&tv.value);
+        // A listed file named like an option must not become one.
+        let leads = sink == SinkKind::CommandArg && out.is_empty();
+        if leads && tv.taint == Taint::Listed && text.starts_with('-') {
+            return Err("untrusted_input");
+        }
         let cleaned = match sink {
             SinkKind::Prompt | SinkKind::Message => {
                 sanitize_multiline(&default_redactor(), &text, MAX_TEMPLATE_BYTES)

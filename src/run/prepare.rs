@@ -235,7 +235,8 @@ pub fn prepare_or_enqueue(
                 }
                 let client = agent::Client::for_provider(provider)
                     .ok_or(Error::Validation("provider_not_runnable"))?;
-                agent::runnable(client, profile, &policy).map_err(Error::Validation)?;
+                let (narrowed, allowed) = engine::resolver_profile(profile, &policy);
+                agent::runnable(client, &narrowed, &allowed).map_err(Error::Validation)?;
                 if !profiles.iter().any(|p| p.id == id) {
                     profiles.push(profile.clone());
                 }

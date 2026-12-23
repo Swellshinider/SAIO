@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::GitPermissions;
 
 // ---- Permissions -----------------------------------------------------------
 
@@ -120,22 +121,7 @@ fn shell_commands<'a>(
             if !Tool::command_ok(&tool.command) {
                 return Err("tool_command_invalid");
             }
-            // The git rules of a profile bind a tool too.
-            let words: Vec<&str> = tool.command.split_whitespace().collect();
-            let git_ok = match words.iter().position(|w| file_name(w) == "git") {
-                None => true,
-                Some(at) if words[at..].contains(&"push") => p.git.read && p.git.push,
-                Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
-                Some(_) => p.git.read,
-            };
-            let pr_ok = !words.iter().enumerate().any(|(at, word)| {
-                file_name(word) == "gh"
-                    && words[at + 1..]
-                        .windows(2)
-                        .any(|pair| pair == ["pr", "create"])
-                    && !p.git.pull_request
-            });
-            if !git_ok || !pr_ok {
+            if !tool_git_allowed(&tool.command, &p.git) {
                 return Err("tool_git_forbidden");
             }
         }
@@ -173,6 +159,25 @@ fn shell_commands<'a>(
         denied.push("git");
     }
     Ok((None, denied))
+}
+
+/// The git rules of a profile bind a tool too.
+pub fn tool_git_allowed(command: &str, git: &GitPermissions) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let git_ok = match words.iter().position(|w| file_name(w) == "git") {
+        None => true,
+        Some(at) if words[at..].contains(&"push") => git.read && git.push,
+        Some(at) if words[at..].contains(&"commit") => git.read && git.commit,
+        Some(_) => git.read,
+    };
+    let pr_ok = !words.iter().enumerate().any(|(at, word)| {
+        file_name(word) == "gh"
+            && words[at + 1..]
+                .windows(2)
+                .any(|pair| pair == ["pr", "create"])
+            && !git.pull_request
+    });
+    git_ok && pr_ok
 }
 
 /// Commands that delete or throw work away. A guarded shell in a workflow is denied them,

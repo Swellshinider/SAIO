@@ -150,6 +150,8 @@ pub struct AgentInstance {
     pub extra_limit: u32,
     /// The agent was stopped at its limit and its work is kept, so it can be continued.
     pub stopped_at_limit: bool,
+    /// It finished without a failure.
+    pub succeeded: bool,
 }
 
 /// What a source control step's agent wrote, and what is left to do with it.
@@ -165,6 +167,8 @@ pub struct Publishing {
     pub reword: Option<String>,
     /// The merge commit has the agent's message.
     pub reworded: bool,
+    /// Where the run branch was when the push was last asked for.
+    pub head: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

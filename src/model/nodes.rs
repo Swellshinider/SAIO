@@ -63,6 +63,8 @@ pub struct DataEdge {
 pub enum Taint {
     #[default]
     Trusted,
+    /// File names from a listing: trusted, but one that starts with `-` is no command argument.
+    Listed,
     UntrustedAgent,
     UntrustedExternal,
     Secret,
@@ -74,6 +76,7 @@ impl Taint {
             (Self::Secret, _) | (_, Self::Secret) => Self::Secret,
             (Self::UntrustedAgent, _) | (_, Self::UntrustedAgent) => Self::UntrustedAgent,
             (Self::UntrustedExternal, _) | (_, Self::UntrustedExternal) => Self::UntrustedExternal,
+            (Self::Listed, _) | (_, Self::Listed) => Self::Listed,
             _ => Self::Trusted,
         }
     }

@@ -2,6 +2,7 @@
 
 use super::graph::writer_branches;
 use super::*;
+use crate::run::agent::{Client, runnable, tool_git_allowed};
 
 /// The most of one step's report a resolver reads.
 const MAX_SIDE_REPORT: usize = 8 * 1024;
@@ -16,8 +17,35 @@ fn owner<'a>(run: &'a Run, branch: &str) -> Option<&'a FlowNode> {
     })
 }
 
+/// A conflict's resolver as it is launched: a free-form answer, no questions and no Git of its
+/// own, without the tools that would need it.
+pub(in crate::run) fn resolver_profile(
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> (AgentProfile, ToolPolicy) {
+    let mut resolver = profile.clone();
+    resolver.role = "worker".into();
+    resolver.output_schema = String::new();
+    resolver.permissions.can_ask = false;
+    resolver.permissions.git = AgentPermissions::read_only().git;
+    let mut allowed = policy.clone();
+    let git = &resolver.permissions.git;
+    allowed
+        .tools
+        .retain(|t| !t.agent_ids.contains(&profile.id) || tool_git_allowed(&t.command, git));
+    (resolver, allowed)
+}
+
+/// Whether the client can hold the agent to what a resolver may do.
+fn can_resolve(run: &Run, profile: &AgentProfile) -> bool {
+    let (narrowed, policy) = resolver_profile(profile, &run.tool_policy);
+    writes(profile)
+        && Client::for_provider(&narrowed.model_policy.provider)
+            .is_some_and(|client| runnable(client, &narrowed, &policy).is_ok())
+}
+
 /// The agent for a conflict: the one asked for, else the step's, else the author of the
-/// branch that conflicted. It has to be in the run and able to change files.
+/// branch that conflicted. It has to be in the run, able to change files and able to run so.
 fn resolver(
     run: &Run,
     node: &FlowNode,
@@ -29,7 +57,7 @@ fn resolver(
         .or_else(|| owner(run, &conflict.branch)?.profile_id.as_deref())?;
     run.profiles
         .iter()
-        .find(|p| p.id == id && writes(p))
+        .find(|p| p.id == id && can_resolve(run, p))
         .cloned()
 }
 
@@ -51,7 +79,7 @@ pub fn conflict_sides(run: &Run, node: &str) -> Option<ConflictSides> {
         resolvers: run
             .profiles
             .iter()
-            .filter(|p| writes(p))
+            .filter(|p| can_resolve(run, p))
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect(),
     })
@@ -282,15 +310,11 @@ impl Engine {
         {
             return Ok(false);
         }
-        let Some(mut profile) = resolver(run, node, &conflict, conflict.profile.as_deref()) else {
+        let Some(profile) = resolver(run, node, &conflict, conflict.profile.as_deref()) else {
             self.reopen(run, i, "merge_conflict")?;
             return Ok(true);
         };
-        // A free-form answer, no questions and no Git of its own.
-        profile.role = "worker".into();
-        profile.output_schema = String::new();
-        profile.permissions.can_ask = false;
-        profile.permissions.git = AgentPermissions::read_only().git;
+        let (profile, policy) = resolver_profile(&profile, &run.tool_policy);
         let timeout_seconds = node
             .timeout_seconds
             .into_iter()
@@ -314,7 +338,7 @@ impl Engine {
             workdir: PathBuf::new(),
             read_only_root: false,
             timeout_seconds,
-            policy: run.tool_policy.clone(),
+            policy,
             prompt,
             budget_left_usd: budget_left(run),
             endpoint: run.endpoints.get(&profile.model_policy.provider).cloned(),
@@ -381,6 +405,9 @@ impl Engine {
                 self.reopen(run, i, code)
             }
             Outcome::Integration(Ok(joined)) => {
+                // The run branch holds what was resolved, even if a later merge conflicts: a
+                // Retry goes on from it.
+                run.run_branch_created = true;
                 let by_agent = run.nodes[i].conflict.as_ref().is_some_and(|c| c.by_agent);
                 let actor = if by_agent {
                     Actor::Agent

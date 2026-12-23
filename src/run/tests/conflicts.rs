@@ -234,6 +234,21 @@ impl Real {
         policy: ConflictPolicy,
         after: Vec<FlowNode>,
     ) -> (Self, String) {
+        Self::with_flow(writers, automatic(), |w| {
+            let mut nodes: Vec<FlowNode> = writers.iter().map(|(n, _)| agent(n, w, &[])).collect();
+            let deps: Vec<&str> = writers.iter().map(|(n, _)| *n).collect();
+            nodes.push(joining(&deps, policy));
+            nodes.extend(after);
+            nodes
+        })
+    }
+
+    /// The same, with the flow `flow` makes of the writer profile.
+    fn with_flow(
+        writers: &'static [(&'static str, Edits)],
+        settings: FlowSettings,
+        flow: impl FnOnce(&str) -> Vec<FlowNode>,
+    ) -> (Self, String) {
         let (dir, home) = (Scratch::new("clash"), Scratch::new("clash-home"));
         fs::write(home.0.join("gitconfig"), "").unwrap();
         fs::write(home.0.join("gitconfig-system"), "").unwrap();
@@ -248,11 +263,8 @@ impl Real {
         let resolver: Arc<Mutex<Edits>> = Arc::new(Mutex::new(&[]));
         let mut rig = Self::rig(&dir, &home, writers, &resolver);
         let w = writer(rig.store());
-        let mut nodes: Vec<FlowNode> = writers.iter().map(|(n, _)| agent(n, &w, &[])).collect();
-        let deps: Vec<&str> = writers.iter().map(|(n, _)| *n).collect();
-        nodes.push(joining(&deps, policy));
-        nodes.extend(after);
-        let id = rig.start_with(nodes, vec![], automatic());
+        let nodes = flow(&w);
+        let id = rig.start_with(nodes, vec![], settings);
         (
             Self {
                 dir,
@@ -587,4 +599,159 @@ fn step_names_that_are_not_ref_names_run_on_real_git() {
     let branches = real.git(&["branch", "--list", "saio/*", "--format=%(refname:short)"]);
     assert_eq!(branches.lines().count(), 4, "{branches}");
     real.untouched();
+}
+
+#[test]
+fn a_text_is_not_written_into_the_run_branch_under_an_open_conflict() {
+    const WRITERS: &[(&str, Edits)] = &[
+        ("one", &[("shared.txt", Some("one\n"))]),
+        ("three", &[("shared.txt", Some("three\n"))]),
+    ];
+    let manual = FlowSettings {
+        mode: FlowMode::Manual,
+        ..FlowSettings::default()
+    };
+    let (mut real, id) = Real::with_flow(WRITERS, manual, |w| {
+        let mut ship = plain("ship", NodeKind::SourceControl, &["one"]);
+        ship.config.sc_action = SourceControlAction::Commit;
+        ship.config.prompt_template = "Summarise.".into();
+        ship.profile_id = Some(w.into());
+        // Held back, so that it joins after `ship` has.
+        let mut merge = joining(&["three"], ConflictPolicy::Ask);
+        merge.approval_required = true;
+        let writers = ["one", "three"].map(|n| agent(n, w, &[]));
+        writers.into_iter().chain([ship, merge]).collect()
+    });
+    real.rig.fake.script(
+        "ship",
+        vec![reporting(
+            r#"{"version":"PublishReport.v1","commit_message":"Add","title":"Add","body":"b"}"#,
+        )],
+    );
+    let waiting = |rig: &Rig, node: &str| {
+        let all = rig.store().approvals(&id).unwrap();
+        let mut pending = all
+            .into_iter()
+            .filter(|a| a.status == ApprovalStatus::Pending && a.node_id.as_deref() == Some(node));
+        pending.next().expect(node).id
+    };
+    // Both start from the base commit, before any of them is joined.
+    for node in ["one", "three"] {
+        let approval = waiting(&real.rig, node);
+        real.rig
+            .engine
+            .handle(Msg::Command(Command::Approve(approval)));
+    }
+    real.rig.pump();
+    let merge = waiting(&real.rig, "merge");
+    real.rig.send(Command::Approve(merge));
+    assert_eq!(state_of(&real.rig, &id), OPEN);
+    let branch = real.rig.run(&id).branch;
+    let tip = real.git(&["rev-parse", &branch]);
+
+    let writer_of_text = waiting(&real.rig, "ship");
+    real.rig.send(Command::Approve(writer_of_text));
+    assert_eq!(real.rig.node(&id, "ship").status, NodeStatus::Succeeded);
+    assert_eq!(real.git(&["rev-parse", &branch]), tip);
+
+    let folder = real.folder(&id);
+    apply(&folder, &[("shared.txt", Some("both\n"))]);
+    resolve(&mut real.rig, &id, ResolveHow::Continue);
+    assert_eq!(state_of(&real.rig, &id), DONE);
+    real.untouched();
+}
+
+#[test]
+fn a_retry_after_a_second_conflict_keeps_the_first_resolution() {
+    let (mut real, id) = Real::new(THREE, ConflictPolicy::Ask);
+    apply(&real.folder(&id), &[("shared.txt", Some("one two\n"))]);
+    resolve(&mut real.rig, &id, ResolveHow::Continue);
+    assert_eq!(state_of(&real.rig, &id), OPEN);
+    real.rig.send(Command::Retry {
+        run: id.clone(),
+        node: "merge".into(),
+    });
+    let next = real.rig.node(&id, "merge").conflict.unwrap();
+    assert!(next.branch.ends_with("/three-0"), "{next:?}");
+    assert_eq!(real.on_branch(&id, "shared.txt"), "one two");
+}
+
+#[test]
+fn a_resolver_the_client_cannot_hold_to_its_narrowed_profile_is_not_used() {
+    let mut rig = Rig::new();
+    let mut policy = rig.store().tool_policy().unwrap();
+    policy.network_mode = NetworkMode::Unrestricted;
+    // Codex has no rules for paths.
+    policy.denied_paths.clear();
+    rig.store().save_tool_policy(&policy).unwrap();
+    // Codex runs it as it is, but not without `git push` while it reaches the network.
+    let mut input = agent_input("Cody", "worker");
+    input.model_policy.provider = "codex".into();
+    input.model_policy.model = "default".into();
+    input.permissions.filesystem.write = true;
+    input.permissions.filesystem.delete = true;
+    input.permissions.network = NetworkMode::Unrestricted;
+    input.permissions.git.push = true;
+    let w = rig.store().create_agent(input).unwrap().id;
+    rig.fake.vcs.open_conflicts.store(1, Ordering::SeqCst);
+    let nodes = vec![
+        agent("one", &w, &[]),
+        agent("two", &w, &[]),
+        joining(&["one", "two"], ConflictPolicy::AgentAuto),
+    ];
+    let id = rig.start_with(nodes.clone(), vec![], automatic());
+    assert_eq!(state_of(&rig, &id), OPEN);
+    assert_eq!(rig.run(&id).totals.agent_runs, 2);
+    assert!(
+        crate::run::conflict_sides(&rig.run(&id), "merge")
+            .unwrap()
+            .resolvers
+            .is_empty()
+    );
+
+    // Chosen for the step, it is refused before anything runs.
+    let mut rig_nodes = nodes;
+    rig_nodes[2].config.conflict_profile_id = Some(w);
+    let task = rig.store().create_task(task_input("Do it")).unwrap();
+    let flow = rig
+        .store()
+        .create_flow(FlowInput {
+            name: "Chosen".into(),
+            description: String::new(),
+            nodes: rig_nodes,
+            rework_edges: vec![],
+            settings: automatic(),
+        })
+        .unwrap();
+    let refused = prepare(rig.store(), rig.fake.vcs(), &task.id, &flow.id).unwrap_err();
+    assert_eq!(refused, Error::Validation("permission_not_enforceable"));
+}
+
+#[test]
+fn a_resolver_loses_the_git_tools_its_narrowed_profile_may_not_have() {
+    let store = memory();
+    let mut input = agent_input("Gale", "worker");
+    input.permissions.filesystem.write = true;
+    input.permissions.guarded_shell = true;
+    input.permissions.git.commit = true;
+    let id = store.create_agent(input).unwrap().id;
+    let profile = store.agents().unwrap().remove(0);
+    let tool = |name: &str, command: &str| Tool {
+        id: name.into(),
+        name: name.into(),
+        description: String::new(),
+        command: command.into(),
+        enabled: true,
+        agent_ids: vec![id.clone()],
+    };
+    let mut policy = store.tool_policy().unwrap();
+    policy.tools = vec![tool("ci", "git commit -m x"), tool("t", "cargo test")];
+    let (narrowed, allowed) = crate::run::engine::resolver_profile(&profile, &policy);
+    assert_eq!(allowed.tools.len(), 1);
+    assert_eq!(allowed.tools[0].command, "cargo test");
+    let client = crate::run::agent::Client::for_provider("claude-code").unwrap();
+    assert_eq!(
+        crate::run::agent::runnable(client, &narrowed, &allowed),
+        Ok(())
+    );
 }

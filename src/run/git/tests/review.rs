@@ -82,6 +82,16 @@ fn remote_settings_in_the_repository_run_no_program_on_a_lookup_or_a_push() {
         fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/t-1-run-1"]),
         fx.sh(&["rev-parse", "refs/heads/saio/t-1-run-1"])
     );
+    // A commit that is no longer the tip is sent alone.
+    let branch = "refs/heads/saio/t-1-run-1";
+    let approved = fx.sh(&["rev-parse", branch]);
+    let later = fx.sh(&["commit-tree", "-p", &approved, "-m", "later", "HEAD^{tree}"]);
+    fx.sh(&["update-ref", branch, &later]);
+    fx.sh_in(&remote.0, &["update-ref", "-d", branch]);
+    fx.git
+        .push_commit("saio/t-1-run-1", &approved, false)
+        .unwrap();
+    assert_eq!(fx.sh_in(&remote.0, &["rev-parse", branch]), approved);
     assert!(!uploaded.exists(), "the repository ran its uploadpack");
     assert!(!received.exists(), "the repository ran its receivepack");
 }

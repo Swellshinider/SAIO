@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use super::approvals::pending;
 use super::vcs::{automatic, detail_of, writer};
 use super::*;
 use crate::run::publication;
@@ -391,4 +392,23 @@ fn two_commit_steps_each_reword_their_own_join_on_real_git() {
     let parents = git(&["log", "-1", "--format=%P", &run.branch]);
     assert_eq!(parents.split(' ').count(), 2);
     assert_eq!(git(&["show", &format!("{}:a.txt", run.branch)]), "build2");
+}
+
+#[test]
+fn a_push_approved_before_the_branch_moved_is_asked_again() {
+    let mut rig = Rig::new();
+    let mut sc = ship("ship", &["work"], SourceControlAction::Push);
+    sc.config.skip_approval = false;
+    let id = start(&mut rig, sc, automatic());
+    let first = pending(&rig, &id);
+    assert_eq!(first.action, ApprovalAction::Push);
+    new_commit(&rig);
+    rig.send(Command::Approve(first.id.clone()));
+    assert_eq!(rig.fake.vcs.pushes.load(Ordering::SeqCst), 0);
+    let again = pending(&rig, &id);
+    assert_eq!(again.action, ApprovalAction::Push);
+    assert_ne!(again.id, first.id);
+    rig.send(Command::Approve(again.id));
+    assert_eq!(rig.fake.vcs.pushes.load(Ordering::SeqCst), 1);
+    succeeded(&rig, &id);
 }

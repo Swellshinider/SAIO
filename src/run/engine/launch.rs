@@ -55,6 +55,8 @@ pub(in crate::run) enum Launch {
         force: bool,
         /// Ask whether a pull request exists, which needs `gh`.
         pull_request: bool,
+        /// Where the branch was when the push was approved: moved on, nothing is sent.
+        approved: Option<String>,
     },
     /// Replace the message of the merge commit a join made.
     Reword {
@@ -359,9 +361,12 @@ pub(in crate::run) fn execute(
             let drift = moved(&base)?;
             // Asked first: GitHub may delete a merged branch, which would look unpushed.
             let merged = merge && vcs.pull_request_merged(&branch)?;
+            // Read before the push is asked for, which is bound to it.
+            let head = (!merged).then(|| vcs.branch_head(&branch)).transpose()?;
             let pushed = merged || vcs.remote_has(&branch)?;
             let pull_request = merged || (look && pushed && vcs.pull_request_exists(&branch)?);
             Ok(Remote {
+                head,
                 drift,
                 pushed,
                 pull_request,
@@ -372,13 +377,20 @@ pub(in crate::run) fn execute(
             branch,
             force,
             pull_request,
+            approved,
         } => Outcome::Push((|| {
             if stopped() {
                 return Err("cancelled");
             }
             // Repeating it after an interruption must not push twice.
             if !vcs.remote_has(&branch)? {
-                vcs.push(&branch, force)?;
+                match &approved {
+                    Some(head) if vcs.branch_head(&branch)? != *head => {
+                        return Err(APPROVAL_MOVED);
+                    }
+                    Some(head) => vcs.push_commit(&branch, head, force)?,
+                    None => vcs.push(&branch, force)?,
+                }
             }
             let pr_exists = pull_request && vcs.pull_request_exists(&branch).unwrap_or(false);
             Ok(pr_exists)

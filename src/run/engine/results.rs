@@ -179,6 +179,12 @@ impl Engine {
                     return self.block(run, i, "tests_failed");
                 }
             }
+            // The branch moved after the push was approved: look again, and ask again.
+            Outcome::Push(Err(APPROVAL_MOVED)) => {
+                let node = flow_node(run, i)?;
+                self.stage_remote(run, &node, done.round);
+                return Ok(());
+            }
             // The tests could not run at all (a timeout, a crash). That is the
             // runtime failing, not the tests, so the node's failure action applies.
             Outcome::Tests(Err(code))
@@ -362,6 +368,7 @@ impl Engine {
         let instance = &mut state.agent_instances[index];
         instance.status = InstanceStatus::Finished;
         instance.stopped_at_limit = failure == Some(LIMIT);
+        instance.succeeded = failure.is_none();
         if !instance.stopped_at_limit {
             instance.checkpoint = None;
         }

@@ -218,3 +218,26 @@ fn a_join_reports_what_it_changed_only_when_asked_and_within_bounds() {
     assert!(text.starts_with("Modified a.rs +2 -1\n"));
     assert!(text.len() <= 64 * 1024 && text.len() > 64 * 1024 - 4);
 }
+
+#[test]
+fn skipping_a_partly_failed_writer_keeps_what_finished() {
+    let mut rig = Rig::new();
+    let w = writer(rig.store());
+    let mut build = super::vcs::instances(agent("build", &w, &[]), 4);
+    // One at a time, so each instance gets its own step of the script.
+    build.spawn.concurrency_cap = 1;
+    build.on_failure.action = FailureAction::AwaitDecision;
+    let failed = Step::Fail("client_failed");
+    let stopped = Step::Fail("limit_exceeded");
+    rig.fake.script("build", vec![ok(), failed, stopped, ok()]);
+    let nodes = vec![build, plain("merge", NodeKind::Integration, &["build"])];
+    let id = rig.start_with(nodes, vec![], automatic());
+    assert_eq!(rig.node(&id, "build").status, NodeStatus::Blocked);
+    rig.send(Command::Skip {
+        run: id.clone(),
+        node: "build".into(),
+    });
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let kept = [0, 3].map(|n| format!("saio/{id}/build-{n}"));
+    assert_eq!(rig.fake.vcs.tree("merge-0").merge, kept);
+}

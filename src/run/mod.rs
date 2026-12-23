@@ -310,6 +310,16 @@ pub trait Vcs: Send + Sync {
         Err("git_failed")
     }
     fn head(&self) -> std::result::Result<String, Failure>;
+    /// Pushes `commit`, which was the tip of `branch`, as that branch: what was joined since
+    /// stays behind.
+    fn push_commit(
+        &self,
+        branch: &str,
+        _commit: &str,
+        force: bool,
+    ) -> std::result::Result<(), Failure> {
+        self.push(branch, force)
+    }
     /// Makes the worktree, replacing a stale one of the same name. A conflict
     /// while merging fails with `merge_conflict` and leaves nothing half merged.
     fn worktree(&self, spec: &TreeSpec) -> std::result::Result<PathBuf, Failure>;
@@ -638,8 +648,10 @@ pub enum ResolveHow {
 }
 
 /// The state of the remote when the source control step reaches it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
+    /// Where the run branch is, unless its pull request is merged.
+    pub head: Option<String>,
     /// The project's `HEAD` is not the base commit.
     pub drift: bool,
     /// The run branch is on the remote at the same commit.

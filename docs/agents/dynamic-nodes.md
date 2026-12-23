@@ -141,7 +141,11 @@ how many of them run at once, so a node with more instances than its cap runs th
   `invalid_decision`) or a per-item node blocked for `too_many_items` or `no_plan_items` also
   starts over the step that made what could not be used (the planner or orchestrator, and for
   the per-item node the fan-out as well), when it finished or was skipped, so a new plan or
-  decision is made.
+  decision is made. A Loop blocked for `loop_too_many_items` or `loop_not_a_list` starts over
+  the steps its list reads, and the planner behind a fan-out among them.
+  - Every step on the way from what starts over to the blocked node starts over too, so an
+    approval in between is asked again, and an IF in between also decides again about what it
+    left out.
   - It is one transaction. The planner asks for its approval again if it needs one, and its
     retries, the budget and the limits apply as to any start. Any other block resets only the
     node.

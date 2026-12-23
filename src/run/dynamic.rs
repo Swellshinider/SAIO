@@ -464,7 +464,13 @@ pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
         }
         NodeKind::Loop if ["loop_too_many_items", "loop_not_a_list"].contains(&code) => {
             let read = super::expr::references(&node.config.loop_cfg.items_expr);
-            ids.extend(nodes.iter().filter(|n| read.contains(&n.id)));
+            for source in nodes.iter().filter(|n| read.contains(&n.id)) {
+                ids.push(source);
+                // A split only hands on its plan, so the plan is made again too.
+                if source.kind == NodeKind::DynamicFanout {
+                    ids.extend(plan_source(nodes, &run.profiles, &source.id));
+                }
+            }
         }
         NodeKind::Agent
             if node.spawn.policy == SpawnPolicy::PerPlanItem
@@ -477,7 +483,35 @@ pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
         }
         _ => {}
     }
-    ids.into_iter()
+    // What lies between a source and the blocked node starts over too, or the blocked one
+    // would start at once on the outputs that the reset emptied.
+    let before = super::engine::upstream(nodes, blocked);
+    let mut again: Vec<&str> = ids.iter().map(|n| n.id.as_str()).collect();
+    for source in &ids {
+        let after = super::engine::downstream(nodes, &source.id);
+        again.extend(
+            before
+                .iter()
+                .filter(|n| n.id != blocked && after.contains(&n.id))
+                .map(|n| n.id.as_str()),
+        );
+    }
+    // A condition that is evaluated again may choose the other way: what it left out before
+    // is decided again with it.
+    let conditions = nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Condition && again.contains(&n.id.as_str()));
+    let left: Vec<String> = conditions
+        .flat_map(|n| super::engine::downstream(nodes, &n.id))
+        .filter(|id| {
+            let reason = run.node(id).and_then(|s| s.skip_reason.as_deref());
+            matches!(reason, Some(NOT_CHOSEN | SOURCE_SKIPPED))
+        })
+        .collect();
+    again.extend(left.iter().map(String::as_str));
+    nodes
+        .iter()
+        .filter(|n| again.contains(&n.id.as_str()))
         .filter(|n| {
             run.node(&n.id)
                 .is_some_and(|s| matches!(s.status, NodeStatus::Succeeded | NodeStatus::Skipped))

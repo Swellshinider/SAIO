@@ -28,6 +28,7 @@ pub use controls::Refusal;
 use controls::destructive_rules;
 pub use controls::{
     Controls, controls, flow_controls, needs_review_report, runnable, safe_model, safe_session,
+    tool_git_allowed,
 };
 pub use output::Lines;
 #[cfg(test)]

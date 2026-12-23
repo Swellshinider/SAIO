@@ -44,6 +44,7 @@ mod revision;
 mod schedule;
 
 pub use conflicts::conflict_sides;
+pub(super) use conflicts::resolver_profile;
 pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
 use graph::{
@@ -65,6 +66,10 @@ pub(super) use publish_text::writer_profile;
 
 /// The failure of a client stopped for going over its turns or tool calls.
 const LIMIT: &str = "limit_exceeded";
+
+/// A push that found the branch moved since its approval. It asks again, so no step fails
+/// with it.
+const APPROVAL_MOVED: &str = "git_approval_stale";
 
 /// Failures that come from what was asked and not from a bad moment: the report did not fit
 /// (and the attempt was paid for), the client could not be started, found or trusted to be as

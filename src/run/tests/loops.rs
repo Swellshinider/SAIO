@@ -590,3 +590,105 @@ fn a_repeated_reader_and_tests_see_the_earlier_items_of_the_writers_after_them()
     assert_eq!(merges(&rig, &id, "look"), [vec![], vec!["a"]]);
     assert_eq!(merges(&rig, &id, "check"), [vec![], vec!["a"]]);
 }
+
+#[test]
+fn a_retry_makes_the_plan_again_through_the_steps_between() {
+    let bad = |items: &[&str]| reporting(&plan_of(items));
+    let approve = |rig: &mut Rig, id: &str| {
+        let approval = super::approvals::pending(rig, id);
+        rig.send(Command::Approve(approval.id));
+    };
+    let fanout = |id: &str, deps: &[&str]| plain(id, NodeKind::DynamicFanout, deps);
+    let gate = || plain("gate", NodeKind::HumanApproval, &["plan"]);
+    for (split, gated) in [(false, true), (true, true), (true, false)] {
+        for loops in [true, false] {
+            if !loops && !split {
+                continue;
+            }
+            let mut rig = Rig::new();
+            let p = planner(rig.store());
+            let w = writer(rig.store());
+            let mut nodes = vec![agent("plan", &p, &[])];
+            let mut last = "plan";
+            if gated {
+                nodes.push(gate());
+                last = "gate";
+            }
+            if split {
+                nodes.push(fanout("split", &[last]));
+                last = "split";
+            }
+            // Too long a list for the loop, or an empty one for the split.
+            let first: &[&str] = if loops {
+                let items = if split { "split.items" } else { "plan.items" };
+                let mut node = looped(&[last], &format!("{{{{{items}}}}}"), "build");
+                node.config.loop_cfg.max_iterations = 1;
+                nodes.push(node);
+                nodes.push(agent("build", &w, &["loop"]));
+                &["one", "two"]
+            } else {
+                &[]
+            };
+            rig.fake.script("plan", vec![bad(first), bad(&["one"])]);
+            let id = rig.start(nodes, vec![]);
+            if gated {
+                approve(&mut rig, &id);
+            }
+            let blocked = if loops { "loop" } else { "split" };
+            assert_eq!(rig.node(&id, blocked).status, NodeStatus::Blocked);
+            rig.send(Command::Retry {
+                run: id.clone(),
+                node: blocked.into(),
+            });
+            if gated {
+                approve(&mut rig, &id);
+            }
+            assert_eq!(rig.run(&id).status, RunStatus::Succeeded, "{split} {gated}");
+        }
+    }
+}
+
+#[test]
+fn a_condition_between_that_flips_on_retry_decides_both_branches_again() {
+    let mut rig = Rig::new();
+    let p = planner(rig.store());
+    let w = writer(rig.store());
+    let mut pick = plain("pick", NodeKind::Condition, &["plan"]);
+    let branch = |when: &str, target: &str| ConditionBranch {
+        label: when.into(),
+        when: when.into(),
+        target: target.into(),
+        max_loops: None,
+    };
+    pick.config.condition = ConditionConfig {
+        mode: ConditionMode::Rule,
+        rule: ConditionRule::Expression,
+        criteria: String::new(),
+        expression: "plan.items.length == 2".into(),
+        branches: vec![branch("true", "loop"), branch("false", "other")],
+    };
+    let mut repeat = looped(&["pick"], "{{plan.items}}", "build");
+    repeat.config.loop_cfg.max_iterations = 1;
+    let nodes = vec![
+        agent("plan", &p, &[]),
+        pick,
+        repeat,
+        agent("build", &w, &["loop"]),
+        agent("other", &w, &["pick"]),
+    ];
+    rig.fake.script(
+        "plan",
+        vec![
+            reporting(&plan_of(&["one", "two"])),
+            reporting(&plan_of(&["one"])),
+        ],
+    );
+    let id = rig.start(nodes, vec![]);
+    assert_eq!(rig.node(&id, "loop").status, NodeStatus::Blocked);
+    rig.send(Command::Retry {
+        run: id.clone(),
+        node: "loop".into(),
+    });
+    assert_eq!(rig.node(&id, "other").status, NodeStatus::Succeeded);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+}

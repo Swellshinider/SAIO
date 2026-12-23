@@ -104,7 +104,7 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Loop | Repeats the steps from `target_node` on once per item of a list of at most `max_iterations` (`1..=500`) items, one item at a time, then exposes `results`, `items` and `count`. See [Loops](dynamic-nodes.md#loops). |
 | File | Reads, writes, or lists JSON, CSV/TSV, TXT, and MD files inside the project/workspace subject to `denied_paths` and `FileOutputPolicy`. |
 | Transform | Runs pure structured data operations (`ParseJson`, `ParseCsv`, `FormatJson`, `FormatCsv`, `Filter`, `MapFields`, `Template`, `Aggregate`). |
-| Command | Runs an argv command inside the workspace against `ToolPolicy::denied_commands` and taint-checked arguments. |
+| Command | Runs an argv command inside the workspace against `ToolPolicy::denied_commands` and taint-checked arguments. A file name from a File list that starts with `-` is refused as one (`untrusted_input`). |
 | HttpRequest | Sends an HTTP request through `ureq` to an authorized `ProjectDestination` with no redirects, a 2 MiB response bound, and redacted headers/body. |
 | GitHub | Runs GitHub CLI (`gh`) operations for issues, comments, branches, pull requests, CI checks, and merges. |
 | DiscordWebhook | Formats a redacted message (up to 2000 characters) and posts it to a project-scoped `https://discord.com/api/webhooks/` URL resolved from `SecretStore`. |
@@ -172,7 +172,11 @@ succeeds. The default, `all`, waits for every one.
 - **Failure.**
   - `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks, `Block` stops
     the node and the run waits for the operator, and `AwaitDecision` also lets the operator skip
-    the node.
+    the node. The work of a skipped writer's instances that finished successfully is still
+    joined, and what a failed or limit-stopped one left is not.
+    Inside a loop, once the item ends, a success that follows a failed instance of the same item
+    is not kept, and a branch that holds an earlier item's work keeps what a limit stop committed
+    on it.
   - The operator can always retry a blocked node, which starts it fresh, or cancel the run.
   - An agent stopped at its turn or tool call limit is never retried automatically, and its
     limit can be [extended](agent-execution.md#limits-and-cost) instead.
@@ -231,6 +235,11 @@ merge approvals, and the approval of a step set to ask before it starts expire a
 step's `expiry_hours` when it is set. An approval that passes its expiry is treated as
 rejected. An approval
 that is withdrawn (the run ended or was interrupted) is recorded in the event trail.
+
+A push approval is bound to the commit the run branch was at when it was asked for. If the
+branch has moved by the time of the push, nothing is sent and the step asks again, once for
+each move. The push sends that commit, so what is joined while it runs stays behind. A step
+that skips approvals pushes the branch as it is.
 
 A rejection blocks the node. The operator can then retry it, which asks again, or cancel the
 run. A rejected or expired `review_conflict` goes back to the [open conflict](#merge-conflicts).
@@ -425,7 +434,8 @@ after. A node that starts again starts without them.
       line of at most 200 characters, and cuts the body at 8 KiB. `SAIO run <id>` follows the body.
     - The message replaces SAIO's on the merge commit the step's own join made, keeping its
       tree and parents, while that commit is the tip of the run branch, no other branch has it
-      and no push of the run was started since or is waiting in another step. Otherwise the text
+      no push of the run was started since or is waiting in another step, and no join has an open
+      conflict. Otherwise the text
       serves the pull request only,
       and a `commit` or `push` step with nothing new to commit runs no agent. Commits are never
       squashed.
@@ -534,10 +544,13 @@ join over, dropping the edits, and `Skip` and `Cancel` leave the conflict behind
 The step's `conflict_profile_id` counts only while the step joins and `on_conflict` is not
 `ask`; the editor drops it otherwise. The agent is the one the operator picks, else that one, else the
 profile of the step whose branch conflicted. It has to be one of the run's agents and able to
-change files (`conflict_no_agent`, also at start for a `conflict_profile_id` that cannot). It counts as an agent run, under the budget, concurrency,
+change files, on a client that can hold it to the permissions a resolver gets (below). A
+`conflict_profile_id` that cannot is refused at start (`conflict_no_agent`,
+`permission_not_enforceable`), a profile picked at the conflict with `conflict_no_agent`, and a
+step's profile that cannot is not the default, so the conflict waits for the operator. It counts as an agent run, under the budget, concurrency,
 time and turn limits. With no agent run left the conflict stays open for the operator
 (`budget_exceeded`). It runs in the open worktree with a free-form answer, no questions and no
-Git permission, and its prompt holds the conflicted files and the reports of both sides as
+Git permission beyond reading (tools of the project that need more are left out), and its prompt holds the conflicted files and the reports of both sides as
 delimited data. A failed or stopped agent leaves the conflict open. Its edits stay in the
 folder.
 
@@ -552,7 +565,9 @@ A file with no markers (changed on one side and deleted on the other, or binary)
 it is in the folder: present is kept, absent is deleted. From an agent it counts only when it
 changed, deleted or staged the file. Otherwise the step is blocked with `conflict_unresolved`.
 SAIO then stages the conflicted files, commits the merge as `SAIO` and merges what is left,
-which can conflict again. The event is `conflict_resolved`, and the step goes on as after a
+which can conflict again. From the first concluded merge on, the run branch holds what was
+resolved: `Retry` of a later conflict goes on from it, and it stays there if the step is skipped.
+The event is `conflict_resolved`, and the step goes on as after a
 clean join. A commit made but not recorded, for example because the app closed, is recognised
 and not made twice.
 

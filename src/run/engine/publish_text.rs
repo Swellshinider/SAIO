@@ -199,10 +199,12 @@ impl Engine {
         if self.run_tree_busy(run) {
             return Ok(false);
         }
+        // Moving the branch under an open conflict would leave it impossible to conclude.
+        let conflicted = run.nodes.iter().any(|n| n.conflict.is_some());
         let publishing = &run.nodes[i].publishing;
         match (&publishing.reword, &publishing.text) {
             // Another step's push may hold the commit already: it stays as it is.
-            (Some(commit), Some(text)) if !Self::pushing_elsewhere(run, i) => {
+            (Some(commit), Some(text)) if !conflicted && !Self::pushing_elsewhere(run, i) => {
                 let launch = Launch::Reword {
                     branch: run.branch.clone(),
                     commit: commit.clone(),

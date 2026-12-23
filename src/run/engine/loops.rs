@@ -142,6 +142,14 @@ fn begin_pass(run: &mut Run, node: &FlowNode) {
             if state.status == NodeStatus::Succeeded && !beaten.contains(&state.node_id) {
                 state.loop_instances = state.loop_instances.max(state.instances);
             }
+            // A step the operator skipped keeps what finished.
+            // ponytail: a count, so with several instances a success after a failed one is
+            // dropped when the item ends; a set of instances would keep it.
+            let skipped = state.status == NodeStatus::Skipped && state.skip_reason.is_none();
+            if skipped && !beaten.contains(&state.node_id) {
+                let done = state.agent_instances.iter().take_while(|a| a.succeeded);
+                state.loop_instances = state.loop_instances.max(done.count() as u32);
+            }
             state.reset();
         }
     }

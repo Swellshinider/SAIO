@@ -421,14 +421,26 @@ pub(super) fn writer_branches(run: &Run, id: &str) -> Vec<String> {
         };
         // A step that only served the losing side of a race keeps what earlier items did.
         let lost = beaten.contains(&node.id);
-        let instances = run.node(&node.id).map_or(0, |n| match n.status {
+        let state = run.node(&node.id);
+        let instances = state.map_or(0, |n| match n.status {
             NodeStatus::Succeeded if lost => n.loop_instances,
             NodeStatus::Succeeded => n.instances.max(n.loop_instances),
             NodeStatus::Skipped if !loop_left_out() => n.loop_instances,
             _ => 0,
         });
+        // A step the operator skipped also has what its successful instances did.
+        let finished = state
+            .filter(|n| n.status == NodeStatus::Skipped && n.skip_reason.is_none())
+            .filter(|_| !lost && !loop_left_out())
+            .map_or(&[][..], |n| &n.agent_instances);
         if writer {
-            branches.extend((0..instances).map(|n| worker_branch(&run.id, &node.id, n)));
+            let done = |n: &u32| finished.get(*n as usize).is_some_and(|a| a.succeeded);
+            let all = instances.max(finished.len() as u32);
+            branches.extend(
+                (0..all)
+                    .filter(|n| *n < instances || done(n))
+                    .map(|n| worker_branch(&run.id, &node.id, n)),
+            );
         }
     }
     branches

@@ -73,7 +73,8 @@ pub fn execute_file_node(
 ) -> Result<(BTreeMap<String, TypedValue>, Vec<PendingFileWrite>), &'static str> {
     let mut outputs = BTreeMap::new();
     let mut changes = Vec::new();
-    let (rel, _) = render_template(cfg.path.trim(), ctx, SinkKind::UrlOrPath)?;
+    // The path handed on is as trusted as what it was made of.
+    let (rel, rel_taint) = render_template(cfg.path.trim(), ctx, SinkKind::UrlOrPath)?;
 
     match cfg.op {
         FileOp::List => {
@@ -106,7 +107,7 @@ pub fn execute_file_node(
             files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             outputs.insert(
                 "files".into(),
-                TypedValue::new(ValueType::List, Value::Array(files), Taint::Trusted),
+                TypedValue::new(ValueType::List, Value::Array(files), Taint::Listed),
             );
         }
         FileOp::Read => {
@@ -145,7 +146,7 @@ pub fn execute_file_node(
             );
             outputs.insert(
                 "path".into(),
-                TypedValue::new(ValueType::File, Value::String(rel), Taint::Trusted),
+                TypedValue::new(ValueType::File, Value::String(rel), rel_taint),
             );
         }
         FileOp::Write => {
@@ -190,9 +191,47 @@ pub fn execute_file_node(
             );
             outputs.insert(
                 "path".into(),
-                TypedValue::new(ValueType::File, Value::String(rel), Taint::Trusted),
+                TypedValue::new(ValueType::File, Value::String(rel), rel_taint),
             );
         }
     }
     Ok((outputs, changes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    #[test]
+    fn a_listed_file_name_is_never_read_as_an_option() {
+        let dir = Scratch::new("listed");
+        for name in ["--delete", "notes.txt"] {
+            fs::write(dir.0.join(name), "x").unwrap();
+        }
+        let cfg = FileNodeConfig {
+            op: FileOp::List,
+            ..FileNodeConfig::default()
+        };
+        let none = ExprContext::default();
+        let (outputs, _) = execute_file_node(
+            &dir.0,
+            "run",
+            "list",
+            &cfg,
+            FileOutputPolicy::default(),
+            &[],
+            &none,
+        )
+        .unwrap();
+        let ctx = ExprContext::from_maps([("list".to_owned(), outputs)].into(), BTreeMap::new());
+        let arg = |template| render_template(template, &ctx, SinkKind::CommandArg).map(|r| r.0);
+        assert_eq!(arg("{{list.files[0]}}"), Err("untrusted_input"));
+        assert_eq!(arg("{{list.files}}"), Err("untrusted_input"));
+        assert_eq!(arg("{{list.files[1]}}"), Ok("notes.txt".into()));
+        assert_eq!(
+            arg("--file={{list.files[0]}}"),
+            Ok("--file=--delete".into())
+        );
+    }
 }
