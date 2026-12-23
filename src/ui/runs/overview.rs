@@ -83,7 +83,7 @@ pub(super) fn render_overview(
         let failure_text = node
             .failure
             .as_deref()
-            .map(|code| lookup(locale, "runs.code", code));
+            .map(|code| super::conflict::failure_text(locale, node, code));
 
         let root_pick = root.to_path_buf();
         let node_id_pick = node.node_id.clone();
@@ -148,6 +148,7 @@ pub(super) fn render_overview(
             let root_retry = root.to_path_buf();
             let run_id_retry = run.id.clone();
             let node_id_retry = node.node_id.clone();
+            let conflicted = node.conflict.is_some();
             actions_row = actions_row.child(
                 Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
                     .secondary()
@@ -155,15 +156,13 @@ pub(super) fn render_overview(
                     .icon(theme::icon::REFRESH)
                     .label(locale.text("runs.action.retry").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_retry,
-                            Act::Send(Command::Retry {
-                                run: run_id_retry.clone(),
-                                node: node_id_retry.clone(),
-                            }),
-                            cx,
-                        );
+                        let (run, node) = (run_id_retry.clone(), node_id_retry.clone());
+                        let act = if conflicted {
+                            Act::AskDrop(run, node, false)
+                        } else {
+                            Act::Send(Command::Retry { run, node })
+                        };
+                        dispatch_act(app, &root_retry, act, cx);
                     })),
             );
         }
@@ -172,21 +171,20 @@ pub(super) fn render_overview(
             let root_skip = root.to_path_buf();
             let run_id_skip = run.id.clone();
             let node_id_skip = node.node_id.clone();
+            let conflicted = node.conflict.is_some();
             actions_row = actions_row.child(
                 Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
                     .ghost()
                     .xsmall()
                     .label(locale.text("runs.action.skip").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_skip,
-                            Act::Send(Command::Skip {
-                                run: run_id_skip.clone(),
-                                node: node_id_skip.clone(),
-                            }),
-                            cx,
-                        );
+                        let (run, node) = (run_id_skip.clone(), node_id_skip.clone());
+                        let act = if conflicted {
+                            Act::AskDrop(run, node, true)
+                        } else {
+                            Act::Send(Command::Skip { run, node })
+                        };
+                        dispatch_act(app, &root_skip, act, cx);
                     })),
             );
         }

@@ -9,7 +9,11 @@ use super::*;
 /// inside its column and vertically centered across all stages.
 pub fn auto_layout(nodes: &[FlowNode]) -> BTreeMap<String, [f32; 2]> {
     let mut layout = BTreeMap::new();
-    let grouped = stages(nodes);
+    let mut grouped = stages(nodes);
+    // What leaves by the port below a card goes under the rest of its column.
+    for stage in &mut grouped {
+        stage.sort_by_key(|id| nodes.iter().any(|from| from_below(nodes, from, id)));
+    }
     if grouped.is_empty() {
         return layout;
     }
@@ -50,6 +54,13 @@ pub fn auto_layout(nodes: &[FlowNode]) -> BTreeMap<String, [f32; 2]> {
     layout
 }
 
+fn from_below(nodes: &[FlowNode], from: &FlowNode, to: &str) -> bool {
+    leaves_below(from, to)
+        && nodes
+            .iter()
+            .any(|n| n.id == to && n.depends_on.contains(&from.id))
+}
+
 /// Returns `true` when two axis-aligned rectangles overlap with positive area.
 pub(super) fn rects_overlap(a: Rect2, b: Rect2) -> bool {
     a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
@@ -66,10 +77,12 @@ pub(super) fn pill_metrics(text: &str, zoom: f32) -> (Pt, f32, f32, f32) {
     (Pt::new(width, height), font, px_h, py_v)
 }
 
-/// Places a rework arc label pill strictly above the Bezier apex so the dashed curve never
+/// Places a rework arc label pill on the outer side of the Bezier apex so the dashed curve never
 /// crosses through the badge text at any zoom level.
-pub(super) fn place_rework_badge_screen(anchor_screen: Pt, pill_size: Pt) -> Pt {
-    Pt::new(anchor_screen.x, anchor_screen.y - pill_size.y * 0.5 - 6.0)
+pub(super) fn place_rework_badge_screen(anchor_screen: Pt, pill_size: Pt, below: bool) -> Pt {
+    let away = pill_size.y * 0.5 + 6.0;
+    let side = if below { away } else { -away };
+    Pt::new(anchor_screen.x, anchor_screen.y + side)
 }
 
 /// Places an edge label pill at `anchor_screen` if it clears all cards and previously placed
@@ -187,14 +200,6 @@ pub fn port_pos(card: Rect2, output: bool) -> Pt {
     }
 }
 
-pub(super) fn port_pos_kind(kind: NodeKind, card: Rect2, output: bool) -> Pt {
-    if output {
-        shapes::output_port(kind, card)
-    } else {
-        shapes::input_port(kind, card)
-    }
-}
-
 #[cfg(test)]
 pub fn drop_target<'a>(
     cards: &'a [(String, Rect2)],
@@ -241,9 +246,16 @@ pub(super) fn drop_target_typed<'a>(
         })
 }
 
-pub(super) fn curve(from: Pt, to: Pt) -> [Pt; 4] {
+/// The curve of an arrow into the left side of a card, leaving the right side of another one or,
+/// when `below`, its bottom.
+pub(super) fn curve(from: Pt, to: Pt, below: bool) -> [Pt; 4] {
     let reach = Pt::new(((to.x - from.x).abs() * 0.5).max(40.0), 0.0);
-    [from, from.add(reach), to.sub(reach), to]
+    let start = if below {
+        Pt::new(0.0, ((to.y - from.y).abs() * 0.5).max(40.0))
+    } else {
+        reach
+    };
+    [from, from.add(start), to.sub(reach), to]
 }
 
 /// Top-anchored cubic Bézier arc for rework loops, rising cleanly above both nodes and any
@@ -253,6 +265,15 @@ pub(super) fn arc_top_with_clearance(from: Pt, to: Pt, clearance_y: f32) -> [Pt;
     let lift = 72.0 + (dx * 0.14).min(96.0);
     let top_y = from.y.min(to.y).min(clearance_y) - lift;
     [from, Pt::new(from.x, top_y), Pt::new(to.x, top_y), to]
+}
+
+/// The curve of a rework arc, above the cards or, when it leaves by the port below, under them.
+pub(super) fn arc_curve(arc: &ReworkArc) -> [Pt; 4] {
+    if !arc.below {
+        return arc_top_with_clearance(arc.from, arc.to, arc.clearance_y);
+    }
+    let flip = |p: Pt| Pt::new(p.x, -p.y);
+    arc_top_with_clearance(flip(arc.from), flip(arc.to), -arc.clearance_y).map(flip)
 }
 
 #[cfg(test)]
@@ -284,10 +305,18 @@ fn distance_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
     p.distance(a.add(ab.scale(t)))
 }
 
-pub fn edge_hit(from: Pt, to: Pt, pointer: Pt, zoom: f32) -> bool {
-    sample(&curve(from, to), 16)
+pub(super) fn edge_hit(edge: &DepEdge, pointer: Pt, zoom: f32) -> bool {
+    sample(&curve(edge.from, edge.to, edge.below), 16)
         .windows(2)
         .any(|w| distance_to_segment(pointer, w[0], w[1]) <= EDGE_REACH / zoom)
+}
+
+/// The arrow under `pointer`, as the steps it joins.
+pub(super) fn edge_at(form: &FlowForm, pointer: Pt, zoom: f32) -> Option<(String, String)> {
+    dependency_edges(form, &card_rects(form))
+        .into_iter()
+        .find(|edge| edge_hit(edge, pointer, zoom))
+        .map(|edge| (edge.from_id, edge.to_id))
 }
 
 pub fn cycle_edges(issues: &[FlowIssue]) -> HashSet<(String, String)> {
@@ -334,6 +363,15 @@ pub fn mermaid(form: &FlowForm) -> String {
                 continue;
             };
             let src = &form.nodes[from].node;
+            if src.kind == NodeKind::Loop {
+                let side = if leaves_below(src, &nf.node.id) {
+                    "after"
+                } else {
+                    "each item"
+                };
+                out += &format!("    n{from} -->|{side}| n{to}\n");
+                continue;
+            }
             let branch_label = (src.kind == NodeKind::Condition)
                 .then(|| {
                     let labels: Vec<&str> = src
@@ -416,80 +454,144 @@ pub(super) fn node_kinds_index(form: &FlowForm) -> HashMap<&str, NodeKind> {
         .collect()
 }
 
-pub(super) fn dependency_edges(
-    form: &FlowForm,
-    cards: &[(String, Rect2)],
-) -> Vec<(String, String, Pt, Pt)> {
+/// The arrow of one dependency, from the card it leaves to the card it enters.
+#[derive(Clone, Debug)]
+pub(super) struct DepEdge {
+    pub(super) from_id: String,
+    pub(super) to_id: String,
+    pub(super) from: Pt,
+    pub(super) to: Pt,
+    pub(super) below: bool,
+}
+
+pub(super) fn dependency_edges(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<DepEdge> {
     let index = card_index(cards);
-    let kinds = node_kinds_index(form);
+    let by_id: HashMap<&str, &FlowNode> = form
+        .nodes
+        .iter()
+        .map(|n| (n.node.id.as_str(), &n.node))
+        .collect();
     let mut out = Vec::new();
-    for node in &form.nodes {
-        for dep in &node.node.depends_on {
-            if let (Some(from), Some(to)) =
-                (index.get(dep.as_str()), index.get(node.node.id.as_str()))
-            {
-                let from_kind = kinds.get(dep.as_str()).copied().unwrap_or(NodeKind::Agent);
-                out.push((
-                    dep.clone(),
-                    node.node.id.clone(),
-                    port_pos_kind(from_kind, *from, true),
-                    port_pos_kind(node.node.kind, *to, false),
-                ));
+    for NodeForm { node, .. } in &form.nodes {
+        for dep in &node.depends_on {
+            if let (Some(source), Some(from), Some(to)) = (
+                by_id.get(dep.as_str()),
+                index.get(dep.as_str()),
+                index.get(node.id.as_str()),
+            ) {
+                let below = leaves_below(source, &node.id);
+                out.push(DepEdge {
+                    from_id: dep.clone(),
+                    to_id: node.id.clone(),
+                    from: exit_point(source.kind, *from, below),
+                    to: shapes::input_port(node.kind, *to),
+                    below,
+                });
             }
         }
     }
     out
 }
 
-/// Rework arc painted as a dashed top-anchored curve with an apex badge.
+/// Where on the card an arrow starts: its right side or its bottom.
+pub(super) fn exit_point(kind: NodeKind, card: Rect2, below: bool) -> Pt {
+    if below {
+        shapes::bottom_port(card)
+    } else {
+        shapes::output_port(kind, card)
+    }
+}
+
+/// A way back painted as a dashed curve with an apex badge: a rework loop, or a loop step
+/// going on to its next item.
 #[derive(Clone, Debug)]
 pub(super) struct ReworkArc {
     pub(super) from: Pt,
     pub(super) to: Pt,
     pub(super) clearance_y: f32,
+    /// Whether the arc runs under the cards instead of over them.
+    pub(super) below: bool,
     pub(super) label: String,
     pub(super) tone: Tone,
 }
 
-fn clearance_between(from: Pt, to: Pt, cards: &[(String, Rect2)]) -> f32 {
-    let (min_x, max_x) = (from.x.min(to.x), from.x.max(to.x));
-    cards
-        .iter()
-        .filter(|(_, r)| r.max.x >= min_x && r.min.x <= max_x)
-        .map(|(_, r)| r.min.y)
-        .fold(from.y.min(to.y), f32::min)
+impl ReworkArc {
+    /// The arc from card `a` to card `b`, clear of the cards between them.
+    fn between(
+        (a, b): (Rect2, Rect2),
+        cards: &[(String, Rect2)],
+        below: bool,
+        label: String,
+        tone: Tone,
+    ) -> Self {
+        let anchor = if below {
+            shapes::bottom_port
+        } else {
+            shapes::top_port
+        };
+        let (from, to) = (anchor(a), anchor(b));
+        let (min_x, max_x) = (from.x.min(to.x), from.x.max(to.x));
+        let between = cards
+            .iter()
+            .filter(|(_, r)| r.max.x >= min_x && r.min.x <= max_x);
+        let clearance_y = if below {
+            between
+                .map(|(_, r)| r.max.y)
+                .fold(from.y.max(to.y), f32::max)
+        } else {
+            between
+                .map(|(_, r)| r.min.y)
+                .fold(from.y.min(to.y), f32::min)
+        };
+        Self {
+            from,
+            to,
+            clearance_y,
+            below,
+            label,
+            tone,
+        }
+    }
 }
 
-/// Rework arcs from both flow-level `ReworkEdge`s and ancestor-targeting `Condition` branches.
-pub(super) fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<ReworkArc> {
+/// The ways back of a workflow: its `ReworkEdge`s, the `Condition` branches that go to an earlier
+/// step, and each loop going on to its next item.
+pub(super) fn rework_arcs(
+    form: &FlowForm,
+    cards: &[(String, Rect2)],
+    loc: Locale,
+) -> Vec<ReworkArc> {
     let index = card_index(cards);
+    let pair = |from: &str, to: &str| Some((*index.get(from)?, *index.get(to)?));
     let mut out: Vec<ReworkArc> = form
         .edges
         .iter()
         .filter_map(|e| {
-            let from = shapes::top_port(*index.get(e.from.as_str())?);
-            let to = shapes::top_port(*index.get(e.to.as_str())?);
-            Some(ReworkArc {
-                clearance_y: clearance_between(from, to, cards),
-                from,
-                to,
-                label: format!("\u{d7}{}", e.max_loops),
-                tone: Tone::Neutral,
-            })
+            let label = format!("\u{d7}{}", e.max_loops);
+            let ends = pair(&e.from, &e.to)?;
+            Some(ReworkArc::between(ends, cards, false, label, Tone::Neutral))
         })
         .collect();
     for rw in super::super::handoff::condition_rework_loops(form) {
-        if let (Some(from_r), Some(to_r)) = (index.get(rw.from.as_str()), index.get(rw.to.as_str()))
-        {
-            let from = shapes::top_port(*from_r);
-            let to = shapes::top_port(*to_r);
-            out.push(ReworkArc {
-                clearance_y: clearance_between(from, to, cards),
-                from,
-                to,
-                label: format!("\u{21ba} {} \u{d7}{}", rw.label, rw.max_loops),
-                tone: Tone::Warning,
-            });
+        if let Some(ends) = pair(&rw.from, &rw.to) {
+            let label = format!("\u{21ba} {} \u{d7}{}", rw.label, rw.max_loops);
+            let tone = Tone::Warning;
+            out.push(ReworkArc::between(ends, cards, rw.below, label, tone));
+        }
+    }
+    let nodes = form.flow_nodes();
+    for owner in &nodes {
+        let body = loops::body(&nodes, owner);
+        let goes_on = |id: &String| {
+            nodes
+                .iter()
+                .any(|n| body.contains(&n.id) && n.depends_on.contains(id))
+        };
+        for last in body.iter().filter(|id| !goes_on(id)) {
+            if let Some(ends) = pair(last, &owner.id) {
+                let label = loc.text("workflows.canvas.next_item").to_owned();
+                out.push(ReworkArc::between(ends, cards, false, label, Tone::Info));
+            }
         }
     }
     out
@@ -503,15 +605,16 @@ type EdgeDecorations = (
 /// Computes midpoint pill badges and edge tones in a single pass over `handoff::edge_label`.
 pub(super) fn edge_decorations(
     form: &FlowForm,
-    edges: &[(String, String, Pt, Pt)],
+    edges: &[DepEdge],
     agents: &[AgentProfile],
     loc: Locale,
 ) -> EdgeDecorations {
     let mut badges = Vec::new();
     let mut tones = HashMap::new();
-    for (from_id, to_id, from_pt, to_pt) in edges {
+    for edge in edges {
+        let (from_id, to_id) = (&edge.from_id, &edge.to_id);
         if let Some(badge) = super::super::handoff::edge_label(form, from_id, to_id, agents, loc) {
-            let mid = sample(&curve(*from_pt, *to_pt), 2)[1];
+            let mid = sample(&curve(edge.from, edge.to, edge.below), 2)[1];
             tones.insert((from_id.clone(), to_id.clone()), badge.tone);
             badges.push((mid, badge));
         }
@@ -524,7 +627,7 @@ pub(super) fn edge_decorations(
 pub(super) struct Geometry {
     pub(super) key: GeometryKey,
     pub(super) cards: Rc<Vec<(String, Rect2)>>,
-    pub(super) edges: Rc<Vec<(String, String, Pt, Pt)>>,
+    pub(super) edges: Rc<Vec<DepEdge>>,
     pub(super) edge_badges: Rc<Vec<(Pt, super::super::handoff::EdgeBadge)>>,
     pub(super) edge_tones: Rc<HashMap<(String, String), Tone>>,
     pub(super) rework: Rc<Vec<ReworkArc>>,
@@ -556,7 +659,7 @@ impl Geometry {
             edges: Rc::new(edges),
             edge_badges: Rc::new(badges),
             edge_tones: Rc::new(tones),
-            rework: Rc::new(rework_arcs(form, &cards)),
+            rework: Rc::new(rework_arcs(form, &cards, key.2)),
             cycles: Rc::new(cycle_edges(issues)),
             metas: Rc::new(
                 form.nodes
@@ -571,151 +674,6 @@ impl Geometry {
 }
 
 #[derive(Clone)]
-pub(super) struct AddItem {
-    pub(super) label: String,
-    pub(super) kind: NodeKind,
-    pub(super) profile: Option<String>,
-    pub(super) agent: Option<AgentProfile>,
-}
-
-#[derive(Clone)]
-pub(super) struct AddGroup {
-    pub(super) title: String,
-    pub(super) items: Vec<AddItem>,
-}
-
-pub(super) fn add_groups(agents: &[AgentProfile], loc: Locale) -> Vec<AddGroup> {
-    let mut agent_items: Vec<AddItem> = agents
-        .iter()
-        .filter(|a| a.enabled)
-        .map(|a| AddItem {
-            label: loc.format("workflows.canvas.add_agent", &[("name", &a.name)]),
-            kind: NodeKind::Agent,
-            profile: Some(a.id.clone()),
-            agent: Some(a.clone()),
-        })
-        .collect();
-    agent_items.push(AddItem {
-        label: loc.text("workflows.canvas.no_profile").to_owned(),
-        kind: NodeKind::Agent,
-        profile: None,
-        agent: None,
-    });
-
-    let flow_items = vec![
-        AddItem {
-            label: loc.text("workflows.kind.condition").to_owned(),
-            kind: NodeKind::Condition,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.loop").to_owned(),
-            kind: NodeKind::Loop,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.human_approval").to_owned(),
-            kind: NodeKind::HumanApproval,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.dynamic_fanout").to_owned(),
-            kind: NodeKind::DynamicFanout,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.join").to_owned(),
-            kind: NodeKind::Join,
-            profile: None,
-            agent: None,
-        },
-    ];
-
-    let data_items = vec![
-        AddItem {
-            label: loc.text("workflows.kind.file").to_owned(),
-            kind: NodeKind::File,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.transform").to_owned(),
-            kind: NodeKind::Transform,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.command").to_owned(),
-            kind: NodeKind::Command,
-            profile: None,
-            agent: None,
-        },
-    ];
-
-    let git_test_items = vec![
-        AddItem {
-            label: loc.text("workflows.kind.test_pipeline").to_owned(),
-            kind: NodeKind::TestPipeline,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.http_request").to_owned(),
-            kind: NodeKind::HttpRequest,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.github").to_owned(),
-            kind: NodeKind::GitHub,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.kind.discord_webhook").to_owned(),
-            kind: NodeKind::DiscordWebhook,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.add.integration").to_owned(),
-            kind: NodeKind::Integration,
-            profile: None,
-            agent: None,
-        },
-        AddItem {
-            label: loc.text("workflows.add.source_control").to_owned(),
-            kind: NodeKind::SourceControl,
-            profile: None,
-            agent: None,
-        },
-    ];
-
-    vec![
-        AddGroup {
-            title: loc.text("workflows.add_group.agents").to_owned(),
-            items: agent_items,
-        },
-        AddGroup {
-            title: loc.text("workflows.add_group.flow").to_owned(),
-            items: flow_items,
-        },
-        AddGroup {
-            title: loc.text("workflows.catalog.data").to_owned(),
-            items: data_items,
-        },
-        AddGroup {
-            title: loc.text("workflows.add_group.git_tests").to_owned(),
-            items: git_test_items,
-        },
-    ]
-}
-
-#[derive(Clone)]
 pub(super) struct CardMeta {
     pub(super) id: String,
     pub(super) kind: NodeKind,
@@ -723,10 +681,62 @@ pub(super) struct CardMeta {
     pub(super) kind_label: String,
     pub(super) spawn: Option<String>,
     pub(super) has_step_instructions: bool,
+    /// It starts on the first of its connections to finish.
+    pub(super) starts_first: bool,
     pub(super) hint: Option<String>,
     pub(super) worst: Option<Severity>,
     pub(super) issues: usize,
     pub(super) tip: String,
+    pub(super) ports: Vec<CardPort>,
+}
+
+/// One way out of a card.
+#[derive(Clone)]
+pub(super) struct CardPort {
+    pub(super) port: Port,
+    pub(super) below: bool,
+    /// What it is for, on a card with two of them.
+    pub(super) label: Option<String>,
+    pub(super) connected: bool,
+}
+
+fn card_ports(form: &FlowForm, node: &FlowNode, loc: Locale) -> Vec<CardPort> {
+    let describe = |port: Port| match port {
+        Port::Out => (None, true),
+        Port::Branch(index) => {
+            let branch = &node.config.condition.branches[index];
+            let label = if branch.label.trim().is_empty() {
+                &branch.when
+            } else {
+                &branch.label
+            };
+            (Some(label.clone()), !branch.target.is_empty())
+        }
+        Port::Each => (
+            Some(loc.text("workflows.port.each").to_owned()),
+            !node.config.loop_cfg.target_node.is_empty(),
+        ),
+        Port::After => (
+            Some(loc.text("workflows.port.after").to_owned()),
+            form.nodes
+                .iter()
+                .any(|n| n.node.depends_on.contains(&node.id) && leaves_below(node, &n.node.id)),
+        ),
+    };
+    let (right, bottom) = ports(node);
+    [Some((right, false)), bottom.map(|port| (port, true))]
+        .into_iter()
+        .flatten()
+        .map(|(port, below)| {
+            let (label, connected) = describe(port);
+            CardPort {
+                port,
+                below,
+                label,
+                connected,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn card_meta(
@@ -775,6 +785,8 @@ pub(super) fn card_meta(
         kind_label,
         spawn,
         has_step_instructions,
+        starts_first: node.start_when == StartWhen::First
+            && super::super::run_options::competing(form, node) >= 2,
         hint,
         worst,
         issues: mine.len(),
@@ -783,5 +795,6 @@ pub(super) fn card_meta(
             .map(|i| issue_text(loc, i))
             .collect::<Vec<_>>()
             .join("\n"),
+        ports: card_ports(form, node, loc),
     }
 }

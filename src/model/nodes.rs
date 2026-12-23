@@ -42,20 +42,10 @@ impl ValueType {
         self == expected
             || self == Self::Any
             || expected == Self::Any
-            || (self == Self::Json && expected == Self::Text)
+            || (self == Self::Json && matches!(expected, Self::Text | Self::List))
             || (self == Self::Branch && expected == Self::Text)
             || (self == Self::CiStatus && expected == Self::Text)
     }
-}
-
-/// Declared input or output port on a workflow node.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PortSpec {
-    pub name: String,
-    pub label: String,
-    pub value_type: ValueType,
-    #[serde(default)]
-    pub required: bool,
 }
 
 /// Data connection mapping a typed output port of `from_node` to an input port of `to_node`.
@@ -73,6 +63,8 @@ pub struct DataEdge {
 pub enum Taint {
     #[default]
     Trusted,
+    /// File names from a listing: trusted, but one that starts with `-` is no command argument.
+    Listed,
     UntrustedAgent,
     UntrustedExternal,
     Secret,
@@ -84,6 +76,7 @@ impl Taint {
             (Self::Secret, _) | (_, Self::Secret) => Self::Secret,
             (Self::UntrustedAgent, _) | (_, Self::UntrustedAgent) => Self::UntrustedAgent,
             (Self::UntrustedExternal, _) | (_, Self::UntrustedExternal) => Self::UntrustedExternal,
+            (Self::Listed, _) | (_, Self::Listed) => Self::Listed,
             _ => Self::Trusted,
         }
     }
@@ -123,10 +116,11 @@ fn default_loop_max() -> u32 {
 pub struct LoopConfig {
     /// Expression evaluating to a list (e.g. `{{transform.rows}}` or `{{review.findings}}`).
     pub items_expr: String,
-    /// Hard upper bound on iterations (`1..=500`).
+    /// The most items the loop accepts (`1..=500`).
     #[serde(default = "default_loop_max")]
     pub max_iterations: u32,
-    /// Optional target step id inside the loop (informational / canvas annotation).
+    /// The first step repeated for each item. It and every step after it repeat. Empty in a loop
+    /// that only reads its list.
     pub target_node: String,
 }
 

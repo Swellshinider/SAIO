@@ -243,8 +243,7 @@ steps grouped by depth and the global agents it uses. Clicking a card opens it i
 While the pointer is over a card it shows **Duplicate**, which opens an unsaved copy in the
 editor, and a red trash button, which asks in a confirmation modal before deleting the workflow
 from `saio.db`. **New workflow** opens a menu to start from a **Blank workflow** or a template
-(**Plan, build & review**, **Conditional routing (Agent A / Agent B)**, or **Autonomous PR + CI
-pipeline (OpenBot style)**, built in `src/defaults.rs`). Past runs keep their own copy of the
+(**Plan, build & review**, **Conditional routing (Agent A / Agent B)**, or **Build, open and merge a pull request**, built in `src/defaults.rs`). Past runs keep their own copy of the
 definition, so deleting a workflow leaves
 them unchanged, and the starter workflow is seeded only once, so deleting every workflow does not
 bring it back.
@@ -259,52 +258,77 @@ Lucide icon and semantic color accent:
 - **Condition (IF)** and **Orchestrator decision** steps are diamonds (violet / indigo).
 - **Human approval** steps are amber octagonal gates with an inset dashed border.
 - **Split plan** (`DynamicFanout`) and **Loop** steps are hexagons (teal / fuchsia).
-- **Join** and **Integration** steps are compact stadium pills (slate / sky).
+- **Integration** steps, and the **Join** steps of saved workflows, are compact stadium pills
+  (sky / slate).
 - **File** steps are emerald document shapes with a folded top-right corner.
 - **Transform** steps are teal parallelograms.
-- **Test pipeline**, **Command**, **Source control**, **GitHub**, **HTTP request** and
+- **Run tests**, **Command**, **Source control**, **GitHub**, **HTTP request** and
   **Discord webhook** steps are technical cards with a top color bar and contextual summary
   (monospace for commands and tests).
 
 Hit-testing follows each node's geometric silhouette, so clicks outside diamond or hexagon corners
 pass through to the canvas. Dependencies paint as cubic Bézier curves tinted by branch tone or
 source color, with midpoint pills on **Condition (IF)** branches and key data handoffs (`Plan`,
-`1 per item`, `Branch`). Nodes with an active breakpoint display a red indicator dot on the top
-edge. Drag from the dot on a node's right edge to another node to connect them; dragging from a
-**Condition (IF)** diamond binds an unassigned branch (or appends a branch in AI decision mode)
-and creates a bounded rework arc when dropped on an earlier step. Click an arrow and press Delete
+`1 per item`, `Branch`). Drag from the dot on a node's right edge to another node to connect
+them. A **Condition (IF)** with two ways out and a **Loop** have a second dot on the bottom edge:
+right and below are the first and second ways out of the condition (**Yes** and **Else**), and
+**For each item** and **After** of the loop. An unconnected port shows its name. A condition with
+another number of ways out has one port, which binds an unassigned way out or appends one in AI
+decision mode. A condition port dropped on an earlier step creates a bounded way back to fix, and a
+dashed arc leads from the last repeated steps back to their loop. Connecting fills in the list of a
+loop and the question of a condition when they are still empty. Click an arrow and press Delete
 (or use the right-click menu) to remove it. Click **Add step** in the toolbar to open a searchable
-catalog popover covering enabled agents and standard step kinds (excluding the internal
-`OrchestratorDecision` kind), or use the right-click menu grouped under **Agents**, **Flow
-control**, **Files & data** and **Tests & Git**. `Tab` and
+catalog popover with one line about each step kind (excluding the internal
+`OrchestratorDecision` kind and `Join`, which the step **Type** list leaves out unless selected), or use the
+right-click menu with the same groups. A new **Agent**
+step has no profile until one is chosen in its form. The undo and redo buttons, `Ctrl+Z` and
+`Ctrl+Y` or `Ctrl+Shift+Z` go through the last 100 changes of steps, connections, positions and
+settings, where a drag or a burst of typing is one change; a save keeps them, and a focused text
+field undoes its own text instead. `Tab` and
 `Shift+Tab` cycle selection across nodes. Auto layout centers each stage column horizontally and
 vertically using each node's shape dimensions. The canvas pans, zooms (Ctrl+scroll) and fits the
 view. Cycle arrows paint red, and the node starting the cycle receives a red border. Flow-level
-rework edges and ancestor-targeting **Condition (IF)** branches paint as top-anchored dashed arcs
+ways back to fix and ancestor-targeting **Condition (IF)** branches paint as top-anchored dashed arcs
 with loop badges.
 
 Clicking a node opens its form in the side panel; with nothing selected, the panel shows
 validation issues (clickable to focus the affected node), workflow name and description, limits
-and behavior, and rework loops (including read-only click-to-select summaries of rework loops
-configured on **Condition (IF)** branches). Each step form opens with a **How this step
-communicates** card showing what the step **Receives** (the task prompt for agent steps, upstream
-outputs, step development instructions when configured, incoming rework feedback and worktree
-isolation) and **Produces**, followed by controls specific to that step's kind:
+and behavior, and the ways back to fix (including read-only click-to-select summaries of those
+configured on **Condition (IF)** branches). Each step form opens with a card that says what the
+kind of step does, what this one **Receives** (the task prompt for steps that run an agent,
+upstream outputs, the item of the loop that repeats it, instructions when configured, incoming
+feedback to fix and worktree isolation) and what it **Hands on**, with a chip for each output and
+its type. Fields that accept `{{step.field}}` have an **Insert data** button
+(`src/ui/workflows/data_picker.rs`) that lists the outputs of the upstream steps by name. Fields
+where a run refuses [untrusted values](../security.md) list only trusted ones. Below the card come
+the controls of the step's kind:
 
 - **Agent** steps configure the agent profile, **Execution** mode (**Single agent (1)**,
-  **Parallel — one per plan item**, **Multiple fixed instances**, **Orchestrator decides** or
-  **Conditional**), revealing **Min instances**, **Max instances** and **Concurrency cap** only
-  when multiple or dynamic instances apply, and **Step instructions** (direct development
+  **Parallel — one per plan item** or **Multiple fixed instances**; **Orchestrator decides** and
+  **Conditional** only after an **Orchestrator decision** step or when already set), revealing **Min instances**, **Max instances** and **Concurrency cap** only
+  when multiple or dynamic instances apply, and **Instructions for the agent** (direct development
   instructions supporting `{{step.field}}`, placed safely before earlier reports and the
   output schema whether or not a planner precedes the step). **Parallel — one per plan item**
-  requires an upstream **Split plan** step (`per_item_without_fanout`).
-- **Condition (IF)** steps choose **Rule on previous step** (**Review approved?**, **Tests /
-  checks passed?**, **Agent decision**) or **AI decision** (using a previous decision agent or an
-  inline router agent profile with **Routing criteria**), and edit branches (**Label**, **When**,
-  **Go to** target or **Finish workflow**, and **Max loops** for ancestor targets). Selecting a
-  branch target keeps forward dependencies and ancestor rework loops synchronized automatically.
-- **Split plan** (`DynamicFanout`), **Human approval**, **Integration**, **Join**, **Test
-  pipeline** and **Source control** steps display only their own settings and explanatory notes.
+  requires an upstream **Split plan** step (`per_item_without_fanout`), and connecting a split
+  plan to an agent that runs once selects it. **Created files** shows only for a project without
+  Git, or when already set.
+- A step with two or more connections that can start it has **When to start** (**All of them
+  finish** or **The first one finishes**); the canvas marks the second. Integration steps and source
+  control steps that commit have **If two agents changed the same lines** (**Ask me**, **An agent
+  resolves and I review** or **An agent resolves and it goes on**, with the agent that resolves).
+- **Condition (IF)** steps choose who answers. **A rule** asks one of the questions **Did the
+  reviewer approve?**, **Did the tests pass?**, **What did the decision agent choose?** or
+  **Compare some data**, which takes the data, a comparison that suits its type and a value, or a
+  written expression. **An AI agent** uses a previous decision agent or an inline router agent
+  profile with **Routing criteria**. **Ways out** edits each branch (**Name on the canvas**, **Go
+  to**, and **Max times** for ancestor targets). Selecting a target keeps forward dependencies and
+  ancestor ways back synchronized automatically.
+- **Loop** steps choose the list (**Repeat for each item of**), the **First step to repeat** and
+  the **Most items accepted**.
+- **GitHub** steps show only the fields their operation uses.
+- **Split plan** (`DynamicFanout`), **Human approval**, **Integration**, **Join**, **Run
+  tests** and **Source control** steps display only their own settings. **Human approval** also
+  says what approving, requesting changes, rejecting and expiring do to the run.
 - Secondary controls (**Timeout (seconds)**, **On failure**, **Retries**, **Ask for approval
   before this step** and **Waits for** checkboxes) sit inside a collapsible **Advanced** section.
 
@@ -316,25 +340,22 @@ Leave **Timeout (seconds)** empty to give the step no timeout of its own. The fi
 click on an empty field sets it to 1800 seconds. The
 [runner](runner.md#scheduling) also applies the agent profile's runtime limit when set.
 
-A source control step's form selects a **Source control action**:
-
-- **Full (push, PR, optional CI & merge)**: **Ask for approval before push, pull request and
-  merge**, **Force push (with lease)**, **Merge the pull request into its base branch**, and (when
-  merging) **Merge method** (Merge commit, Squash or Rebase), **Wait for CI checks before merging**
-  (with **CI poll interval (seconds)** and **CI timeout (minutes)**), and **Update local base
-  branch after merge**.
-- **Push & open/update PR** (`publish_pr`): pushes the run branch and opens or updates its pull
-  request, exposing **Ask for approval before push and pull request** and **Force push (with
-  lease)**.
-- **Wait for CI, merge PR & sync base** (`wait_ci_and_merge`): waits for pull request CI checks
-  (with poll interval and timeout), merges with the chosen **Merge method**, optionally updates the
-  local base branch, and exposes **Ask for approval before merging**.
-
-Every source control action also offers **Expires after (hours, 0 = never)** for its approvals.
+A source control step's form (`src/ui/workflows/publish_panel.rs`) says that the work is always
+committed and offers the checkboxes **Push**, **Open a pull request**, **Wait for CI**, **Merge the
+pull request** and **Update the local base branch**. They map onto `sc_action`, `merge_pr`,
+`wait_for_ci` and `update_base_branch`; ticking one ticks what it needs. A pull request needs the
+push, updating the base branch needs the merge, and CI and the merge need a pull request of this
+step or of an earlier one. A step whose work an earlier step publishes commits nothing when only
+CI or the merge is ticked. **Merge method** shows with the merge, **CI poll interval (seconds)**
+and **CI timeout (minutes)** with the CI wait, and **Force push** is under **Advanced**. A step
+that commits takes optional instructions, with clickable examples, and then **Who writes the
+text**. Every step that sends something offers **Ask for approval before** it and **Expires after
+(hours, 0 = never)**.
 The expiry is also offered on a human approval step and on any step set to **Ask for approval
 before this step**.
 
-Issues update as the operator edits. Errors block saving, warnings do not. The card positions
+Issues update as the operator edits and say what to do about each field. Errors block saving,
+warnings do not. What `dynamic::check` refuses at the start of a run shows as a warning. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
 laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart, matching each node's shape
 (`{...}` diamonds for **Condition (IF)** and **Orchestrator decision**, `([...])` stadium pills
@@ -461,8 +482,13 @@ use.
     (see [Dynamic nodes](dynamic-nodes.md#dynamic-nodes)). Approve and Reject for a pending
     approval of a run that is running or waiting. The engine checks every command again, so a
     stale click comes back as an error, never as a wrong state.
+  - *Conflicts.* A step stopped on a merge conflict has a card (`src/ui/runs/conflict.rs`) with
+    the conflicted files and the steps they come from, **Resolve with an agent**, **Open folder**,
+    **Continue**, **Retry** and **Cancel run**. Retry and Skip on such a step are confirmed, since
+    they delete the folder and its edits. The approval of an agent's resolution shows its changes
+    per file, read by Git off the UI thread and cut to a bounded length.
   - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
-    push, open a pull request, merge it), the step, the branch and the expiry, and what is being
+    push, open a pull request, merge it, keep a conflict resolution), the step, the branch and the expiry, and what is being
     approved, before Approve and Reject. A gate or a step that waits shows what the steps it
     depends on produced, looking through a step that produced nothing to the steps behind it
     (as a step's prompt does): their plan items (title, description and paths, up to 16), or
@@ -470,8 +496,8 @@ use.
     (its summary and items), any other as pretty-printed JSON folded under "Raw report" (its
     first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
     "The report is cut here"). A step that waits on others which produced nothing says so, and a
-    step with nothing before it says nothing. A pull request shows
-    the task title, and a push, a pull request, a merge and the budget show the cost so far against
+    step with nothing before it says nothing. A push and a pull request show the commit message, title
+    and description about to be sent, a merge shows the pull request title, and a push, a pull request, a merge and the budget show the cost so far against
     the cost limit. A step that waits also names its kind and agent. All of it is text an agent
     wrote, so it is plain labels cleaned like the log, never Markdown, a link or a command; a
     description is cut at 2000 characters with a note, and the text scrolls inside the card

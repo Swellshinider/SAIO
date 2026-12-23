@@ -73,9 +73,9 @@ details.
 - **Decide how far agents go:** push permission is set per agent, and each workflow step sets
   whether to push, open a pull request, wait for CI checks, merge and sync the local base branch
   with or without your approval.
-- **Hand a task or ad-hoc input to workflows** with visual **Condition (IF)** branching, bounded
-  loops, typed `{{step.field}}` expressions, searchable node catalog, inline step editing, and a
-  collapsible **Data & Debug** panel with isolated simulated testing and breakpoints.
+- **Hand a task or ad-hoc input to workflows** with visual **Condition (IF)** branching, **Loop**
+  steps that repeat once per item, data of earlier steps inserted by name, a searchable step
+  catalog, inline step editing, and undo and redo.
 - **Automate with or without Git:** workflows that do not touch version control run in isolated
   `.saio/workspaces/` snapshots with per-node file output policies (`RunOnly`, `AutoWrite`,
   `AwaitDiffReview`) and conflict preservation. Combine agents, files (JSON, CSV/TSV, TXT, MD),

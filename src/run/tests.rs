@@ -17,20 +17,26 @@ mod approvals;
 mod autonomous_pr;
 mod bloco_a;
 mod conditions;
+mod conflicts;
 mod dynamic_nodes;
+mod first;
 mod instructions;
 mod limits;
+mod loops;
 mod plan_revisions;
+mod publish_actions;
+mod publishing;
 mod questions;
 mod regressions;
 mod review;
+mod rework;
 mod scheduling;
 mod vcs;
 
 use approvals::{chain, gated, pending};
 use questions::{answer, answer_instance, asks, started};
 use scheduling::{asking, pipeline, prompts_of, reporting};
-use vcs::{automatic, detail_of, instances, shipping, writer};
+use vcs::{automatic, detail_of, shipping, writer};
 
 type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
 type JobLimits = (Option<u32>, Option<u32>, Option<u32>);
@@ -315,7 +321,7 @@ impl Backend for Fake {
         {
             return res;
         }
-        Ok(nodes::simulate_action(job))
+        Ok(fake::simulate_action(job))
     }
 
     fn seconds(&self) -> u64 {
@@ -345,6 +351,8 @@ struct FakeVcs {
     discards: Mutex<Vec<std::path::PathBuf>>,
     /// Merging anything fails with a conflict.
     conflict: AtomicBool,
+    /// How many times a join stops on an open conflict.
+    open_conflicts: AtomicUsize,
     /// The remote already has the branch, and the pull request exists.
     pushed: AtomicBool,
     pull_request: AtomicBool,
@@ -403,6 +411,7 @@ impl Default for FakeVcs {
             commits: Mutex::default(),
             discards: Mutex::default(),
             conflict: AtomicBool::default(),
+            open_conflicts: AtomicUsize::default(),
             pushed: AtomicBool::default(),
             pull_request: AtomicBool::default(),
             pushes: AtomicUsize::default(),
@@ -489,6 +498,12 @@ impl Vcs for FakeVcs {
         self.file_diff_result.lock().unwrap().clone()
     }
 
+    fn reword(&self, _: &str, _: &str, message: &str) -> std::result::Result<bool, Failure> {
+        let call = format!("reword:{message}");
+        self.git_calls.lock().unwrap().push(call);
+        Ok(true)
+    }
+
     fn commit_message(
         &self,
         dir: &std::path::Path,
@@ -536,6 +551,44 @@ impl Vcs for FakeVcs {
             .join(&spec.name))
     }
 
+    fn join(
+        &self,
+        spec: &TreeSpec,
+    ) -> std::result::Result<(std::path::PathBuf, Option<MergeConflict>), Failure> {
+        let dir = self.worktree(spec)?;
+        let take = |n: usize| n.checked_sub(1);
+        let order = Ordering::SeqCst;
+        let open = self.open_conflicts.try_update(order, order, take).is_ok();
+        let conflict = open.then(|| conflicts::scripted(&spec.name, &spec.merge[0]));
+        Ok((dir, conflict))
+    }
+
+    fn conflict_tree(
+        &self,
+        _: &str,
+        _: &str,
+        conflict: &MergeConflict,
+    ) -> std::result::Result<std::path::PathBuf, Failure> {
+        Ok(std::path::PathBuf::from("fake").join(&conflict.tree))
+    }
+
+    fn check_merge(&self, _: &str, _: &str, _: &MergeConflict) -> std::result::Result<(), Failure> {
+        Ok(())
+    }
+
+    fn conclude_merge(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> std::result::Result<(std::path::PathBuf, Option<MergeConflict>), Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("conclude:{}", conflict.by_agent));
+        Ok((self.conflict_tree(run_id, branch, conflict)?, None))
+    }
+
     fn commit(
         &self,
         dir: &std::path::Path,
@@ -553,6 +606,7 @@ impl Vcs for FakeVcs {
     }
 
     fn remote_has(&self, _: &str) -> std::result::Result<bool, Failure> {
+        self.git_calls.lock().unwrap().push("remote_has".into());
         Ok(self.pushed.load(Ordering::SeqCst))
     }
 
@@ -571,6 +625,8 @@ impl Vcs for FakeVcs {
     }
 
     fn pull_request_exists(&self, _: &str) -> std::result::Result<bool, Failure> {
+        let call = "pull_request_exists".to_owned();
+        self.git_calls.lock().unwrap().push(call);
         Ok(self.pull_request.load(Ordering::SeqCst))
     }
 

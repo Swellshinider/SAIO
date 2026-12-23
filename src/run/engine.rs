@@ -20,38 +20,56 @@ use super::dynamic::{self, Instances};
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
-    AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished,
-    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, PrChecksStatus, QuestionTarget, Remote, SyncOutcome,
-    TestJob, TreeSpec, Vcs,
+    AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished, Joined,
+    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, PrChecksStatus, QuestionTarget, Remote, ResolveHow,
+    SyncOutcome, TestJob, TreeSpec, Vcs,
 };
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::store::{Store, actor};
 
 mod actions;
+mod conflicts;
 mod denylist;
 mod files;
+mod first;
 mod graph;
 mod launch;
+mod loops;
+mod publish;
+mod publish_text;
 mod queue;
 mod results;
 mod revision;
 mod schedule;
 
+pub use conflicts::conflict_sides;
+pub(super) use conflicts::resolver_profile;
 pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
 use graph::{
-    add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
+    add_usage, after_join, author, blocked_node, budget_left, charge, checkpoint_worktrees,
     ci_failure_text, concurrency_limit, condition_rework_feedback, dependencies_done, feedback_for,
     findings_text, flow_node, has_downstream_checks_condition, has_downstream_review_condition,
-    is_condition_agent, live, max_questions, node_actor, over, questions_available, spent,
-    upstream_reports, writer_branches, writes,
+    is_condition_agent, kept_work, live, max_questions, node_actor, over, questions_available,
+    spent, unjoined_branches, upstream_reports, work_before, writes, writes_text,
 };
-pub(super) use graph::{downstream, upstream};
+pub(crate) use graph::{
+    conflict_agent, has_instructions as step_has_instructions, writes_text as step_writes_text,
+};
+pub(super) use graph::{downstream, joins, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
+pub(super) use publish::check as check_publishing;
+use publish_text::forget_rewords;
+pub use publish_text::publication;
+pub(super) use publish_text::writer_profile;
 
 /// The failure of a client stopped for going over its turns or tool calls.
 const LIMIT: &str = "limit_exceeded";
+
+/// A push that found the branch moved since its approval. It asks again, so no step fails
+/// with it.
+const APPROVAL_MOVED: &str = "git_approval_stale";
 
 /// Failures that come from what was asked and not from a bad moment: the report did not fit
 /// (and the attempt was paid for), the client could not be started, found or trusted to be as
@@ -100,6 +118,7 @@ enum JobKind {
     Merge,
     BaseSync,
     Action,
+    Reword,
 }
 
 impl JobKind {
@@ -116,6 +135,7 @@ impl JobKind {
             Self::Merge => Outcome::Merge(Err(code)),
             Self::BaseSync => Outcome::BaseSync(Err(code)),
             Self::Action => Outcome::Action(Err((String::new(), code))),
+            Self::Reword => Outcome::Reword(Err(code)),
         }
     }
 }
@@ -132,6 +152,9 @@ struct Flight {
     cancel: Arc<AtomicBool>,
     /// Backend clock second after which the job counts as lost.
     deadline: Option<u64>,
+    /// It uses the run branch or its worktree: a join, an agent resolving its conflict, or the
+    /// rewording of its tip.
+    holds_run_tree: bool,
     /// The engine told it to stop and only waits for it to end. It still
     /// counts against the concurrency limit, because the process still exists.
     stopping: bool,
@@ -501,73 +524,6 @@ impl Engine {
                 approval_id,
                 resolution,
             } => self.resolve_file_conflict(&approval_id, resolution),
-            #[cfg(test)]
-            Command::DebugToggleBreakpoint { run, node } => self.update(&run, |_, r| {
-                r.debug.enabled = true;
-                if let Some(pos) = r.debug.breakpoints.iter().position(|b| b == &node) {
-                    r.debug.breakpoints.remove(pos);
-                } else {
-                    r.debug.breakpoints.push(node);
-                }
-                Ok(())
-            }),
-            #[cfg(test)]
-            Command::DebugSetSimulate { run, simulate } => self.update(&run, |_, r| {
-                r.debug.enabled = true;
-                r.debug.simulate_external = simulate;
-                Ok(())
-            }),
-            Command::DebugSendRealOnce { run, node } => self.update(&run, |_, r| {
-                if !live(r) {
-                    return Err(invalid());
-                }
-                r.debug.enabled = true;
-                r.debug.real_once_node = Some(node);
-                Ok(())
-            }),
-            Command::DebugStepOver(run_id) => self.update(&run_id, |me, r| {
-                if !live(r) {
-                    return Err(invalid());
-                }
-                r.debug.enabled = true;
-                r.debug.step_mode = true;
-                if let Some(paused) = r.debug.paused_at_node.take()
-                    && let Some(i) = r.node_index(&paused)
-                {
-                    r.debug.resume_node = Some(paused.clone());
-                    r.nodes[i].status = NodeStatus::Ready;
-                    r.nodes[i].failure = None;
-                    let _ = me.event(
-                        r,
-                        Actor::Operator,
-                        EventKind::NodeRetried,
-                        Some(&paused),
-                        None,
-                    );
-                }
-                Ok(())
-            }),
-            Command::DebugContinue(run_id) => self.update(&run_id, |me, r| {
-                if !live(r) {
-                    return Err(invalid());
-                }
-                r.debug.step_mode = false;
-                if let Some(paused) = r.debug.paused_at_node.take()
-                    && let Some(i) = r.node_index(&paused)
-                {
-                    r.debug.resume_node = Some(paused.clone());
-                    r.nodes[i].status = NodeStatus::Ready;
-                    r.nodes[i].failure = None;
-                    let _ = me.event(
-                        r,
-                        Actor::Operator,
-                        EventKind::NodeRetried,
-                        Some(&paused),
-                        None,
-                    );
-                }
-                Ok(())
-            }),
             Command::Cancel(id) => self.update(&id, |me, run| {
                 if !run.status.is_active() && run.status != RunStatus::Interrupted {
                     return Err(invalid());
@@ -615,6 +571,9 @@ impl Engine {
                     None,
                 )
             }),
+            Command::ResolveConflict { run, node, how } => {
+                self.update(&run, |me, run| me.resolve_conflict(run, &node, how))
+            }
             Command::ExtendLimit { run, node, by } => {
                 self.update(&run, |me, run| me.extend_limit(run, &node, by))
             }
@@ -627,6 +586,7 @@ impl Engine {
                     return Err(invalid());
                 }
                 run.nodes[i].status = NodeStatus::Skipped;
+                run.nodes[i].conflict = None;
                 me.event(
                     run,
                     Actor::Operator,
@@ -878,6 +838,7 @@ impl Engine {
             self.flights.remove(position);
             self.charge_late(&done.run_id, &done.outcome)?;
             let kind = match done.outcome {
+                Outcome::Action(result) => return self.late_action(&done.run_id, result),
                 Outcome::Push(Ok(_)) => EventKind::BranchPushed,
                 Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
                 Outcome::Merge(Ok(())) => EventKind::PullRequestMerged,
@@ -1075,10 +1036,17 @@ impl Engine {
             round,
             instance,
             dispatch: match launch {
-                Launch::Agent { job, .. } => job.round,
+                Launch::Agent { job, .. } | Launch::Resolve { job, .. } => job.round,
                 _ => round,
             },
             kind: launch.kind(),
+            holds_run_tree: matches!(
+                launch,
+                Launch::Integration { .. }
+                    | Launch::Conclude { .. }
+                    | Launch::Resolve { .. }
+                    | Launch::Reword { .. }
+            ),
             cancel,
             deadline: timeout_seconds.map(|seconds| {
                 self.backend.seconds() + u64::from(seconds) + WATCHDOG_GRACE_SECONDS

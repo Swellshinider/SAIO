@@ -143,7 +143,7 @@ pub(super) const MARGIN: f32 = 56.0;
 pub(super) const MIN_VIEW: Pt = Pt::new(900.0, 560.0);
 
 #[derive(Clone, Debug)]
-pub(super) enum DragMode {
+pub(in crate::ui::workflows) enum DragMode {
     Pan { last_screen: Pt },
     Node { id: String, offset: Pt },
     Connect { from: String },
@@ -163,6 +163,8 @@ pub struct State {
     pub edge: Option<(String, String)>,
     /// Step ID an arrow is currently being dragged from.
     pub connecting: Option<String>,
+    /// The port of that step the arrow leaves by.
+    pub(super) port: Port,
     /// Last known pointer position in scene coordinates.
     pub pointer_scene: Option<Pt>,
     /// Last measured canvas viewport bounds in window pixels.
@@ -175,7 +177,7 @@ pub struct State {
     pub picker_query: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(super) picker_locale: Option<Locale>,
     pub(super) picker_sub: Option<Subscription>,
-    pub(super) drag: Option<DragMode>,
+    pub(in crate::ui::workflows) drag: Option<DragMode>,
     pub(super) focus_handle: Option<FocusHandle>,
     pub(super) geometry: Option<Geometry>,
 }
@@ -189,6 +191,7 @@ impl Default for State {
             fit_pending: true,
             edge: None,
             connecting: None,
+            port: Port::Out,
             pointer_scene: None,
             viewport_bounds: Bounds::default(),
             hovered_node: None,

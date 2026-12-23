@@ -134,7 +134,6 @@ fn copy_from_excludes_destination_bindings_and_workflow_activations() {
             max_concurrency: Some(3),
             destination_bindings: dests,
             updated_at: String::new(),
-            ..Default::default()
         })
         .unwrap();
     let src_budget = src.store.budget().unwrap();
@@ -158,27 +157,8 @@ fn copy_from_excludes_destination_bindings_and_workflow_activations() {
     assert!(dst.store.workflow_bindings().unwrap().is_empty());
 }
 
-#[test]
-fn save_workflow_debug_keeps_active_version_unpinned_and_follows_latest() {
-    let app = memory();
-    let proj = memory();
-    let v1 = app.create_flow(simple_flow("DebugFlow", "v1")).unwrap();
-    let _v2 = app
-        .save_flow(&v1.id, simple_flow("DebugFlow", "v2"))
-        .unwrap();
-    assert_eq!(proj.resolve_project_flow(&app, &v1.id).unwrap().version, 2);
-
-    let saved = proj
-        .save_workflow_debug(&v1.id, vec!["a".into()], true)
-        .unwrap();
-    assert_eq!(saved.active_version, None);
-    assert_eq!(proj.resolve_project_flow(&app, &v1.id).unwrap().version, 2);
-}
-
-#[test]
-fn interrupt_run_only_interrupts_target_run() {
-    let store = memory();
-    let mk_run = |id: &str| Run {
+fn stored_run(id: &str) -> Run {
+    Run {
         id: id.into(),
         branch: String::new(),
         run_branch_created: false,
@@ -218,14 +198,34 @@ fn interrupt_run_only_interrupts_target_run() {
         budget_noticed: false,
         budget_approval: None,
         effects: Vec::new(),
-        debug: DebugState::default(),
         cause: None,
         created_at: String::new(),
         updated_at: String::new(),
         finished_at: None,
-    };
-    store.save_run(&mk_run("r1")).unwrap();
-    store.save_run(&mk_run("r2")).unwrap();
+    }
+}
+
+/// Records written before the workflow debugger was taken out still open.
+#[test]
+fn records_with_debugger_fields_still_load() {
+    let mut run = serde_json::to_value(stored_run("r1")).unwrap();
+    run["debug"] = serde_json::json!({"enabled": true, "breakpoints": ["a"], "step_mode": true});
+    run["effects"] = serde_json::json!([{"id": "eff-1", "status": "simulated"}]);
+    let run: Run = serde_json::from_value(run).unwrap();
+    assert_eq!(run.effects[0].status, EffectStatus::Simulated);
+
+    let binding: ProjectWorkflowBinding = serde_json::from_value(serde_json::json!({
+        "flow_id": "f1", "breakpoints": ["a"], "debug_simulate_external": true
+    }))
+    .unwrap();
+    assert_eq!(binding.flow_id, "f1");
+}
+
+#[test]
+fn interrupt_run_only_interrupts_target_run() {
+    let store = memory();
+    store.save_run(&stored_run("r1")).unwrap();
+    store.save_run(&stored_run("r2")).unwrap();
     assert!(store.interrupt_run("r1").unwrap());
     assert_eq!(store.run("r1").unwrap().status, RunStatus::Interrupted);
     assert_eq!(store.run("r2").unwrap().status, RunStatus::Running);

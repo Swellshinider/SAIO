@@ -23,16 +23,46 @@ pub(in crate::run) enum Launch {
     Integration {
         tree: TreeSpec,
         base: String,
+        /// Also report what the run branch changes.
+        changes: bool,
+    },
+    /// An agent resolving a join's conflict in its open worktree. It never makes, commits
+    /// or discards the tree.
+    Resolve {
+        job: Box<AgentJob>,
+        /// The run branch.
+        branch: String,
+        conflict: MergeConflict,
+    },
+    /// Commits a resolved conflict and merges what is left.
+    Conclude {
+        run_id: String,
+        branch: String,
+        conflict: MergeConflict,
+        base: String,
+        changes: bool,
     },
     /// What the remote already has, before anything is pushed.
     Remote {
         branch: String,
         base: String,
         merge: bool,
+        /// The step has a pull request of its own, so it is looked for.
+        pull_request: bool,
     },
     Push {
         branch: String,
         force: bool,
+        /// Ask whether a pull request exists, which needs `gh`.
+        pull_request: bool,
+        /// Where the branch was when the push was approved: moved on, nothing is sent.
+        approved: Option<String>,
+    },
+    /// Replace the message of the merge commit a join made.
+    Reword {
+        branch: String,
+        commit: String,
+        message: String,
     },
     PullRequest {
         branch: String,
@@ -68,7 +98,8 @@ impl Launch {
         match self {
             Self::Agent { .. } => JobKind::Agent,
             Self::Tests { .. } => JobKind::Tests,
-            Self::Integration { .. } => JobKind::Integration,
+            Self::Integration { .. } | Self::Conclude { .. } => JobKind::Integration,
+            Self::Resolve { .. } => JobKind::Agent,
             Self::Remote { .. } => JobKind::Remote,
             Self::Push { .. } => JobKind::Push,
             Self::PullRequest { .. } => JobKind::PullRequest,
@@ -76,6 +107,7 @@ impl Launch {
             Self::Merge { .. } => JobKind::Merge,
             Self::BaseSync { .. } => JobKind::BaseSync,
             Self::Action { .. } => JobKind::Action,
+            Self::Reword { .. } => JobKind::Reword,
         }
     }
 }
@@ -237,41 +269,141 @@ pub(in crate::run) fn execute(
             };
             backend.run_tests(&job)
         })()),
-        Launch::Integration { tree, base } => Outcome::Integration((|| {
+        Launch::Integration {
+            tree,
+            base,
+            changes,
+        } => Outcome::Integration((|| {
             let drift = moved(&base)?;
             if stopped() {
                 return Err("cancelled");
             }
-            vcs.worktree(&tree)?;
-            Ok(drift)
+            // Where the run branch was, to tell the commit this join makes.
+            let before = match &tree.start {
+                Some(branch) if changes => vcs.branch_head(branch)?,
+                _ => base.clone(),
+            };
+            let branch = tree.branch.clone().unwrap_or_default();
+            let (dir, conflict) = vcs.join(&tree)?;
+            let (changes, tip) = if changes && conflict.is_none() {
+                let tip = vcs.branch_head(&branch)?;
+                let tip = (tip != before).then_some(tip);
+                (publish::changes_text(vcs, &dir, &base), tip)
+            } else {
+                (String::new(), None)
+            };
+            Ok(Joined {
+                drift,
+                changes,
+                tip,
+                conflict: conflict.map(Box::new),
+            })
+        })()),
+        Launch::Conclude {
+            run_id,
+            branch,
+            conflict,
+            base,
+            changes,
+        } => Outcome::Integration((|| {
+            let drift = moved(&base)?;
+            if stopped() {
+                return Err("cancelled");
+            }
+            let (dir, conflict) = vcs.conclude_merge(&run_id, &branch, &conflict)?;
+            // A concluded merge is always a new commit.
+            let (changes, tip) = if changes && conflict.is_none() {
+                let tip = vcs.branch_head(&branch)?;
+                (publish::changes_text(vcs, &dir, &base), Some(tip))
+            } else {
+                (String::new(), None)
+            };
+            Ok(Joined {
+                drift,
+                changes,
+                tip,
+                conflict: conflict.map(Box::new),
+            })
+        })()),
+        Launch::Resolve {
+            mut job,
+            branch,
+            conflict,
+        } => Outcome::Agent((|| -> std::result::Result<AgentResult, AgentFailure> {
+            if stopped() {
+                return Err("cancelled".into());
+            }
+            job.workdir = vcs.conflict_tree(&job.run_id, &branch, &conflict)?;
+            let result = backend.run_agent(&job)?;
+            let checked = if stopped() {
+                Err("cancelled")
+            } else if result.question.is_some() {
+                Err("invalid_report")
+            } else {
+                vcs.check_merge(&job.run_id, &branch, &conflict)
+            };
+            match checked {
+                Ok(()) => Ok(result),
+                Err(code) => Err(AgentFailure {
+                    cost_usd: result.cost_usd,
+                    tokens: result.tokens,
+                    usage: result.usage,
+                    ..code.into()
+                }),
+            }
         })()),
         Launch::Remote {
             branch,
             base,
             merge,
+            pull_request: look,
         } => Outcome::Remote((|| {
             let drift = moved(&base)?;
             // Asked first: GitHub may delete a merged branch, which would look unpushed.
             let merged = merge && vcs.pull_request_merged(&branch)?;
+            // Read before the push is asked for, which is bound to it.
+            let head = (!merged).then(|| vcs.branch_head(&branch)).transpose()?;
             let pushed = merged || vcs.remote_has(&branch)?;
-            let pull_request = merged || (pushed && vcs.pull_request_exists(&branch)?);
+            let pull_request = merged || (look && pushed && vcs.pull_request_exists(&branch)?);
             Ok(Remote {
+                head,
                 drift,
                 pushed,
                 pull_request,
                 merged,
             })
         })()),
-        Launch::Push { branch, force } => Outcome::Push((|| {
+        Launch::Push {
+            branch,
+            force,
+            pull_request,
+            approved,
+        } => Outcome::Push((|| {
             if stopped() {
                 return Err("cancelled");
             }
             // Repeating it after an interruption must not push twice.
             if !vcs.remote_has(&branch)? {
-                vcs.push(&branch, force)?;
+                match &approved {
+                    Some(head) if vcs.branch_head(&branch)? != *head => {
+                        return Err(APPROVAL_MOVED);
+                    }
+                    Some(head) => vcs.push_commit(&branch, head, force)?,
+                    None => vcs.push(&branch, force)?,
+                }
             }
-            let pr_exists = vcs.pull_request_exists(&branch).unwrap_or(false);
+            let pr_exists = pull_request && vcs.pull_request_exists(&branch).unwrap_or(false);
             Ok(pr_exists)
+        })()),
+        Launch::Reword {
+            branch,
+            commit,
+            message,
+        } => Outcome::Reword((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            vcs.reword(&branch, &commit, &message)
         })()),
         Launch::PullRequest {
             branch,

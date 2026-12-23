@@ -1,6 +1,9 @@
 //! Inspector controls for a `Condition (IF)` workflow step.
 
+use super::data_picker::{Fields, Takes, edit_step, insert_into, write_expression};
 use super::*;
+use crate::run::dynamic::{WHEN_APPROVED, WHEN_PASSED};
+use crate::run::expr::{Comparison, Test};
 use crate::theme::px;
 
 pub(super) fn render_condition_section(
@@ -109,16 +112,14 @@ pub(super) fn render_condition_section(
         )
     });
 
-    // Expression input (when ConditionMode::Rule && ConditionRule::Expression).
+    let fields = Fields {
+        loc,
+        form: &ed.form,
+        agents,
+        step: &node_id,
+    };
     let expr_field = (cur_mode == ConditionMode::Rule && cur_rule == ConditionRule::Expression)
-        .then(|| {
-            widgets::field(
-                loc.text("workflows.cond.expression").to_owned(),
-                None,
-                Input::new(&si.node_cfg.cond_expression).small(),
-                cx,
-            )
-        });
+        .then(|| comparison_fields(&fields, &cond.expression, si, cx));
 
     // AI decision profile selector + criteria textarea (when ConditionMode::AgentDecision).
     let router_fields = (cur_mode == ConditionMode::AgentDecision).then(|| {
@@ -315,16 +316,11 @@ pub(super) fn render_condition_section(
             )
             .into_any_element()
         } else {
-            h_flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(loc.text("workflows.cond.branch_when").to_owned()),
-                )
-                .child(theme::mono_chip(branch.when.clone(), cx))
+            let key = answer_key(&branch.when);
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(loc.text(&format!("workflows.cond.{key}")).to_owned())
                 .into_any_element()
         };
 
@@ -481,4 +477,130 @@ pub(super) fn render_condition_section(
         .when_some(expr_field, |col, el| col.child(el))
         .when_some(router_fields, |col, el| col.child(el))
         .child(branches_col)
+}
+
+/// The question of a condition as data, comparison and value, or as an expression when it asks
+/// more than that.
+fn comparison_fields(
+    fields: &Fields<'_>,
+    expression: &str,
+    si: &StepInputs,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let loc = fields.loc;
+    let nc = &si.node_cfg;
+    let read = Comparison::parse(expression);
+    let raw = si.raw_expr || (read.is_none() && !expression.trim().is_empty());
+    let read = read.filter(|_| !raw);
+    let path = match &read {
+        Some(comparison) => format!("{{{{{}}}}}", comparison.data),
+        None => expression.trim().to_owned(),
+    };
+    let data = fields.data(Takes::Anything);
+    let choose = fields.choose(
+        "compared",
+        Takes::Anything,
+        &path,
+        |app, datum, window, cx| match datum {
+            Some(datum) => {
+                let comparison = Comparison {
+                    data: datum.path.trim_matches(['{', '}']).to_owned(),
+                    test: Test::of(datum.value_type)[0],
+                    value: String::new(),
+                    number: None,
+                };
+                let of = datum.value_type;
+                edit_step(app, move |n| {
+                    n.config.condition.expression = comparison.to_expr(of);
+                });
+            }
+            None => write_expression(app, window, cx),
+        },
+        cx,
+    );
+    let test = read.as_ref().map(|comparison| {
+        let current = comparison.test;
+        let value_type = data
+            .iter()
+            .find(|d| d.path == path)
+            .map_or(crate::model::ValueType::Any, |d| d.value_type);
+        let mut tests = Test::of(value_type).to_vec();
+        if !tests.contains(&current) {
+            tests.push(current);
+        }
+        let name = move |test: Test| {
+            loc.text(&format!("workflows.test.{}", test.key()))
+                .to_owned()
+        };
+        let h = cx.entity().clone();
+        let button = Button::new("wf-cond-test")
+            .debug_selector(|| "wf-cond-test".into())
+            .secondary()
+            .small()
+            .label(name(current))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for test in tests.clone() {
+                    let h = h.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name(test))
+                            .checked(test == current)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut()
+                                        && let Some(id) = ed.selected.clone()
+                                    {
+                                        let agents = ed.agents.clone().unwrap_or_default();
+                                        ed.form.compare(&id, &agents, |c| c.test = test);
+                                        ed.step_inputs = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        fields.plain("test", button, cx)
+    });
+    let asks_value = read.is_some_and(|c| c.test.takes_value());
+    v_flex()
+        .w_full()
+        .gap(px(10.0))
+        .child(choose)
+        .when_some(test, |col, test| col.child(test))
+        .when(asks_value, |col| {
+            col.child(fields.plain("compared_value", Input::new(&nc.cond_value).small(), cx))
+        })
+        .when(raw, |col| {
+            col.child(fields.with_data(
+                "expression",
+                Takes::Anything,
+                insert_into!(nc.cond_expression),
+                Input::new(&nc.cond_expression).small(),
+                cx,
+            ))
+        })
+}
+
+/// What a rule's way says about itself, by the answer it takes, not by its place in the list.
+fn answer_key(when: &str) -> &'static str {
+    if matches!(when, WHEN_APPROVED | WHEN_PASSED | "true") {
+        "when_yes"
+    } else {
+        "when_else"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_answer_decides_which_way_is_the_yes() {
+        for yes in ["approved", "passed", "true"] {
+            assert_eq!(super::answer_key(yes), "when_yes");
+        }
+        for other in ["changes_requested", "failed", "false"] {
+            assert_eq!(super::answer_key(other), "when_else");
+        }
+    }
 }

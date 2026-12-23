@@ -75,9 +75,8 @@ Veja o guia do usuário para detalhes de configuração e política de fluxos de
   do fluxo de trabalho define se faz push, abre um pull request, aguarda as verificações de CI,
   faz merge e sincroniza a branch base local com ou sem a sua aprovação.
 - **Entregar uma tarefa ou entrada avulsa a fluxos de trabalho** com ramificação visual
-  **Condição (IF)**, laços limitados, expressões tipadas `{{step.field}}`, catálogo de nós com
-  busca, edição inline de etapas e um painel recolhível **Dados e depuração** com testes simulados
-  isolados e pontos de interrupção.
+  **Condição (IF)**, etapas de **Laço** que repetem uma vez por item, dados de etapas anteriores
+  inseridos pelo nome, catálogo de etapas com busca, edição inline de etapas e desfazer e refazer.
 - **Automatizar com ou sem Git:** fluxos de trabalho que não tocam o controle de versão executam em
   snapshots isolados em `.saio/workspaces/`, com políticas de saída de arquivo por nó (`RunOnly`,
   `AutoWrite`, `AwaitDiffReview`) e preservação de conflitos. Combine agentes, arquivos (JSON,

@@ -353,3 +353,20 @@ fn policy_handles_keep_independent_settings_and_share_worktree_ownership() {
     );
     assert_eq!(fx.git.settings.remote, "origin");
 }
+
+#[test]
+fn a_conflict_left_by_the_replaced_merge_driver_has_markers() {
+    let fx = Fx::new("driver-conflict");
+    fx.sh(&["config", "merge.evil.driver", "false"]);
+    let info = fx.root.0.join(".git").join("info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("attributes"), "* merge=evil\n").unwrap();
+    fx.committing("w-0", "a.txt", "one\n");
+    fx.committing("w-1", "a.txt", "two\n");
+    let branches = ["saio/run-1/w-0", "saio/run-1/w-1"];
+    let spec = fx.spec("merge-0", Some("saio/task-run-1"), &branches);
+    let (dir, conflict) = fx.git.join(&spec).unwrap();
+    let text = fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert!(text.contains("<<<<<<< ours"), "{text}");
+    assert!(conflict.unwrap().files[0].markers);
+}

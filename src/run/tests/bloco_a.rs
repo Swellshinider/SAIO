@@ -14,9 +14,9 @@ use crate::project::{self, CreateRequest};
 use crate::run::workspace;
 use crate::store::SearchOptions;
 
-struct RootedFake {
-    inner: Arc<Fake>,
-    root: PathBuf,
+pub(super) struct RootedFake {
+    pub(super) inner: Arc<Fake>,
+    pub(super) root: PathBuf,
 }
 
 impl Backend for RootedFake {
@@ -454,7 +454,6 @@ fn multi_run_queue_avoids_head_of_line_blocking_and_isolates_cancellation() {
             max_concurrency: Some(1),
             destination_bindings: BTreeMap::new(),
             updated_at: String::new(),
-            ..Default::default()
         })
         .unwrap();
 

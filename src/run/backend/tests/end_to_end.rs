@@ -129,9 +129,12 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     assert_eq!(run.rework_loops, vec![1]);
     assert_eq!(run.totals.agent_runs, 4);
 
-    // The last attempt's work is committed on the worker's branch, by the profile.
+    // Both attempts' work is committed on the worker's branch, by the profile.
     let files = git(&["ls-tree", "-r", "--name-only", &format!("saio/{id}/work-0")]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "done-2.txt"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["a.txt", "done-1.txt", "done-2.txt"]
+    );
     assert_eq!(
         git(&["log", "-1", "--format=%an", &format!("saio/{id}/work-0")]),
         "Wanda Worker"
@@ -581,4 +584,34 @@ fn kill_pid(pid: u32) {
         Command::new("kill").args(["-9", &pid.to_string()]).output()
     };
     drop(status);
+}
+
+#[test]
+fn the_log_of_a_step_with_an_unsafe_name_is_found_by_its_id() {
+    let root = Scratch::new("named-logs");
+    let work = root.0.join(".saio/worktrees/run-1/tree");
+    fs::create_dir_all(&work).unwrap();
+    let job = AgentJob {
+        run_id: "run-1".into(),
+        node_id: "Publicar PR".into(),
+        instance: 0,
+        round: 1,
+        profile: reader(),
+        policy: ToolPolicy::default(),
+        prompt: String::new(),
+        budget_left_usd: None,
+        workdir: work,
+        read_only_root: false,
+        timeout_seconds: Some(1),
+        cancel: Arc::new(AtomicBool::new(false)),
+        asking: false,
+        memory: false,
+        endpoint: None,
+    };
+    let files = RunFiles::new(&root.0, &job).unwrap();
+    files.write("jsonl", "line\n").unwrap();
+    let found = crate::run::logs::files(&root.0, "run-1", "Publicar PR");
+    assert_eq!(found.len(), 1);
+    let tail = crate::run::logs::tail(&root.0, "run-1", "Publicar PR", &found[0]).unwrap();
+    assert_eq!(tail.lines, ["line"]);
 }

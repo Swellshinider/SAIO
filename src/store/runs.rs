@@ -185,6 +185,18 @@ impl Store {
     fn interrupt_one_run(store: &Store, run: &mut Run) -> Result<()> {
         for node in &mut run.nodes {
             node.restore_legacy_question(crate::run::redact_answer);
+            // A loop goes on from the item it is on. Its repeated steps restart like any other.
+            if node.loop_pass.is_some() {
+                continue;
+            }
+            // An open conflict outlives the process, with the edits made to it so far.
+            if let Some(conflict) = &mut node.conflict {
+                conflict.state = ConflictState::Open;
+                node.status = NodeStatus::Blocked;
+                node.failure.get_or_insert_with(|| "merge_conflict".into());
+                node.approval_id = None;
+                continue;
+            }
             if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
                 if node.status == NodeStatus::AwaitingAnswer
                     || (node.status == NodeStatus::Running
@@ -221,8 +233,6 @@ impl Store {
         if run.budget_approval.take().is_some() {
             run.budget_noticed = false;
         }
-        run.debug.paused_at_node = None;
-        run.debug.resume_node = None;
         run.status = RunStatus::Interrupted;
         run.updated_at = store.now()?;
         for mut approval in store.approvals_lenient(&run.id)?.0 {

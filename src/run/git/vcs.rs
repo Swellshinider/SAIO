@@ -463,6 +463,42 @@ impl Vcs for Git {
         Ok(dir)
     }
 
+    fn reword(&self, branch: &str, commit: &str, message: &str) -> Result<bool, Failure> {
+        self.reword_tip(branch, commit, message)
+    }
+
+    fn join(&self, spec: &TreeSpec) -> Result<(PathBuf, Option<MergeConflict>), Failure> {
+        self.join_keeping_conflicts(spec)
+    }
+
+    fn conflict_tree(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<PathBuf, Failure> {
+        self.reopen(run_id, branch, conflict)
+    }
+
+    fn check_merge(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<(), Failure> {
+        let dir = self.reopen(run_id, branch, conflict)?;
+        self.check_resolution(&dir, conflict)
+    }
+
+    fn conclude_merge(
+        &self,
+        run_id: &str,
+        branch: &str,
+        conflict: &MergeConflict,
+    ) -> Result<(PathBuf, Option<MergeConflict>), Failure> {
+        self.conclude(run_id, branch, conflict)
+    }
+
     fn checkpoint_worktree(&self, dir: &Path) -> Result<String, Failure> {
         let _gate = self.lock();
         Ok(self.tree(dir)?.dot_git)
@@ -564,41 +600,14 @@ impl Vcs for Git {
     }
 
     fn push(&self, branch: &str, force: bool) -> Result<(), Failure> {
-        if !is_safe_branch(branch) || !self.has_branch(branch) {
+        self.push_from(branch, &format!("refs/heads/{branch}"), force)
+    }
+
+    fn push_commit(&self, branch: &str, commit: &str, force: bool) -> Result<(), Failure> {
+        if !is_commit_id(commit) {
             return Err("push_failed");
         }
-        // Unless the step says otherwise, a remote branch that moved on is refused, not
-        // overwritten. Forced, it is overwritten only if it is still where it was just seen.
-        let url = self.remote_url(true, "push_failed")?;
-        let lease = if force {
-            let tip = self
-                .remote_tip_at(branch, &url)
-                .map_err(|code| match code {
-                    "remote_invalid" => code,
-                    _ => "push_failed",
-                })?;
-            Some(format!(
-                "--force-with-lease=refs/heads/{branch}:{}",
-                tip.unwrap_or_default()
-            ))
-        } else {
-            None
-        };
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        let mut args = vec!["push"];
-        args.extend(self.plain_flags("--no-signed"));
-        args.extend(lease.as_deref());
-        args.extend([
-            "--receive-pack=git-receive-pack",
-            "--no-recurse-submodules",
-            "--",
-            &url,
-            &refspec,
-        ]);
-        match self.git_with(&self.root, &args, None, true) {
-            Some(done) if done.success() => Ok(()),
-            _ => Err("push_failed"),
-        }
+        self.push_from(branch, commit, force)
     }
 
     fn pull_request_exists(&self, branch: &str) -> Result<bool, Failure> {
@@ -874,6 +883,47 @@ impl Vcs for Git {
         match fs::read_dir(&run_dir) {
             Ok(mut entries) => entries.all(|entry| entry.is_ok_and(|e| retained(&e.file_name()))),
             Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+}
+
+impl Git {
+    /// Sends `source`, a commit or a ref, to the remote as `branch`.
+    fn push_from(&self, branch: &str, source: &str, force: bool) -> Result<(), Failure> {
+        if !is_safe_branch(branch) || !self.has_branch(branch) {
+            return Err("push_failed");
+        }
+        // Unless the step says otherwise, a remote branch that moved on is refused, not
+        // overwritten. Forced, it is overwritten only if it is still where it was just seen.
+        let url = self.remote_url(true, "push_failed")?;
+        let lease = if force {
+            let tip = self
+                .remote_tip_at(branch, &url)
+                .map_err(|code| match code {
+                    "remote_invalid" => code,
+                    _ => "push_failed",
+                })?;
+            Some(format!(
+                "--force-with-lease=refs/heads/{branch}:{}",
+                tip.unwrap_or_default()
+            ))
+        } else {
+            None
+        };
+        let refspec = format!("{source}:refs/heads/{branch}");
+        let mut args = vec!["push"];
+        args.extend(self.plain_flags("--no-signed"));
+        args.extend(lease.as_deref());
+        args.extend([
+            "--receive-pack=git-receive-pack",
+            "--no-recurse-submodules",
+            "--",
+            &url,
+            &refspec,
+        ]);
+        match self.git_with(&self.root, &args, None, true) {
+            Some(done) if done.success() => Ok(()),
+            _ => Err("push_failed"),
         }
     }
 }

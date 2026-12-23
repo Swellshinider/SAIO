@@ -132,7 +132,7 @@ fn a_clean_up_that_is_trying_again_gives_up_once_the_run_is_live_again() {
 }
 
 #[test]
-fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
+fn a_source_control_step_needs_work_before_it_and_no_integration() {
     let rig = Rig::new();
     let store = rig.store();
     let w = writer(store);
@@ -152,14 +152,15 @@ fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
         plain("ship", NodeKind::SourceControl, &["work"]),
     ]);
     let bare = make(vec![plain("ship", NodeKind::SourceControl, &[])]);
-    for flow in [alone, bare] {
-        assert_eq!(
-            prepare(store, rig.fake.vcs(), &task.id, &flow).unwrap_err(),
-            Error::Validation("flow_invalid")
-        );
-    }
+    assert_eq!(
+        prepare(store, rig.fake.vcs(), &task.id, &bare).unwrap_err(),
+        Error::Validation("node_not_runnable")
+    );
     assert!(store.runs().unwrap().is_empty());
-    // Two steps apart still counts: the branch exists by then.
+    // It joins the work itself.
+    assert!(prepare(store, rig.fake.vcs(), &task.id, &alone).is_ok());
+    store.interrupt_runs().unwrap();
+    // An integration before it stays valid.
     let far = make(vec![
         agent("work", &w, &[]),
         plain("merge", NodeKind::Integration, &["work"]),
@@ -170,36 +171,39 @@ fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
 }
 
 #[test]
-fn a_node_id_whose_worktree_name_would_be_too_long_is_refused_at_start() {
+fn any_node_id_starts_and_a_safe_one_keeps_its_own_name() {
+    use super::super::git::{is_safe_name, tree_name};
     let rig = Rig::new();
     let store = rig.store();
     let w = writer(store);
     let task = store.create_task(task_input("T")).unwrap();
-    let try_id = |len: usize, count: u32| {
-        let id = "a".repeat(len);
-        let flow = FlowInput {
-            name: "F".into(),
-            description: String::new(),
-            nodes: vec![instances(agent(&id, &w, &[]), count)],
-            rework_edges: vec![],
-            settings: FlowSettings::default(),
-        };
-        let flow = store.create_flow(flow).unwrap();
-        let result = prepare(store, rig.fake.vcs(), &task.id, &flow.id);
-        if result.is_ok() {
+    let long = "a".repeat(64);
+    let odd = ["..", "-x", "a..b", "a/b", "x.lock", "Publicar PR"];
+    for id in ["work", long.as_str()].into_iter().chain(odd) {
+        for kind in [
+            NodeKind::Agent,
+            NodeKind::TestPipeline,
+            NodeKind::Integration,
+        ] {
+            let mut node = plain(id, kind, &[]);
+            node.profile_id = (kind == NodeKind::Agent).then(|| w.clone());
+            let flow = FlowInput {
+                name: "F".into(),
+                description: String::new(),
+                nodes: vec![node],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            };
+            let flow = store.create_flow(flow).unwrap();
+            let started = prepare(store, rig.fake.vcs(), &task.id, &flow.id);
+            assert!(started.is_ok(), "{id} {kind:?} {started:?}");
             store.interrupt_runs().unwrap();
         }
-        result.map(|r| r.id)
-    };
-    // `<node>-<n>` must fit in 64 characters.
-    assert!(try_id(62, 1).is_ok());
-    for len in [63, 64] {
-        assert_eq!(
-            try_id(len, 1).unwrap_err(),
-            Error::Validation("node_not_runnable"),
-            "{len}"
-        );
+        assert!(is_safe_name(&tree_name(id, 1)), "{id}");
     }
+    assert_eq!(tree_name("work", 1), "work-1");
+    assert_eq!(tree_name(&long[..62], 1), format!("{}-1", &long[..62]));
+    assert_ne!(tree_name("Publicar PR", 0), tree_name("publicar pr", 0));
 }
 
 #[test]

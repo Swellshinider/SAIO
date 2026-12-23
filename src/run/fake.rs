@@ -3,12 +3,15 @@
 //! and touches nothing on disk. `hold` makes Git's first question wait, as a slow repository
 //! does. The engine has its own, richer fake in `tests.rs`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
+use super::nodes::{ActionJob, ActionResult};
 use super::session::{InteractiveSession, SessionEvent, SessionOpen};
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Changes, Failure, FileDiff, Merged,
@@ -401,7 +404,7 @@ impl Backend for Scripted {
         &self,
         job: &crate::run::nodes::ActionJob,
     ) -> Result<crate::run::nodes::ActionResult, Failure> {
-        Ok(crate::run::nodes::simulate_action(job))
+        Ok(simulate_action(job))
     }
 
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
@@ -633,5 +636,110 @@ pub fn wait(what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Deterministic outputs the fakes answer an external action with.
+pub fn simulate_action(job: &ActionJob) -> ActionResult {
+    let mut outputs = BTreeMap::new();
+    let preview = match job {
+        ActionJob::Command { program, args, .. } => {
+            let p = format!("[simulated] {program} {}", args.join(" "));
+            outputs.insert(
+                "stdout".into(),
+                TypedValue::new(ValueType::Text, Value::String(p.clone()), Taint::Trusted),
+            );
+            outputs.insert(
+                "stderr".into(),
+                TypedValue::new(
+                    ValueType::Text,
+                    Value::String(String::new()),
+                    Taint::Trusted,
+                ),
+            );
+            outputs.insert(
+                "exit_code".into(),
+                TypedValue::new(ValueType::Number, Value::from(0), Taint::Trusted),
+            );
+            p
+        }
+        ActionJob::HttpRequest { method, path, .. } => {
+            let p = format!("[simulated] {} {path}", method.as_str());
+            outputs.insert(
+                "status".into(),
+                TypedValue::new(ValueType::Number, Value::from(200), Taint::Trusted),
+            );
+            outputs.insert(
+                "ok".into(),
+                TypedValue::new(ValueType::Boolean, Value::Bool(true), Taint::Trusted),
+            );
+            outputs.insert(
+                "body".into(),
+                TypedValue::new(ValueType::Text, Value::String(p.clone()), Taint::Trusted),
+            );
+            outputs.insert(
+                "json".into(),
+                TypedValue::new(
+                    ValueType::Json,
+                    json!({ "simulated": true }),
+                    Taint::Trusted,
+                ),
+            );
+            p
+        }
+        ActionJob::GitHub { op, number, .. } => {
+            let p = format!("[simulated] github {}", op.key());
+            let n = number.unwrap_or(42);
+            outputs.insert(
+                "issue_number".into(),
+                TypedValue::new(ValueType::Number, Value::from(n), Taint::Trusted),
+            );
+            outputs.insert(
+                "pr_number".into(),
+                TypedValue::new(ValueType::Number, Value::from(n), Taint::Trusted),
+            );
+            outputs.insert(
+                "pr_url".into(),
+                TypedValue::new(
+                    ValueType::Pr,
+                    Value::String(format!("https://github.com/example/repo/pull/{n}")),
+                    Taint::Trusted,
+                ),
+            );
+            outputs.insert(
+                "ci_status".into(),
+                TypedValue::new(
+                    ValueType::CiStatus,
+                    Value::String("passed".into()),
+                    Taint::Trusted,
+                ),
+            );
+            outputs.insert(
+                "merged".into(),
+                TypedValue::new(ValueType::Boolean, Value::Bool(false), Taint::Trusted),
+            );
+            p
+        }
+        ActionJob::DiscordWebhook { message, .. } => {
+            let p = format!("[simulated] discord: {message}");
+            outputs.insert(
+                "sent".into(),
+                TypedValue::new(ValueType::Boolean, Value::Bool(true), Taint::Trusted),
+            );
+            outputs.insert(
+                "status".into(),
+                TypedValue::new(ValueType::Number, Value::from(204), Taint::Trusted),
+            );
+            outputs.insert(
+                "preview".into(),
+                TypedValue::new(ValueType::Text, Value::String(p.clone()), Taint::Trusted),
+            );
+            p
+        }
+    };
+    ActionResult {
+        outputs,
+        external_ref: Some("simulated".into()),
+        preview,
     }
 }

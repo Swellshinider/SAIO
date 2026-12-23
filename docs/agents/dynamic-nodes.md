@@ -1,8 +1,8 @@
 # Dynamic nodes
 
-Split plan (`DynamicFanout`), condition (`Condition`), decision (`OrchestratorDecision`) steps and
-the spawn policies of the [workflow runner](runner.md), implemented in `src/run/dynamic.rs` and
-`src/run/dynamic/condition.rs`.
+Split plan (`DynamicFanout`), condition (`Condition`), loop (`Loop`), decision
+(`OrchestratorDecision`) steps and the spawn policies of the [workflow runner](runner.md),
+implemented in `src/run/dynamic.rs`, `src/run/dynamic/` and `src/run/engine/loops.rs`.
 
 The run's node set is fixed. Nothing is added to a run while it runs: a fan-out or a decision
 records its result on its own state, and the Agent nodes after it start more or fewer
@@ -71,6 +71,36 @@ how many of them run at once, so a node with more instances than its cap runs th
   - **Finish path.** A branch with an empty `target` completes the `Condition` step and skips all
     other forward dependents, ending that path cleanly.
 
+## Loops
+
+- **`Loop`.** Evaluates `config.loop_cfg.items_expr` to a list and repeats steps once per item, one
+  item at a time. The repeated steps are `target_node` and everything downstream of it. The
+  loop's other direct dependents, and what follows them, run once, after the last item.
+  - The loop stays `running` meanwhile. When every repeated step has succeeded or been skipped,
+    the next item starts them fresh: attempts, reports, rework loops and rework notes of the item
+    before do not reach it. The current item is stored with the run, so an interrupted run
+    resumes at the item it was on. Going back from a repeated step to one before the loop runs
+    the whole loop again and keeps counting towards its rework limit.
+  - Repeated steps read `{{loop.item}}`, its fields (`{{loop.item.title}}`) and `{{loop.index}}`,
+    which starts at 1. A repeated agent gets the item in a delimited section of its prompt, in
+    place of the report the list came from. An item has the taint of its list.
+  - From the second item on, a repeated agent that writes continues from its own branch. Into it
+    are merged the writers before it that no join has put on the run branch and, when a join (an
+    Integration step or a committing source control step) comes before it, or after it inside the
+    loop, the run branch. A repeated agent or test step also gets the branches of the loop's
+    writers after it, which hold their earlier items.
+  - A join takes a repeated writer's work from any item of the current round of the loop, even
+    when the writer is left out on the last one. Branches of an earlier round are never taken.
+  - At the end the loop records `results`, the last report of each item (4 KiB each, 128 KiB in
+    all, always untrusted), `items` and `count`.
+  - An empty list skips the repeated steps with the reason `empty_list` and goes on. A value that
+    is not a list blocks the loop with `loop_not_a_list`, and more items than `max_iterations`
+    with `loop_too_many_items`.
+  - A loop without `target_node` only records its list, and the editor warns about it
+    (`loop_no_target`). `flow::validate` refuses a loop inside another (`loop_nested`), a step
+    that follows both sides of a loop (`loop_shared`) and a link from a repeated step back to its
+    loop (`loop_back`).
+
 ## Decisions and the agents they drive
 
 - **`OrchestratorDecision`.** The step reads the first report to arrive of the agent nearest
@@ -111,7 +141,11 @@ how many of them run at once, so a node with more instances than its cap runs th
   `invalid_decision`) or a per-item node blocked for `too_many_items` or `no_plan_items` also
   starts over the step that made what could not be used (the planner or orchestrator, and for
   the per-item node the fan-out as well), when it finished or was skipped, so a new plan or
-  decision is made.
+  decision is made. A Loop blocked for `loop_too_many_items` or `loop_not_a_list` starts over
+  the steps its list reads, and the planner behind a fan-out among them.
+  - Every step on the way from what starts over to the blocked node starts over too, so an
+    approval in between is asked again, and an IF in between also decides again about what it
+    left out.
   - It is one transaction. The planner asks for its approval again if it needs one, and its
     retries, the budget and the limits apply as to any start. Any other block resets only the
     node.
@@ -144,10 +178,13 @@ what to change.
   `AgentDecision`) is refused with `condition_source`. Invalid branch counts, duplicate or malformed
   `when` keys, missing targets or out-of-range rework loop bounds are refused by `flow::validate`
   (`invalid_condition`, `rework_unbounded`) and `dynamic::check` (`decision_options`).
+- A source control step with no agent before it whose profile may change files
+  (`publish_needs_writer`), or a `wait_ci_and_merge` step with no publishing source control
+  step before it (`merge_needs_publish`).
 - A fan-out that nothing reads is allowed, because it only records items. What can never work
   for a reason only the run shows (a planner that is not chosen) is not refused: it is skipped
-  as above. The workflow validation (`flow::validate`) is not changed: these are checks of
-  `prepare`.
+  as above. `prepare` refuses a run for these, and `flow::validate` shows them in the editor as
+  the warning `will_not_start` once the workflow has no errors.
 
 ## With the rest of the engine
 

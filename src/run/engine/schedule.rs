@@ -1,5 +1,6 @@
 //! Starting what is ready: advancing a run, its nodes and their launches.
 
+use super::loops;
 use super::*;
 
 impl Engine {
@@ -15,18 +16,15 @@ impl Engine {
         }
         self.check_budget(run)?;
         while live(run) {
-            let mut progressed = false;
+            let mut progressed = self.advance_loops(run)?;
             for i in 0..run.nodes.len() {
-                if run.nodes[i].status == NodeStatus::Pending && dependencies_done(run, i) {
+                if run.nodes[i].status == NodeStatus::Pending && self.can_start(run, i)? {
                     run.nodes[i].status = NodeStatus::Ready;
                     progressed = true;
                 }
             }
             for i in 0..run.nodes.len() {
                 if !live(run) {
-                    break;
-                }
-                if run.debug.paused_at_node.is_some() {
                     break;
                 }
                 progressed |= match run.nodes[i].status {
@@ -69,6 +67,8 @@ impl Engine {
             && idle
             && waiting
             && !pending_question
+            // A join held by an open conflict waits for the operator, not for a run.
+            && run.nodes.iter().all(|n| n.conflict.is_none())
         {
             return self.budget_exceeded(run);
         }
@@ -82,16 +82,22 @@ impl Engine {
         }
         let any = |status| run.nodes.iter().any(|n| n.status == status);
         let busy = self.jobs().any(|job| job.run_id == run.id && !job.stopping);
-        let waiting_for_global_slot = (any(NodeStatus::Ready)
+        let waiting = any(NodeStatus::Ready)
             || run.nodes.iter().any(|n| {
                 n.status == NodeStatus::Running
                     && n.agent_instances
                         .iter()
                         .any(|a| a.status == InstanceStatus::Queued)
-            }))
+            });
+        let waiting_for_global_slot = waiting
             && self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
             && self.agent_jobs() > self.run_agent_jobs(&run.id);
-        let next = if busy || waiting_for_global_slot {
+        // A join can wait for a stopped job of the run branch's worktree to end, and anything
+        // ready for the slot of a stopped agent.
+        let held = self
+            .jobs()
+            .any(|job| job.run_id == run.id && job.stopping && (job.holds_run_tree || waiting));
+        let next = if busy || held || waiting_for_global_slot {
             RunStatus::Running
         } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
             RunStatus::Succeeded
@@ -136,6 +142,12 @@ impl Engine {
         if run.budget_approval.is_some() {
             return Ok(false);
         }
+        if run.nodes[i].conflict.is_some() {
+            return self.start_conflict(run, i, &node);
+        }
+        if run.nodes[i].publishing.pending.is_some() {
+            return self.start_publishing(run, i, &node);
+        }
         if node.kind == NodeKind::HumanApproval {
             self.request_node_approval(run, i, ApprovalAction::Gate, node.config.expiry_hours)?;
             return Ok(true);
@@ -155,9 +167,6 @@ impl Engine {
             return Ok(true);
         }
         let mut count = 0;
-        if self.should_pause_for_debug(run, i, &node.id)? {
-            return Ok(true);
-        }
         let condition_agent = is_condition_agent(&node);
         if node.kind == NodeKind::Agent {
             match dynamic::instances(run, &node) {
@@ -187,6 +196,15 @@ impl Engine {
             NodeKind::DynamicFanout => {
                 match dynamic::plan_items(run, &node) {
                     Ok(items) => {
+                        let list = serde_json::to_value(&items).unwrap_or_default();
+                        self.output(
+                            run,
+                            i,
+                            "items",
+                            ValueType::List,
+                            list,
+                            Taint::UntrustedAgent,
+                        );
                         run.nodes[i].items = items;
                         self.succeed(run, i)?;
                     }
@@ -197,6 +215,15 @@ impl Engine {
             NodeKind::OrchestratorDecision => {
                 match dynamic::decision(run, &node) {
                     Ok(decision) => {
+                        let choice = decision.choice.clone().into();
+                        self.output(
+                            run,
+                            i,
+                            "choice",
+                            ValueType::Text,
+                            choice,
+                            Taint::UntrustedAgent,
+                        );
                         run.nodes[i].decision = Some(decision);
                         self.succeed(run, i)?;
                     }
@@ -221,7 +248,9 @@ impl Engine {
             | NodeKind::GitHub
             | NodeKind::DiscordWebhook => self.launch_action(run, i, &node),
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
-            NodeKind::Integration => self.launch_integration(run, i, &node),
+            NodeKind::Integration | NodeKind::SourceControl if joins(&node) => {
+                self.launch_join(run, i, &node)
+            }
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent | NodeKind::Condition => {
                 if self.run_agent_jobs(&run.id) >= concurrency_limit(run)
@@ -369,6 +398,8 @@ impl Engine {
                 checkpoint: progress.checkpoint.clone(),
             });
             let history = progress.history.clone();
+            let kept = writes(&profile) && instance < state.kept_instances;
+            let own = kept && !(state.kept_joined && run.run_branch_created);
             let stopped_at_limit = progress.stopped_at_limit;
             let round = state.round;
             let dispatch = if progress.started {
@@ -383,6 +414,23 @@ impl Engine {
             progress.resume_worktree = recover_work;
             progress.dispatch = dispatch;
             state.status = state.agent_status();
+            let loop_start = writes(&profile)
+                .then(|| loops::writer_start(run, &node.id, instance))
+                .flatten();
+            // A recovered worktree already has the work before it, and resumes only with
+            // nothing to merge. Every other agent sees it, joined or not.
+            let merge = if recover_work {
+                Vec::new()
+            } else {
+                let (run_branch, later) = loops::carried(run, &node.id, loop_start.is_some());
+                // A writer going on from its own branch still gets what was joined meanwhile.
+                run_branch
+                    .or_else(|| (own && run.run_branch_created).then(|| run.branch.clone()))
+                    .into_iter()
+                    .chain(unjoined_branches(run, &node.id))
+                    .chain(later)
+                    .collect()
+            };
             let tree = TreeSpec {
                 run_id: run.id.clone(),
                 name: tree_name(&node.id, instance),
@@ -391,23 +439,26 @@ impl Engine {
                 // run branch, build incrementally on `run.branch` instead of starting from scratch.
                 start: if recover_work {
                     Some(worker_branch(&run.id, &node.id, instance))
-                } else if after_integration(run, &node.id)
-                    || (run.run_branch_created && writes(&profile))
+                } else if after_join(run, &node.id) || (run.run_branch_created && writes(&profile))
                 {
-                    Some(run.branch.clone())
+                    loop_start.or_else(|| Some(run.branch.clone()))
                 } else {
-                    None
+                    loop_start
                 },
                 base: run.base_commit.clone(),
-                merge: Vec::new(),
+                merge,
             };
             let commit = (!is_condition && writes(&profile)).then(|| author(&profile));
             // A plan item goes to its own instance, which is not shown the others, and an
             // agent that a decision reads is told what it may choose.
             let items = dynamic::items_of(run, &node);
+            let repeated = dynamic::loops::current_item(run, &node.id)
+                .filter(|_| items.is_empty())
+                .map(|(at, of, item)| (at + 1, of, dynamic::loops::work_item(&item.value)));
             let item = items
                 .get(instance as usize)
-                .map(|i| (instance as usize + 1, items.len(), i));
+                .map(|i| (instance as usize + 1, items.len(), i))
+                .or(repeated.as_ref().map(|(at, of, item)| (*at, *of, item)));
             let options = dynamic::options_for(run, &node);
             let condition_branches = dynamic::condition_branches_for(run, &node);
             let condition_criteria = is_condition
@@ -415,12 +466,16 @@ impl Engine {
                 .filter(|c| !c.trim().is_empty());
             let mut upstream = upstream_reports(run, &node.id);
             if item.is_some() {
-                let hidden = dynamic::hidden_from_item(run, &node);
+                let hidden = if repeated.is_some() {
+                    dynamic::loops::hidden(run, &node.id)
+                } else {
+                    dynamic::hidden_from_item(run, &node)
+                };
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
             let (step_instructions, step_instructions_untrusted) =
                 if !node.config.prompt_template.trim().is_empty() {
-                    let ctx = crate::run::expr::ExprContext::from_run(run);
+                    let ctx = crate::run::expr::ExprContext::from_run(run, &node.id);
                     match crate::run::expr::render_template(
                         &node.config.prompt_template,
                         &ctx,
@@ -450,9 +505,11 @@ impl Engine {
                         .plan_revisions
                         .iter()
                         .rev()
-                        .filter(|r| r.target == node.id)
+                        .filter(|r| r.target == node.id && !r.settled)
                         .collect(),
                     item,
+                    repeated: repeated.is_some(),
+                    earlier_work: kept,
                     options: &options,
                     condition_branches: &condition_branches,
                     condition_criteria,
@@ -511,7 +568,7 @@ impl Engine {
 
     /// Starts a node that runs one job: a test pipeline, integration or source
     /// control. Returns the round its job reports under.
-    fn begin_single(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<u32> {
+    pub(super) fn begin_single(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<u32> {
         let state = &mut run.nodes[i];
         state.status = NodeStatus::Running;
         state.round += 1;
@@ -547,35 +604,28 @@ impl Engine {
     }
 
     /// The run branch, built in its own worktree from the base commit (or resumed from
-    /// the existing run branch on rework rounds) with every upstream writer's branch merged in.
-    fn launch_integration(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+    /// the existing run branch) with the upstream writers not yet on it merged in. An integration
+    /// is only this; a source control step goes on to the remote.
+    fn launch_join(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        // The run branch has one worktree: two joins at once would remove each other's,
+        // and an open conflict keeps it.
+        if run.nodes.iter().any(|n| n.conflict.is_some()) || self.run_tree_busy(run) {
+            return Ok(false);
+        }
         let round = self.begin_single(run, i, node)?;
+        run.nodes[i].publishing.pending = None;
         let tree = TreeSpec {
             run_id: run.id.clone(),
             name: tree_name(&node.id, 0),
             branch: Some(run.branch.clone()),
             start: run.run_branch_created.then(|| run.branch.clone()),
             base: run.base_commit.clone(),
-            merge: writer_branches(run, &node.id),
+            merge: unjoined_branches(run, &node.id),
         };
-        let base = run.base_commit.clone();
-        self.stage_single(run, node, round, Launch::Integration { tree, base });
-        Ok(true)
-    }
-
-    /// First look at the remote, so a push or pull request that already
-    /// happened is not asked for again.
-    fn launch_remote(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
-        let round = self.begin_single(run, i, node)?;
-        let merge = match node.config.sc_action {
-            SourceControlAction::PublishPr => false,
-            SourceControlAction::WaitCiAndMerge => true,
-            SourceControlAction::Full => node.config.merge_pr,
-        };
-        let launch = Launch::Remote {
-            branch: run.branch.clone(),
+        let launch = Launch::Integration {
+            tree,
             base: run.base_commit.clone(),
-            merge,
+            changes: writes_text(node),
         };
         self.stage_single(run, node, round, launch);
         Ok(true)
@@ -616,9 +666,12 @@ impl Engine {
             run_id: run.id.clone(),
             name: tree_name(&node.id, 0),
             branch: None,
-            start: after_integration(run, &node.id).then(|| run.branch.clone()),
+            start: after_join(run, &node.id).then(|| run.branch.clone()),
             base: run.base_commit.clone(),
-            merge: writer_branches(run, &node.id),
+            merge: unjoined_branches(run, &node.id)
+                .into_iter()
+                .chain(loops::carried(run, &node.id, false).1)
+                .collect(),
         };
         let launch = Launch::Tests {
             job,

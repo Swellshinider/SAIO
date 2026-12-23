@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::Failure;
-use super::git::is_safe_name;
+use super::git::{is_safe_name, step_name};
 use super::session::{default_redactor, sanitize_line, sanitize_multiline};
 use crate::model::{FileConflictResolution, FileOutputPolicy, FileWriteStatus, PendingFileWrite};
 use crate::project;
@@ -497,9 +497,10 @@ pub fn collect_workspace_changes(
     denied_paths: &[String],
     file_policy: FileOutputPolicy,
 ) -> Result<Vec<PendingFileWrite>, Failure> {
-    if !is_safe_name(run_id) || !is_safe_name(node_id) || !is_safe_name(name) {
+    if !is_safe_name(run_id) || !is_safe_name(name) {
         return Err("unsafe_path");
     }
+    let step = step_name(node_id);
     let baseline = load_manifest(root, run_id, name)?;
     let mut current = BTreeMap::new();
     let mut total_bytes = 0u64;
@@ -523,7 +524,7 @@ pub fn collect_workspace_changes(
         }
         let src = workdir.join(&rel);
         let new_bytes = fs::read(&src).map_err(|_| "worktree_failed")?;
-        let artifact_rel = format!("{ARTIFACTS_DIR}/{node_id}/{rel}");
+        let artifact_rel = format!("{ARTIFACTS_DIR}/{step}/{rel}");
         let artifact_root = ensure_real_tree(root, &[project::DIR, RUNS_DIR, run_id])?;
         let artifact_abs = ensure_safe_dest(&artifact_root, &artifact_rel)?;
         atomic_write_bytes(&artifact_abs, &new_bytes)?;
@@ -547,7 +548,7 @@ pub fn collect_workspace_changes(
                     atomic_write_bytes(&write_path, &new_bytes)?;
                     FileWriteStatus::Applied
                 } else {
-                    let conflict_rel = format!("{CONFLICTS_DIR}/{node_id}/{rel}");
+                    let conflict_rel = format!("{CONFLICTS_DIR}/{step}/{rel}");
                     let conflict_abs = ensure_safe_dest(&artifact_root, &conflict_rel)?;
                     atomic_write_bytes(&conflict_abs, &new_bytes)?;
                     conflict_rel_path = Some(conflict_rel);
@@ -556,7 +557,7 @@ pub fn collect_workspace_changes(
             }
             FileOutputPolicy::AwaitDiffReview => {
                 if disk_diverged {
-                    let conflict_rel = format!("{CONFLICTS_DIR}/{node_id}/{rel}");
+                    let conflict_rel = format!("{CONFLICTS_DIR}/{step}/{rel}");
                     let conflict_abs = ensure_safe_dest(&artifact_root, &conflict_rel)?;
                     atomic_write_bytes(&conflict_abs, &new_bytes)?;
                     conflict_rel_path = Some(conflict_rel);
@@ -628,9 +629,10 @@ pub fn resolve_file_writes(
     writes: &mut [PendingFileWrite],
     resolution: Option<FileConflictResolution>,
 ) -> Result<(usize, usize), Failure> {
-    if !is_safe_name(run_id) || !is_safe_name(node_id) {
+    if !is_safe_name(run_id) {
         return Err("unsafe_path");
     }
+    let step = step_name(node_id);
     let run_dir = root.join(project::DIR).join(RUNS_DIR).join(run_id);
     if is_link(&run_dir) {
         return Err("unsafe_path");
@@ -653,7 +655,7 @@ pub fn resolve_file_writes(
                 let current_sha = sha256_optional(&disk_path)?;
                 if current_sha != write.baseline_sha256 {
                     let bytes = fs::read(&artifact_path).map_err(|_| "worktree_failed")?;
-                    let conflict_rel = format!("{CONFLICTS_DIR}/{node_id}/{}", write.rel_path);
+                    let conflict_rel = format!("{CONFLICTS_DIR}/{step}/{}", write.rel_path);
                     let conflict_abs = ensure_safe_dest(&run_dir, &conflict_rel)?;
                     atomic_write_bytes(&conflict_abs, &bytes)?;
                     write.conflict_rel_path = Some(conflict_rel);

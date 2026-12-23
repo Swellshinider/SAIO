@@ -2,15 +2,20 @@
 //! GPU canvas + side inspector editor.
 mod canvas;
 mod catalog;
+#[cfg(test)]
+mod clarity_tests;
 mod condition_inspector;
-mod debug_panel;
+mod data_picker;
 mod editor;
 mod flow_inspector;
 mod form;
 mod handoff;
+mod history;
 mod inputs;
 mod list;
 mod node_inspector;
+mod publish_panel;
+mod run_options;
 mod step_inspector;
 
 use std::collections::BTreeMap;
@@ -31,12 +36,12 @@ use super::confirm::{self, Confirm};
 use super::{error_text, widgets};
 use crate::app::{Mode, SaioApp};
 use crate::error::Error;
-use crate::flow::{self, FlowIssue, Severity};
+use crate::flow::{self, FlowIssue, IssueCode, Severity};
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, ConditionMode, ConditionRule, FailureAction, FlowInput, FlowMode, FlowNode,
-    FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, SourceControlAction, Spawn,
-    SpawnPolicy, WorkflowDefinition, clamp_position,
+    AgentProfile, ConditionMode, ConditionRule, ConflictPolicy, FailureAction, FlowInput, FlowMode,
+    FlowNode, FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, SourceControlAction,
+    Spawn, SpawnPolicy, StartWhen, WorkflowDefinition, clamp_position,
 };
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -85,6 +90,8 @@ pub(super) struct StepInputs {
     pub(super) options: Entity<TextareaState>,
     pub(super) criteria: Entity<TextareaState>,
     pub(super) branch_inputs: Vec<BranchInputs>,
+    /// Whether the operator chose to write the expression of a loop or a condition by hand.
+    raw_expr: bool,
     node_cfg: node_inspector::NodeConfigInputs,
     _subs: Vec<Subscription>,
 }
@@ -92,6 +99,7 @@ pub(super) struct StepInputs {
 pub(super) struct Editing {
     pub(super) id: Option<String>,
     pub(super) form: Tracked,
+    history: history::History,
     baseline: FlowInput,
     saved: Option<(u32, String)>,
     layout_saved: BTreeMap<String, [f32; 2]>,
@@ -102,7 +110,6 @@ pub(super) struct Editing {
     warnings_open: bool,
     pub(super) advanced_open: bool,
     split_state: Option<Entity<ResizableState>>,
-    debug: debug_panel::DebugPanelState,
     flow_inputs: Option<FlowInputs>,
     pub(super) step_inputs: Option<StepInputs>,
     /// The global agents the workflow is checked against, read again after `agents_changed`.
@@ -129,6 +136,7 @@ impl Editing {
             baseline: form.to_input(),
             layout_saved: form.layout.clone(),
             id,
+            history: history::History::new(&form),
             form: Tracked::new(form),
             agents: None,
             agents_gen: 0,
@@ -141,13 +149,14 @@ impl Editing {
             warnings_open: false,
             advanced_open: false,
             split_state: None,
-            debug: debug_panel::DebugPanelState::new(),
             flow_inputs: None,
             step_inputs: None,
         }
     }
 
-    fn carry(&mut self, old: &Editing) {
+    fn carry(&mut self, old: &mut Editing) {
+        std::mem::swap(&mut self.history, &mut old.history);
+        self.history.forget_revision();
         self.canvas.copy_camera_from(&old.canvas);
         self.selected = old
             .selected
@@ -214,15 +223,6 @@ impl Editing {
                     id.clone_from(&new);
                 }
             }
-        }
-        for bp in &mut self.debug.breakpoints {
-            if bp == old {
-                bp.clone_from(&new);
-            }
-        }
-        if let Some(mut res) = self.debug.results.remove(old) {
-            res.node_id.clone_from(&new);
-            self.debug.results.insert(new, res);
         }
     }
 }
@@ -364,12 +364,19 @@ fn duplicate(def: &WorkflowDefinition, loc: Locale) -> Editing {
 }
 
 pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
+    if issue.params.iter().any(|(name, _)| *name == "writer") {
+        return loc.text("flow.issue.no_writer").to_owned();
+    }
     let params: Vec<(&str, String)> = issue
         .params
         .iter()
         .map(|(name, value)| {
             let text = match *name {
                 "field" => loc.text(&format!("workflows.field.{value}")).to_owned(),
+                "rule" => loc.format(
+                    &format!("runs.refusal.rule.{value}"),
+                    &[("node", issue.node_id.as_deref().unwrap_or_default())],
+                ),
                 "profile" if value.is_empty() => loc.text("common.none").to_owned(),
                 _ => value.clone(),
             };
@@ -377,10 +384,21 @@ pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
         })
         .collect();
     let params: Vec<(&str, &str)> = params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    // What to do about one field of a step says more than that the step is incomplete.
+    let field = issue.params.iter().find(|(name, _)| *name == "field");
+    if let Some((_, field)) = field
+        && matches!(
+            issue.code,
+            IssueCode::InvalidNodeConfig | IssueCode::InvalidCondition
+        )
+    {
+        return loc.text(&format!("flow.issue.field.{field}")).to_owned();
+    }
     loc.format(&format!("flow.issue.{}", issue.code.key()), &params)
 }
 
 fn revert_edits(ed: &mut Editing) {
+    ed.record();
     let (id, saved) = (ed.id.take(), ed.saved.take());
     let mut form = FlowForm::from_input(&ed.baseline);
     form.layout.clone_from(&ed.layout_saved);
@@ -390,6 +408,7 @@ fn revert_edits(ed: &mut Editing) {
 }
 
 fn save_edits(ed: &mut Editing, store: &Store, locale: Locale, toasts: &mut super::Toasts) -> bool {
+    ed.record();
     let input = ed.form.to_input();
     let was_new = ed.id.is_none();
     let result = match &ed.id {
@@ -420,6 +439,7 @@ fn save_edits(ed: &mut Editing, store: &Store, locale: Locale, toasts: &mut supe
     toasts.push(locale.text("common.saved"), Tone::Success);
     let mut fresh = Editing::from_definition(&def);
     fresh.carry(ed);
+    fresh.history.rebase(&fresh.form);
     *ed = fresh;
     true
 }

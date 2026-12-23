@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::project;
 use crate::run::expr::{ExprContext, SinkKind, render_template};
+use crate::run::git::step_name;
 use crate::run::session::default_redactor;
 use crate::run::workspace::{
     atomic_write_bytes, check_existing_path_no_symlinks, ensure_safe_dest, is_denied_rel_path,
@@ -69,11 +70,11 @@ pub fn execute_file_node(
     policy: FileOutputPolicy,
     denied_paths: &[String],
     ctx: &ExprContext,
-    simulate: bool,
 ) -> Result<(BTreeMap<String, TypedValue>, Vec<PendingFileWrite>), &'static str> {
     let mut outputs = BTreeMap::new();
     let mut changes = Vec::new();
-    let (rel, _) = render_template(cfg.path.trim(), ctx, SinkKind::UrlOrPath)?;
+    // The path handed on is as trusted as what it was made of.
+    let (rel, rel_taint) = render_template(cfg.path.trim(), ctx, SinkKind::UrlOrPath)?;
 
     match cfg.op {
         FileOp::List => {
@@ -106,7 +107,7 @@ pub fn execute_file_node(
             files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             outputs.insert(
                 "files".into(),
-                TypedValue::new(ValueType::List, Value::Array(files), Taint::Trusted),
+                TypedValue::new(ValueType::List, Value::Array(files), Taint::Listed),
             );
         }
         FileOp::Read => {
@@ -145,7 +146,7 @@ pub fn execute_file_node(
             );
             outputs.insert(
                 "path".into(),
-                TypedValue::new(ValueType::File, Value::String(rel), Taint::Trusted),
+                TypedValue::new(ValueType::File, Value::String(rel), rel_taint),
             );
         }
         FileOp::Write => {
@@ -156,7 +157,7 @@ pub fn execute_file_node(
             let proposed_sha = sha256_hex(bytes);
             let checked = check_existing_path_no_symlinks(root, &rel)?;
             let baseline_sha = fs::read(&checked).ok().map(|b| sha256_hex(&b));
-            let status = if simulate || policy == FileOutputPolicy::RunOnly {
+            let status = if policy == FileOutputPolicy::RunOnly {
                 FileWriteStatus::RunOnly
             } else if policy == FileOutputPolicy::AutoWrite {
                 let dest = ensure_safe_dest(root, &rel)?;
@@ -165,12 +166,10 @@ pub fn execute_file_node(
             } else {
                 FileWriteStatus::AwaitingReview
             };
-            let artifact_rel_path = format!("artifacts/{node_id}/{rel}");
-            if !simulate {
-                let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
-                let art_abs = ensure_safe_dest(root, &art_base)?;
-                atomic_write_bytes(&art_abs, bytes)?;
-            }
+            let artifact_rel_path = format!("artifacts/{}/{rel}", step_name(node_id));
+            let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
+            let art_abs = ensure_safe_dest(root, &art_base)?;
+            atomic_write_bytes(&art_abs, bytes)?;
             let diff: String = default_redactor()
                 .text(&content)
                 .chars()
@@ -192,9 +191,47 @@ pub fn execute_file_node(
             );
             outputs.insert(
                 "path".into(),
-                TypedValue::new(ValueType::File, Value::String(rel), Taint::Trusted),
+                TypedValue::new(ValueType::File, Value::String(rel), rel_taint),
             );
         }
     }
     Ok((outputs, changes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    #[test]
+    fn a_listed_file_name_is_never_read_as_an_option() {
+        let dir = Scratch::new("listed");
+        for name in ["--delete", "notes.txt"] {
+            fs::write(dir.0.join(name), "x").unwrap();
+        }
+        let cfg = FileNodeConfig {
+            op: FileOp::List,
+            ..FileNodeConfig::default()
+        };
+        let none = ExprContext::default();
+        let (outputs, _) = execute_file_node(
+            &dir.0,
+            "run",
+            "list",
+            &cfg,
+            FileOutputPolicy::default(),
+            &[],
+            &none,
+        )
+        .unwrap();
+        let ctx = ExprContext::from_maps([("list".to_owned(), outputs)].into(), BTreeMap::new());
+        let arg = |template| render_template(template, &ctx, SinkKind::CommandArg).map(|r| r.0);
+        assert_eq!(arg("{{list.files[0]}}"), Err("untrusted_input"));
+        assert_eq!(arg("{{list.files}}"), Err("untrusted_input"));
+        assert_eq!(arg("{{list.files[1]}}"), Ok("notes.txt".into()));
+        assert_eq!(
+            arg("--file={{list.files[0]}}"),
+            Ok("--file=--delete".into())
+        );
+    }
 }

@@ -1,86 +1,11 @@
-//! Engine runners for `Loop`, `File`, `Transform`, and external action nodes (`Command`,
-//! `HttpRequest`, `GitHub`, `DiscordWebhook`) with `EffectRecord` tracking and debug pausing.
+//! Engine runners for `File`, `Transform`, and external action nodes (`Command`,
+//! `HttpRequest`, `GitHub`, `DiscordWebhook`) with `EffectRecord` tracking.
 
 use super::*;
-use crate::run::debug;
-use crate::run::expr::{ExprContext, eval_expr};
+use crate::run::expr::ExprContext;
 use crate::run::nodes;
 
 impl Engine {
-    /// Returns `true` when `run.debug` requests pausing before executing `node_id`.
-    pub(super) fn should_pause_for_debug(
-        &mut self,
-        run: &mut Run,
-        i: usize,
-        node_id: &str,
-    ) -> Result<bool> {
-        if !run.debug.enabled {
-            return Ok(false);
-        }
-        if run.debug.resume_node.as_deref() == Some(node_id) {
-            // One-shot bypass granted by DebugStepOver / DebugContinue.
-            run.debug.resume_node = None;
-            return Ok(false);
-        }
-        let hit_bp = run.debug.breakpoints.iter().any(|b| b == node_id);
-        let step_pause = run.debug.step_mode;
-        if !(hit_bp || step_pause) {
-            return Ok(false);
-        }
-        run.debug.paused_at_node = Some(node_id.to_owned());
-        run.nodes[i].status = NodeStatus::AwaitingApproval;
-        run.nodes[i].failure = Some("breakpoint_paused".into());
-        self.event(
-            run,
-            Actor::System,
-            EventKind::NodeBlocked,
-            Some(node_id),
-            Some("breakpoint_paused"),
-        )?;
-        Ok(true)
-    }
-
-    pub(super) fn run_loop_node(
-        &mut self,
-        run: &mut Run,
-        i: usize,
-        node: &FlowNode,
-    ) -> Result<bool> {
-        let ctx = ExprContext::from_run(run);
-        let max_iter = node.config.loop_cfg.max_iterations.clamp(1, 500) as usize;
-        match eval_expr(&node.config.loop_cfg.items_expr, &ctx) {
-            Ok(tv) => {
-                let mut items = match tv.value {
-                    serde_json::Value::Array(arr) => arr,
-                    serde_json::Value::Null => Vec::new(),
-                    other => vec![other],
-                };
-                items.truncate(max_iter);
-                let count = items.len();
-                let state = &mut run.nodes[i];
-                state.outputs.insert(
-                    "items".into(),
-                    TypedValue::new(ValueType::List, serde_json::Value::Array(items), tv.taint),
-                );
-                state.outputs.insert(
-                    "count".into(),
-                    TypedValue::new(
-                        ValueType::Number,
-                        serde_json::Value::from(count as u64),
-                        Taint::Trusted,
-                    ),
-                );
-                state.reports = vec![format!("loop: {count} item(s)")];
-                self.succeed(run, i)?;
-                Ok(true)
-            }
-            Err(code) => {
-                self.block(run, i, code)?;
-                Ok(true)
-            }
-        }
-    }
-
     pub(super) fn run_file_node(
         &mut self,
         run: &mut Run,
@@ -95,8 +20,7 @@ impl Engine {
             self.block(run, i, "worktree_failed")?;
             return Ok(true);
         };
-        let simulate = self.effective_simulate(run, &node.id);
-        let ctx = ExprContext::from_run(run);
+        let ctx = ExprContext::from_run(run, &node.id);
         match nodes::execute_file_node(
             &root,
             &run.id,
@@ -105,7 +29,6 @@ impl Engine {
             node.config.file_output,
             &run.tool_policy.denied_paths,
             &ctx,
-            simulate,
         ) {
             Ok((outputs, changes)) => {
                 run.nodes[i].outputs = outputs;
@@ -131,7 +54,7 @@ impl Engine {
         i: usize,
         node: &FlowNode,
     ) -> Result<bool> {
-        let ctx = ExprContext::from_run(run);
+        let ctx = ExprContext::from_run(run, &node.id);
         match nodes::execute_transform_node(&node.config.transform, &ctx) {
             Ok(outputs) => {
                 let preview = outputs
@@ -153,17 +76,6 @@ impl Engine {
         }
     }
 
-    fn effective_simulate(&mut self, run: &mut Run, node_id: &str) -> bool {
-        if !run.debug.enabled {
-            return false;
-        }
-        if run.debug.real_once_node.as_deref() == Some(node_id) {
-            run.debug.real_once_node = None;
-            return false;
-        }
-        run.debug.simulate_external
-    }
-
     pub(super) fn launch_action(
         &mut self,
         run: &mut Run,
@@ -179,8 +91,8 @@ impl Engine {
             return Ok(true);
         };
         let destinations = self.store.destinations().unwrap_or_default();
-        let ctx = ExprContext::from_run(run);
-        let job = match debug::build_action_job(
+        let ctx = ExprContext::from_run(run, &node.id);
+        let job = match nodes::build_action_job(
             node,
             &ctx,
             &root,
@@ -194,24 +106,6 @@ impl Engine {
                 return Ok(true);
             }
         };
-        let simulate = self.effective_simulate(run, &node.id);
-        if simulate {
-            let sim = nodes::simulate_action(&job);
-            let now = self.store.now().unwrap_or_default();
-            run.effects.push(EffectRecord {
-                id: format!("eff-{}-{}", node.id, run.nodes[i].round + 1),
-                node_id: node.id.clone(),
-                kind: job.kind_key().to_owned(),
-                summary: job.summary(),
-                status: EffectStatus::Simulated,
-                external_ref: sim.external_ref,
-                recorded_at: now,
-            });
-            run.nodes[i].outputs = sim.outputs;
-            run.nodes[i].reports = vec![sim.preview];
-            self.succeed(run, i)?;
-            return Ok(true);
-        }
 
         let state = &mut run.nodes[i];
         state.status = NodeStatus::Running;
@@ -304,6 +198,19 @@ impl Engine {
                 self.block(run, i, code)
             }
         }
+    }
+
+    pub(super) fn output(
+        &self,
+        run: &mut Run,
+        i: usize,
+        port: &str,
+        value_type: ValueType,
+        value: serde_json::Value,
+        taint: Taint,
+    ) {
+        let value = TypedValue::new(value_type, value, taint);
+        run.nodes[i].outputs.insert(port.to_owned(), value);
     }
 
     pub(super) fn record_agent_outputs(&self, run: &mut Run, i: usize, report_text: &str) {

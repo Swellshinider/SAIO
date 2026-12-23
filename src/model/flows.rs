@@ -24,6 +24,7 @@ pub enum NodeKind {
     Integration,
     SourceControl,
     DynamicFanout,
+    /// Kept for saved workflows and stored runs; the editor does not offer it.
     Join,
 }
 
@@ -198,8 +199,6 @@ pub enum FlowMode {
 }
 
 impl FlowMode {
-    pub const ALL: [FlowMode; 3] = [Self::Manual, Self::Recommended, Self::Automatic];
-
     pub fn key(self) -> &'static str {
         match self {
             Self::Manual => "manual",
@@ -253,18 +252,12 @@ pub enum SourceControlAction {
     PublishPr,
     /// Wait for CI checks, merge the PR, and optionally fast-forward the local base branch.
     WaitCiAndMerge,
-}
-
-impl SourceControlAction {
-    pub const ALL: [Self; 3] = [Self::Full, Self::PublishPr, Self::WaitCiAndMerge];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::PublishPr => "publish_pr",
-            Self::WaitCiAndMerge => "wait_ci_and_merge",
-        }
-    }
+    /// Commit the work onto the run branch. The remote is never contacted.
+    Commit,
+    /// Commit and push the run branch.
+    Push,
+    /// Wait for the CI checks of a pull request an earlier step opened.
+    WaitCi,
 }
 
 /// How a step handles files it creates or modifies relative to the project folder.
@@ -348,6 +341,66 @@ pub struct NodeConfig {
     pub github: GitHubNodeConfig,
     #[serde(default)]
     pub discord: DiscordNodeConfig,
+    /// What a joining step does when branches conflict.
+    #[serde(default)]
+    pub on_conflict: ConflictPolicy,
+    /// The agent that resolves them. None: the one whose branch conflicted.
+    #[serde(default)]
+    pub conflict_profile_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    /// Wait for the operator.
+    #[default]
+    Ask,
+    /// An agent resolves and the operator approves before the commit.
+    AgentReview,
+    /// An agent resolves and it is committed at once.
+    AgentAuto,
+}
+
+/// What a source control step does, from its action and flags.
+impl NodeConfig {
+    /// It puts the writers' work on the run branch.
+    pub fn commits(&self) -> bool {
+        use SourceControlAction as A;
+        !matches!(self.sc_action, A::WaitCiAndMerge | A::WaitCi)
+    }
+
+    pub fn pushes(&self) -> bool {
+        use SourceControlAction as A;
+        matches!(self.sc_action, A::Full | A::PublishPr | A::Push)
+    }
+
+    pub fn opens_pr(&self) -> bool {
+        use SourceControlAction as A;
+        matches!(self.sc_action, A::Full | A::PublishPr)
+    }
+
+    pub fn waits_ci(&self) -> bool {
+        use SourceControlAction as A;
+        match self.sc_action {
+            A::WaitCi => true,
+            A::Full | A::WaitCiAndMerge => self.wait_for_ci,
+            A::PublishPr | A::Commit | A::Push => false,
+        }
+    }
+
+    pub fn merges(&self) -> bool {
+        use SourceControlAction as A;
+        match self.sc_action {
+            A::WaitCiAndMerge => true,
+            A::Full => self.merge_pr,
+            A::PublishPr | A::Commit | A::Push | A::WaitCi => false,
+        }
+    }
+
+    /// It asks GitHub something, so it needs `gh`.
+    pub fn needs_gh(&self) -> bool {
+        self.opens_pr() || self.waits_ci() || self.merges()
+    }
 }
 
 impl Default for NodeConfig {
@@ -375,6 +428,8 @@ impl Default for NodeConfig {
             http: HttpNodeConfig::default(),
             github: GitHubNodeConfig::default(),
             discord: DiscordNodeConfig::default(),
+            on_conflict: ConflictPolicy::default(),
+            conflict_profile_id: None,
         }
     }
 }
@@ -418,6 +473,9 @@ pub struct FlowNode {
     /// depends only on its profile's file permissions.
     pub write_override: bool,
     pub config: NodeConfig,
+    /// When a step with several incoming connections starts.
+    #[serde(default)]
+    pub start_when: StartWhen,
 }
 
 impl FlowNode {
@@ -438,8 +496,19 @@ impl FlowNode {
             approval_required: false,
             write_override: false,
             config: NodeConfig::default(),
+            start_when: StartWhen::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartWhen {
+    /// Once every dependency is done or left out.
+    #[default]
+    All,
+    /// As soon as one dependency succeeds. The work that only served the others is stopped.
+    First,
 }
 
 /// A back edge that sends the flow to an earlier node. Always bounded.
@@ -542,10 +611,6 @@ pub struct FlowVersionStatus {
     pub has_content: bool,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn de_opt_version<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u32>, D::Error> {
@@ -554,7 +619,7 @@ fn de_opt_version<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Per-project activation and runtime limits for a global workflow definition.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectWorkflowBinding {
     pub flow_id: String,
@@ -567,26 +632,7 @@ pub struct ProjectWorkflowBinding {
     /// Mapping from logical aliases inside the workflow to local project destination ids.
     /// Never copied by project `copy-from`.
     pub destination_bindings: BTreeMap<String, String>,
-    /// Editor breakpoints persisted per project for this workflow (seeded into new runs).
-    pub breakpoints: Vec<String>,
-    /// Whether new runs of this workflow simulate external actions by default while debugging.
-    #[serde(default = "default_true")]
-    pub debug_simulate_external: bool,
     pub updated_at: Iso8601,
-}
-
-impl Default for ProjectWorkflowBinding {
-    fn default() -> Self {
-        Self {
-            flow_id: String::new(),
-            active_version: None,
-            max_concurrency: None,
-            destination_bindings: BTreeMap::new(),
-            breakpoints: Vec::new(),
-            debug_simulate_external: true,
-            updated_at: String::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -1,7 +1,12 @@
 //! The pure form model of a workflow being edited.
 
+use super::data_picker::Takes;
 use super::*;
-use crate::model::{ConditionBranch, ConditionConfig, ConditionMode, ConditionRule};
+use crate::model::{ConditionBranch, ConditionConfig, ConditionMode, ConditionRule, ValueType};
+use crate::run::{
+    dynamic::{condition, loops},
+    expr,
+};
 
 // ---- Form model (pure) -----------------------------------------------------
 
@@ -9,6 +14,43 @@ use crate::model::{ConditionBranch, ConditionConfig, ConditionMode, ConditionRul
 /// source control step's publishing approvals, or any step that asks before it starts.
 pub(super) fn expires(node: &FlowNode) -> bool {
     matches!(node.kind, NodeKind::HumanApproval | NodeKind::SourceControl) || node.approval_required
+}
+
+/// Where on a step's card an arrow starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum Port {
+    /// The only way out of a step.
+    #[default]
+    Out,
+    /// One branch of a condition with two branches.
+    Branch(usize),
+    /// The steps a loop repeats for each item.
+    Each,
+    /// The steps that run once, after the last item.
+    After,
+}
+
+/// The ports of a card: the one on the right and, for a step with two ways out, the one below.
+pub(super) fn ports(node: &FlowNode) -> (Port, Option<Port>) {
+    match node.kind {
+        NodeKind::Condition if node.config.condition.branches.len() == 2 => {
+            (Port::Branch(0), Some(Port::Branch(1)))
+        }
+        NodeKind::Loop => (Port::Each, Some(Port::After)),
+        _ => (Port::Out, None),
+    }
+}
+
+/// Whether the arrow from `from` to the step `to` leaves by the port below the card.
+pub(super) fn leaves_below(from: &FlowNode, to: &str) -> bool {
+    match ports(from) {
+        (Port::Each, _) => from.config.loop_cfg.target_node != to,
+        (Port::Branch(_), _) => {
+            let branches = &from.config.condition.branches;
+            branches[0].target != to && branches[1].target == to
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +184,15 @@ impl FlowForm {
                     http: node.config.http.clone(),
                     github: node.config.github.clone(),
                     discord: node.config.discord.clone(),
+                    on_conflict: if matches!(
+                        node.kind,
+                        NodeKind::Integration | NodeKind::SourceControl
+                    ) {
+                        node.config.on_conflict
+                    } else {
+                        Default::default()
+                    },
+                    conflict_profile_id: node.config.conflict_profile_id.clone(),
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
@@ -159,7 +210,12 @@ impl FlowForm {
                         ConditionConfig::default()
                     },
                 };
+                if crate::run::conflict_agent(&node).is_none() {
+                    node.config.conflict_profile_id = None;
+                }
+                // A source control step names the agent that writes by its instructions.
                 let keeps_profile = node.kind == NodeKind::Agent
+                    || crate::run::step_writes_text(&node)
                     || (node.kind == NodeKind::Condition
                         && node.config.condition.mode == ConditionMode::AgentDecision);
                 if !keeps_profile {
@@ -218,6 +274,8 @@ impl FlowForm {
             for branch in &mut form.node.config.condition.branches {
                 swap(&mut branch.target);
             }
+            swap(&mut form.node.config.loop_cfg.target_node);
+            rename_in_config(&mut form.node.config, &old, new_id);
         }
         for edge in &mut self.edges {
             swap(&mut edge.from);
@@ -237,6 +295,10 @@ impl FlowForm {
                 if branch.target == gone {
                     branch.target.clear();
                 }
+            }
+            let target = &mut form.node.config.loop_cfg.target_node;
+            if *target == gone {
+                target.clear();
             }
         }
         self.edges.retain(|e| e.from != gone && e.to != gone);
@@ -261,19 +323,170 @@ impl FlowForm {
         {
             return false;
         }
-        let from_is_condition = self
-            .nodes
-            .iter()
-            .any(|n| n.node.id == from && n.node.kind == NodeKind::Condition);
-        if from_is_condition {
-            return self.connect_from_condition(from, to);
+        let source = self.nodes.iter().find(|n| n.node.id == from);
+        match source.map(|n| &n.node) {
+            Some(n) if n.kind == NodeKind::Condition => {
+                return self.connect_from_condition(from, to);
+            }
+            Some(n) if n.kind == NodeKind::Loop && n.config.loop_cfg.target_node.is_empty() => {
+                return self.set_loop_target(from, to);
+            }
+            _ => {}
         }
+        self.link(from, to)
+    }
+
+    fn link(&mut self, from: &str, to: &str) -> bool {
         match self.nodes.iter_mut().find(|n| n.node.id == to) {
             Some(n) if !n.node.depends_on.iter().any(|d| d == from) => {
                 n.node.depends_on.push(from.to_owned());
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Connects the `port` of the step `from` to the step `to`.
+    pub(super) fn connect_port(&mut self, from: &str, port: Port, to: &str) -> bool {
+        let known = |id: &str| self.nodes.iter().any(|n| n.node.id == id);
+        if from == to || !known(from) || !known(to) {
+            return false;
+        }
+        match port {
+            Port::Out => self.connect(from, to),
+            Port::Each => self.set_loop_target(from, to),
+            Port::After => {
+                let released = self.loop_target(from).is_some_and(|target| {
+                    let was = target == to;
+                    if was {
+                        target.clear();
+                    }
+                    was
+                });
+                self.link(from, to) || released
+            }
+            Port::Branch(index) => {
+                let node = self.nodes.iter().find(|n| n.node.id == from);
+                let branch = node.and_then(|n| n.node.config.condition.branches.get(index));
+                branch.is_some_and(|b| b.target != to)
+                    && self.set_condition_branch_target(from, index, to.to_owned())
+            }
+        }
+    }
+
+    fn loop_target(&mut self, id: &str) -> Option<&mut String> {
+        let node = self.nodes.iter_mut().find(|n| n.node.id == id)?;
+        Some(&mut node.node.config.loop_cfg.target_node)
+    }
+
+    /// Makes `to` the first step the loop `id` repeats, in place of the one before it.
+    fn set_loop_target(&mut self, id: &str, to: &str) -> bool {
+        let Some(target) = self.loop_target(id) else {
+            return false;
+        };
+        if target == to {
+            return false;
+        }
+        let old = std::mem::replace(target, to.to_owned());
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == old) {
+            n.node.depends_on.retain(|d| d != id);
+        }
+        self.link(id, to);
+        true
+    }
+
+    /// Fills what connecting `from` to `to` already answers: the list a loop goes through and the
+    /// question a condition asks. Leaves alone everything the operator has set.
+    pub(super) fn fill_from(&mut self, from: &str, to: &str, agents: &[AgentProfile], loc: Locale) {
+        let nodes = self.flow_nodes();
+        let Some(node) = nodes.iter().find(|n| n.id == to) else {
+            return;
+        };
+        if node.kind == NodeKind::Loop && node.config.loop_cfg.items_expr.trim().is_empty() {
+            let lists = expr::compatible_suggestions(&nodes, agents, ValueType::List, to);
+            let near: Vec<_> = lists.iter().filter(|s| s.step == from).collect();
+            let found = match (near.as_slice(), lists.as_slice()) {
+                ([one], _) => one.path.clone(),
+                ([], [one]) => one.path.clone(),
+                _ => return,
+            };
+            if let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == to) {
+                n.node.config.loop_cfg.items_expr = found;
+            }
+        } else if node.kind == NodeKind::Condition
+            && node.config.condition.mode == ConditionMode::Rule
+        {
+            let cond = &node.config.condition;
+            let review = condition::review_source(&nodes, agents, to).is_some();
+            let checks = condition::checks_source(&nodes, to).is_some();
+            let answered = match cond.rule {
+                ConditionRule::ReviewApproved => review,
+                ConditionRule::ChecksPassed => checks,
+                ConditionRule::DecisionChoice => true,
+                ConditionRule::Expression => !cond.expression.trim().is_empty(),
+            };
+            if !answered {
+                let rule = if review {
+                    ConditionRule::ReviewApproved
+                } else if checks {
+                    ConditionRule::ChecksPassed
+                } else {
+                    ConditionRule::Expression
+                };
+                self.set_condition_rule(to, rule, loc);
+            }
+        }
+    }
+
+    /// Chooses the agent of the step `id`, which may be what the steps after it were waiting for.
+    pub(super) fn set_profile(
+        &mut self,
+        id: &str,
+        profile: &str,
+        agents: &[AgentProfile],
+        loc: Locale,
+    ) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == id) {
+            n.node.profile_id = Some(profile.to_owned());
+            // The step never asks for more copies than the agent takes.
+            let limit = agents.iter().find(|a| a.id == profile);
+            if let Some(limit) = limit.map(|a| a.limits.max_instances.max(1)) {
+                let spawn = &mut n.node.spawn;
+                spawn.max_instances = spawn.max_instances.min(limit);
+                spawn.min_instances = spawn.min_instances.min(limit);
+                spawn.concurrency_cap = spawn.concurrency_cap.min(limit);
+            }
+        }
+        let nodes = self.flow_nodes();
+        for after in loops::following(&nodes, id) {
+            if let Some(node) = nodes.iter().find(|n| n.id == after) {
+                for from in &node.depends_on {
+                    self.fill_from(from, &after, agents, loc);
+                }
+            }
+        }
+    }
+
+    /// Changes the comparison of the condition `id`, when its expression is one.
+    pub(super) fn compare(
+        &mut self,
+        id: &str,
+        agents: &[AgentProfile],
+        change: impl FnOnce(&mut expr::Comparison),
+    ) {
+        let data = data_picker::available(self, agents, id, Takes::Anything, Locale::English);
+        let Some(node) = self.nodes.iter_mut().find(|n| n.node.id == id) else {
+            return;
+        };
+        let expression = &mut node.node.config.condition.expression;
+        if let Some(mut comparison) = expr::Comparison::parse(expression) {
+            change(&mut comparison);
+            let path = format!("{{{{{}}}}}", comparison.data);
+            let of = data
+                .iter()
+                .find(|d| d.path == path)
+                .map_or(ValueType::Any, |d| d.value_type);
+            *expression = comparison.to_expr(of);
         }
     }
 
@@ -333,6 +546,10 @@ impl FlowForm {
             let before = n.node.depends_on.len();
             n.node.depends_on.retain(|d| d != from);
             changed |= n.node.depends_on.len() != before;
+        }
+        if let Some(target) = self.loop_target(from).filter(|target| *target == to) {
+            target.clear();
+            changed = true;
         }
         if let Some(src) = self
             .nodes
@@ -479,57 +696,14 @@ impl FlowForm {
         self.seed_condition_rule_branches(cond_id, rule, loc);
     }
 
-    pub(super) fn set_source_control_action(&mut self, node_id: &str, action: SourceControlAction) {
-        let Some(nf) = self
-            .nodes
-            .iter_mut()
-            .find(|n| n.node.id == node_id && n.node.kind == NodeKind::SourceControl)
-        else {
-            return;
-        };
-        let cfg = &mut nf.node.config;
-        cfg.sc_action = action;
-        match action {
-            SourceControlAction::WaitCiAndMerge => {
-                cfg.wait_for_ci = true;
-                cfg.merge_pr = true;
-                cfg.update_base_branch = true;
-            }
-            SourceControlAction::PublishPr => {
-                cfg.merge_pr = false;
-                cfg.wait_for_ci = false;
-                cfg.update_base_branch = false;
-            }
-            SourceControlAction::Full => {}
-        }
-    }
-
     /// Auto-seeds standard branches when switching a Condition node to `ReviewApproved` or
     /// `ChecksPassed` and removes now-orphaned forward `depends_on` edges from dropped branches.
     fn seed_condition_rule_branches(&mut self, cond_id: &str, rule: ConditionRule, loc: Locale) {
-        let expected: Option<(&str, &str, &str, &str)> = match rule {
-            ConditionRule::ReviewApproved => Some((
-                "approved",
-                "workflows.cond.branch.approved",
-                "changes_requested",
-                "workflows.cond.branch.needs_fixes",
-            )),
-            ConditionRule::ChecksPassed => Some((
-                "passed",
-                "workflows.cond.branch.passed",
-                "failed",
-                "workflows.cond.branch.failed",
-            )),
-            ConditionRule::DecisionChoice => None,
-            ConditionRule::Expression => Some((
-                "true",
-                "workflows.cond.branch.passed",
-                "false",
-                "workflows.cond.branch.failed",
-            )),
-        };
-        let Some((k1, l1, k2, l2)) = expected else {
-            return;
+        let (k1, k2) = match rule {
+            ConditionRule::ReviewApproved => ("approved", "changes_requested"),
+            ConditionRule::ChecksPassed => ("passed", "failed"),
+            ConditionRule::Expression => ("true", "false"),
+            ConditionRule::DecisionChoice => return,
         };
         let Some(pos) = self
             .nodes
@@ -547,6 +721,12 @@ impl FlowForm {
         }
         let old_0 = cond.branches.first().cloned();
         let old_1 = cond.branches.get(1).cloned();
+        // The two ways of a rule keep the names the operator gave them.
+        let named = cond.branches.len() == 2;
+        let label = |old: &Option<ConditionBranch>, key: &str| match old {
+            Some(b) if named && !b.label.trim().is_empty() => b.label.clone(),
+            _ => loc.text(key).to_owned(),
+        };
         let dropped: Vec<String> = cond
             .branches
             .iter()
@@ -556,13 +736,13 @@ impl FlowForm {
             .collect();
         cond.branches = vec![
             ConditionBranch {
-                label: loc.text(l1).to_owned(),
+                label: label(&old_0, "workflows.cond.branch.yes"),
                 when: k1.to_owned(),
                 target: old_0.as_ref().map(|b| b.target.clone()).unwrap_or_default(),
                 max_loops: old_0.and_then(|b| b.max_loops),
             },
             ConditionBranch {
-                label: loc.text(l2).to_owned(),
+                label: label(&old_1, "workflows.cond.branch.else"),
                 when: k2.to_owned(),
                 target: old_1.as_ref().map(|b| b.target.clone()).unwrap_or_default(),
                 max_loops: old_1.and_then(|b| b.max_loops),
@@ -665,13 +845,7 @@ impl FlowForm {
 }
 
 pub(super) fn default_condition_config(loc: Option<Locale>) -> ConditionConfig {
-    let (approved, needs_fixes) = match loc {
-        Some(l) => (
-            l.text("workflows.cond.branch.approved").to_owned(),
-            l.text("workflows.cond.branch.needs_fixes").to_owned(),
-        ),
-        None => ("Approved".to_owned(), "Needs fixes".to_owned()),
-    };
+    let loc = loc.unwrap_or(Locale::English);
     ConditionConfig {
         mode: ConditionMode::Rule,
         rule: ConditionRule::ReviewApproved,
@@ -679,18 +853,47 @@ pub(super) fn default_condition_config(loc: Option<Locale>) -> ConditionConfig {
         expression: String::new(),
         branches: vec![
             ConditionBranch {
-                label: approved,
+                label: loc.text("workflows.cond.branch.yes").to_owned(),
                 when: "approved".into(),
                 target: String::new(),
                 max_loops: None,
             },
             ConditionBranch {
-                label: needs_fixes,
+                label: loc.text("workflows.cond.branch.else").to_owned(),
                 when: "changes_requested".into(),
                 target: String::new(),
                 max_loops: None,
             },
         ],
+    }
+}
+
+/// Every text of a step's configuration that may read the data of another step.
+fn rename_in_config(config: &mut NodeConfig, old: &str, new: &str) {
+    let templates = [
+        &mut config.prompt_template,
+        &mut config.file.path,
+        &mut config.file.content_template,
+        &mut config.transform.template,
+        &mut config.command.program,
+        &mut config.command.cwd,
+        &mut config.http.path,
+        &mut config.http.body_template,
+        &mut config.github.number,
+        &mut config.github.title_template,
+        &mut config.github.body_template,
+        &mut config.github.branch,
+        &mut config.discord.message_template,
+    ];
+    for text in templates.into_iter().chain(&mut config.command.args) {
+        *text = expr::rename_in_template(text, old, new);
+    }
+    for text in [
+        &mut config.condition.expression,
+        &mut config.transform.input_expr,
+        &mut config.loop_cfg.items_expr,
+    ] {
+        *text = expr::rename_step(text, old, new);
     }
 }
 

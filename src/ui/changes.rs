@@ -520,7 +520,7 @@ fn ensure_input(
 }
 
 /// The diff with its added and removed lines in the success and danger colors.
-fn colored(text: &str, cx: &App) -> StyledText {
+pub(crate) fn colored(text: &str, cx: &App) -> StyledText {
     let highlights = diff::lines(text).into_iter().map(|(range, line)| {
         let tone = match line {
             diff::Line::Added => Tone::Success,

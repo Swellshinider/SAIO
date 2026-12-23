@@ -297,6 +297,7 @@ fn plan_revision_context_is_bounded_and_cannot_close_its_delimiters() {
             "é".repeat(3_900)
         ),
         previous_reports: vec![format!("OLD-PLAN {}", "界".repeat(64 * 1024))],
+        settled: false,
     };
     let revisions = vec![&revision; 8];
     let dynamic = Dynamic {
@@ -320,6 +321,7 @@ fn plan_revision_keeps_a_full_report_and_says_when_it_cuts_the_previous_result()
         round: 0,
         feedback: "x".repeat(4_000),
         previous_reports: vec![format!("{}TAIL-MARKER", "r".repeat(60 * 1024))],
+        settled: false,
     };
     let render = |revision: &crate::model::PlanRevision| {
         let dynamic = Dynamic {

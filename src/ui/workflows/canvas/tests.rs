@@ -103,14 +103,67 @@ fn dropping_snaps_to_a_nearby_input_port_or_a_card_under_the_pointer() {
 
 #[test]
 fn a_click_hits_an_arrow_within_reach_at_any_zoom() {
-    let (from, to) = (Pt::new(0.0, 0.0), Pt::new(200.0, 100.0));
-    let middle = sample(&curve(from, to), 2)[1];
-    assert!(edge_hit(from, to, middle, 1.0));
-    assert!(edge_hit(from, to, middle.add(Pt::new(0.0, 5.0)), 1.0));
-    assert!(!edge_hit(from, to, middle.add(Pt::new(0.0, 12.0)), 1.0));
-    assert!(edge_hit(from, to, middle.add(Pt::new(0.0, 10.0)), 0.5));
-    assert!(!edge_hit(from, to, middle.add(Pt::new(0.0, 40.0)), 0.5));
-    assert!(!edge_hit(from, to, Pt::new(500.0, 500.0), 1.0));
+    for below in [false, true] {
+        let edge = DepEdge {
+            from_id: "a".into(),
+            to_id: "b".into(),
+            from: Pt::new(0.0, 0.0),
+            to: Pt::new(200.0, 100.0),
+            below,
+        };
+        let middle = sample(&curve(edge.from, edge.to, below), 2)[1];
+        let hit = |dy: f32, zoom| edge_hit(&edge, middle.add(Pt::new(0.0, dy)), zoom);
+        assert!(hit(0.0, 1.0));
+        assert!(hit(5.0, 1.0));
+        assert!(!hit(-60.0, 1.0));
+        assert!(hit(10.0, 0.5));
+        assert!(!hit(-90.0, 0.5));
+        assert!(!edge_hit(&edge, Pt::new(500.0, 500.0), 1.0));
+    }
+}
+
+#[test]
+fn a_loop_and_an_if_leave_by_the_right_and_by_the_bottom() {
+    let mut owner = node("loop", &[]);
+    owner.kind = NodeKind::Loop;
+    owner.config.loop_cfg.target_node = "build".into();
+    let nodes = [
+        owner,
+        node("after", &["loop"]),
+        node("build", &["loop"]),
+        node("test", &["build"]),
+    ];
+    let mut f = form(&nodes, vec![]);
+    f.layout = auto_layout(&nodes);
+    assert!(
+        f.layout["after"][1] > f.layout["build"][1],
+        "what runs after goes below"
+    );
+    let cards = card_rects(&f);
+    let rect = |id: &str| cards.iter().find(|(c, _)| c == id).unwrap().1;
+    let edges = dependency_edges(&f, &cards);
+    let edge = |to: &str| edges.iter().find(|e| e.to_id == to).unwrap();
+    assert!(!edge("build").below);
+    assert!(edge("after").below);
+    assert_eq!(edge("after").from, shapes::bottom_port(rect("loop")));
+    let arcs = rework_arcs(&f, &cards, Locale::English);
+    assert_eq!(arcs.len(), 1, "one way back, from the last repeated step");
+    assert_eq!(arcs[0].from, shapes::top_port(rect("test")));
+    assert_eq!(arcs[0].to, shapes::top_port(rect("loop")));
+
+    // An else that goes back runs under the cards.
+    let mut cond = node("if", &["a"]);
+    cond.kind = NodeKind::Condition;
+    cond.config.condition = crate::ui::workflows::form::default_condition_config(None);
+    cond.config.condition.branches[1].target = "a".into();
+    let nodes = [node("a", &[]), cond];
+    let mut f = form(&nodes, vec![]);
+    f.layout = auto_layout(&nodes);
+    let cards = card_rects(&f);
+    let arcs = rework_arcs(&f, &cards, Locale::English);
+    assert!(arcs[0].below);
+    let lowest = cards.iter().map(|(_, r)| r.max.y).fold(0.0, f32::max);
+    assert!(sample(&arc_curve(&arcs[0]), 2)[1].y > lowest);
 }
 
 #[test]
@@ -254,7 +307,10 @@ fn dependency_edges_follow_the_cards_of_a_large_flow() {
     fill_missing(&mut f.layout, &nodes);
     let edges = dependency_edges(&f, &card_rects(&f));
     assert_eq!(edges.len(), 199);
-    assert_eq!((edges[0].0.as_str(), edges[0].1.as_str()), ("n0", "n1"));
+    assert_eq!(
+        (edges[0].from_id.as_str(), edges[0].to_id.as_str()),
+        ("n0", "n1")
+    );
 }
 
 #[test]
@@ -319,26 +375,6 @@ fn mermaid_draws_condition_as_diamond_with_branch_and_rework_labels() {
 }
 
 #[test]
-fn add_groups_categorizes_steps_and_excludes_orchestrator_decision() {
-    let groups = add_groups(&[], Locale::English);
-    assert_eq!(groups.len(), 4);
-    let all_kinds: Vec<NodeKind> = groups
-        .iter()
-        .flat_map(|g| g.items.iter().map(|i| i.kind))
-        .collect();
-    assert!(all_kinds.contains(&NodeKind::Condition));
-    assert!(all_kinds.contains(&NodeKind::DynamicFanout));
-    assert!(all_kinds.contains(&NodeKind::Loop));
-    assert!(all_kinds.contains(&NodeKind::File));
-    assert!(all_kinds.contains(&NodeKind::Transform));
-    assert!(all_kinds.contains(&NodeKind::Command));
-    assert!(all_kinds.contains(&NodeKind::HttpRequest));
-    assert!(all_kinds.contains(&NodeKind::GitHub));
-    assert!(all_kinds.contains(&NodeKind::DiscordWebhook));
-    assert!(!all_kinds.contains(&NodeKind::OrchestratorDecision));
-}
-
-#[test]
 fn edge_badges_never_overlap_cards_or_each_other_at_any_zoom() {
     let ids = [
         "plan",
@@ -398,7 +434,7 @@ fn rework_badge_sits_strictly_above_curve_apex_at_51_percent() {
     let apex_scene = sample(&arc_top(from, to), 2)[1];
     let anchor_screen = Pt::new(apex_scene.x * zoom, apex_scene.y * zoom);
     let (pill_size, _, _, _) = pill_metrics("\u{d7}2", zoom);
-    let center = place_rework_badge_screen(anchor_screen, pill_size);
+    let center = place_rework_badge_screen(anchor_screen, pill_size, false);
     let pill_bottom = center.y + pill_size.y * 0.5;
     assert!(
         pill_bottom < anchor_screen.y - 5.0,
@@ -458,7 +494,7 @@ fn mermaid_exports_distinct_shapes_for_special_nodes() {
 }
 
 #[test]
-fn conditional_routing_auto_layout_centers_diamond_and_join_vertically() {
+fn conditional_routing_auto_layout_centers_diamond_vertically() {
     let agents = vec![];
     let tpl = crate::defaults::template_conditional_routing(&agents);
     let layout = auto_layout(&tpl.nodes);
@@ -467,17 +503,10 @@ fn conditional_routing_auto_layout_centers_diamond_and_join_vertically() {
         let at = layout[id];
         Rect2::from_min_size(Pt::new(at[0], at[1]), shapes::node_size(n.kind))
     };
-    let (route, a, b, join) = (
-        rect("route"),
-        rect("agent_a"),
-        rect("agent_b"),
-        rect("join"),
-    );
+    let (route, a, b) = (rect("route"), rect("agent_a"), rect("agent_b"));
     let expected_mid = (a.center().y + b.center().y) * 0.5;
     assert!((route.center().y - expected_mid).abs() < 0.01);
-    assert!((join.center().y - expected_mid).abs() < 0.01);
     assert!(route.max.x < a.min.x);
-    assert!(a.max.x < join.min.x);
     assert!(a.max.y < b.min.y);
 }
 
@@ -500,11 +529,6 @@ fn all_node_kinds_have_positive_sizes_and_insets_inside_bounds() {
                 "{kind:?}: inner corner {corner:?} falls outside silhouette {sz:?}"
             );
         }
-        let bp = shapes::breakpoint_anchor(kind, rect);
-        assert!(
-            (bp.y - rect.min.y).abs() < 0.01 && bp.x >= rect.min.x && bp.x <= rect.max.x,
-            "{kind:?}: breakpoint anchor {bp:?} not on top edge"
-        );
     }
 }
 
@@ -582,9 +606,9 @@ fn arc_top_clears_taller_intermediate_node() {
             max_loops: 2,
         }],
     );
-    let arcs = rework_arcs(&f, &cards);
+    let arcs = rework_arcs(&f, &cards, Locale::English);
     assert_eq!(arcs.len(), 1);
-    let curve = arc_top_with_clearance(arcs[0].from, arcs[0].to, arcs[0].clearance_y);
+    let curve = arc_curve(&arcs[0]);
     let apex = sample(&curve, 2)[1];
     assert!(
         apex.y < 0.0,

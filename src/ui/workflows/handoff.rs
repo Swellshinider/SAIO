@@ -3,12 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::FlowForm;
+use super::data_picker::{Takes, available, port_name};
 use crate::i18n::Locale;
 use crate::model::{
     AgentProfile, ConditionMode, ConditionRule, FlowNode, NodeKind, SourceControlAction,
     SpawnPolicy,
 };
-use crate::run::report;
+use crate::run::{dynamic::loops, expr, report};
 use crate::theme::Tone;
 
 /// Plain-language communication summary derived for one workflow step.
@@ -16,6 +17,8 @@ use crate::theme::Tone;
 pub(super) struct StepHandoff {
     pub(super) receives: Vec<String>,
     pub(super) produces: String,
+    /// The data later steps can use, each with its type.
+    pub(super) data: Vec<String>,
     pub(super) card_hint: String,
 }
 
@@ -33,6 +36,8 @@ pub(super) struct ConditionReworkLoop {
     pub(super) to: String,
     pub(super) label: String,
     pub(super) max_loops: u32,
+    /// Whether the branch is the one below the card.
+    pub(super) below: bool,
 }
 
 /// All strict upstream ancestors of `id` in `nodes` (following `depends_on` transitively).
@@ -79,6 +84,7 @@ pub(super) fn condition_rework_loops(form: &FlowForm) -> Vec<ConditionReworkLoop
                     to: branch.target.clone(),
                     label: branch.label.clone(),
                     max_loops: branch.max_loops.unwrap_or(1).max(1),
+                    below: super::form::leaves_below(node, &branch.target),
                 });
             }
         }
@@ -122,7 +128,7 @@ fn agent_display_name(node: &FlowNode, agents: &[AgentProfile], loc: Locale) -> 
         Some(a) if a.enabled => a.name.clone(),
         Some(a) => loc.format("workflows.profile_disabled", &[("name", &a.name)]),
         None if node.profile_id.is_some() => loc.text("workflows.agent_missing").to_owned(),
-        None => loc.text("common.none").to_owned(),
+        None => loc.text("workflows.profile_choose").to_owned(),
     }
 }
 
@@ -188,24 +194,32 @@ fn upstream_input_line(
         NodeKind::OrchestratorDecision => {
             loc.format("workflows.handoff.from_decision", &[("from", &dep.id)])
         }
+        NodeKind::Loop if dep.config.loop_cfg.target_node == receiver.id => {
+            loc.format("workflows.handoff.loop_item", &[("from", &dep.id)])
+        }
         NodeKind::Loop
         | NodeKind::File
         | NodeKind::Transform
         | NodeKind::Command
         | NodeKind::HttpRequest
         | NodeKind::GitHub
-        | NodeKind::DiscordWebhook => format!(
-            "{} ({})",
-            dep.id,
-            loc.text(&format!("workflows.kind.{}", dep.kind.key()))
-        ),
+        | NodeKind::DiscordWebhook => {
+            let names: Vec<String> = expr::output_ports(dep, agents)
+                .iter()
+                .map(|(port, _)| port_name(dep, port, agents, loc))
+                .collect();
+            loc.format(
+                "workflows.handoff.from_data",
+                &[("from", &dep.id), ("data", &names.join(", "))],
+            )
+        }
         NodeKind::Join => loc.format("workflows.handoff.from_join", &[("from", &dep.id)]),
         NodeKind::SourceControl => {
             let feeds_ci_condition = receiver.kind == NodeKind::Condition
                 && receiver.config.condition.mode == ConditionMode::Rule
                 && receiver.config.condition.rule == ConditionRule::ChecksPassed
                 && (dep.config.sc_action == SourceControlAction::WaitCiAndMerge
-                    || dep.config.wait_for_ci);
+                    || dep.config.waits_ci());
             let key = if feeds_ci_condition {
                 "workflows.handoff.from_git_ci"
             } else {
@@ -213,6 +227,9 @@ fn upstream_input_line(
                     SourceControlAction::PublishPr => "workflows.handoff.from_git_publish_pr",
                     SourceControlAction::WaitCiAndMerge => "workflows.handoff.from_git_ci_merge",
                     SourceControlAction::Full => "workflows.handoff.from_git",
+                    SourceControlAction::Commit => "workflows.handoff.from_git_commit",
+                    SourceControlAction::Push => "workflows.handoff.from_git_push",
+                    SourceControlAction::WaitCi => "workflows.handoff.from_git_ci",
                 }
             };
             loc.format(key, &[("from", &dep.id)])
@@ -231,8 +248,19 @@ pub(super) fn describe_step(
     let by_id: HashMap<&str, &FlowNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut receives = Vec::new();
 
-    if node.depends_on.is_empty() || node.kind == NodeKind::Agent {
+    let runs_agent = node.kind == NodeKind::Agent
+        || (node.kind == NodeKind::Condition
+            && node.config.condition.mode == ConditionMode::AgentDecision
+            && node.profile_id.is_some());
+    if runs_agent {
         receives.push(loc.text("workflows.handoff.receives_task").to_owned());
+    } else if node.depends_on.is_empty() {
+        receives.push(loc.text("workflows.handoff.receives_nothing").to_owned());
+    }
+    if let Some(owner) = loops::owner(&nodes, &node.id)
+        && !node.depends_on.contains(&owner.id)
+    {
+        receives.push(loc.format("workflows.handoff.loop_item", &[("from", &owner.id)]));
     }
     for dep_id in &node.depends_on {
         if let Some(dep) = by_id.get(dep_id.as_str()) {
@@ -271,10 +299,6 @@ pub(super) fn describe_step(
     }
 
     // Isolated Git worktree note for steps that run an agent process.
-    let runs_agent = node.kind == NodeKind::Agent
-        || (node.kind == NodeKind::Condition
-            && node.config.condition.mode == ConditionMode::AgentDecision
-            && node.profile_id.is_some());
     if runs_agent {
         let prof = profile_of(node, agents);
         let key = if node.kind == NodeKind::Agent && is_writer(prof) {
@@ -304,12 +328,22 @@ pub(super) fn describe_step(
         NodeKind::Integration => loc
             .text("workflows.handoff.produces_integration")
             .to_owned(),
+        NodeKind::Condition if node.config.condition.branches.len() == 2 => {
+            let branches = &node.config.condition.branches;
+            loc.format(
+                "workflows.handoff.produces_if",
+                &[("yes", &branches[0].label), ("else", &branches[1].label)],
+            )
+        }
         NodeKind::Condition => loc.format(
             "workflows.handoff.produces_condition",
             &[("count", &node.config.condition.branches.len().to_string())],
         ),
         NodeKind::SourceControl => {
             let key = match node.config.sc_action {
+                SourceControlAction::Commit => "workflows.handoff.produces_git_commit",
+                SourceControlAction::Push => "workflows.handoff.produces_git_push",
+                SourceControlAction::WaitCi => "workflows.handoff.produces_git_ci",
                 SourceControlAction::PublishPr => "workflows.handoff.produces_git_publish_pr",
                 SourceControlAction::WaitCiAndMerge => {
                     if node.config.wait_for_ci {
@@ -334,21 +368,16 @@ pub(super) fn describe_step(
         NodeKind::OrchestratorDecision => {
             loc.text("workflows.handoff.produces_decision").to_owned()
         }
-        NodeKind::Loop => format!(
-            "{} ({})",
-            loc.text("workflows.kind.loop"),
-            node.config.loop_cfg.max_iterations
-        ),
-        NodeKind::File => format!(
-            "{} ({})",
-            loc.text("workflows.kind.file"),
-            node.config.file.op.key()
-        ),
-        NodeKind::Transform => format!(
-            "{} ({})",
-            loc.text("workflows.kind.transform"),
-            node.config.transform.op.key()
-        ),
+        NodeKind::Loop => loc.text("workflows.handoff.produces_loop").to_owned(),
+        NodeKind::File => {
+            let key = format!("workflows.file_op.{}", node.config.file.op.key());
+            let op = loc.text(&key);
+            format!("{op} {}", node.config.file.path).trim().to_owned()
+        }
+        NodeKind::Transform => {
+            let op = node.config.transform.op.key();
+            loc.text(&format!("workflows.transform_op.{op}")).to_owned()
+        }
         NodeKind::Command => {
             let prog = node.config.command.program.trim();
             if prog.is_empty() {
@@ -364,11 +393,10 @@ pub(super) fn describe_step(
         )
         .trim()
         .to_owned(),
-        NodeKind::GitHub => format!(
-            "{} ({})",
-            loc.text("workflows.kind.github"),
-            node.config.github.op.key()
-        ),
+        NodeKind::GitHub => {
+            let op = node.config.github.op.key();
+            loc.text(&format!("workflows.github_op.{op}")).to_owned()
+        }
         NodeKind::DiscordWebhook => loc.text("workflows.kind.discord_webhook").to_owned(),
     };
 
@@ -400,12 +428,28 @@ pub(super) fn describe_step(
                 }
             }
         }
+        NodeKind::Loop => {
+            let list = node.config.loop_cfg.items_expr.trim();
+            available(form, agents, &node.id, Takes::List, loc)
+                .into_iter()
+                .find(|d| d.path == list)
+                .map_or(list.to_owned(), |d| d.label)
+        }
         _ => produces.clone(),
     };
+    let data = expr::output_ports(node, agents)
+        .iter()
+        .map(|(port, value_type)| {
+            let key = format!("workflows.value_type.{}", value_type.key());
+            let kind = loc.text(&key);
+            format!("{} ({kind})", port_name(node, port, agents, loc))
+        })
+        .collect();
 
     StepHandoff {
         receives,
         produces,
+        data,
         card_hint,
     }
 }
@@ -453,7 +497,7 @@ pub(super) fn edge_label(
                 });
             }
             let tone = match first.when.as_str() {
-                "approved" | "passed" => Tone::Success,
+                "approved" | "passed" | "true" => Tone::Success,
                 "changes_requested" | "failed" => Tone::Warning,
                 _ => Tone::Info,
             };
@@ -465,6 +509,19 @@ pub(super) fn edge_label(
             return Some(EdgeBadge { text, tone });
         }
         return None;
+    }
+
+    if from.kind == NodeKind::Loop {
+        let below = super::form::leaves_below(from, to_id);
+        let (key, tone) = if below {
+            ("workflows.port.after", Tone::Neutral)
+        } else {
+            ("workflows.port.each", Tone::Info)
+        };
+        return Some(EdgeBadge {
+            text: loc.text(key).to_owned(),
+            tone,
+        });
     }
 
     if from.kind == NodeKind::Agent
@@ -562,8 +619,13 @@ mod tests {
         // Planner
         let plan_h = describe_step(&form, &by_id("plan"), &agents, loc);
         assert_eq!(plan_h.produces, "Plan (list of items)");
-        assert!(plan_h.receives.iter().any(|r| r.contains("Task prompt")));
-        assert!(plan_h.receives.iter().any(|r| r.contains("read-only")));
+        assert!(plan_h.receives.iter().any(|r| r.contains("The task")));
+        assert!(
+            plan_h
+                .receives
+                .iter()
+                .any(|r| r.contains("changes nothing"))
+        );
 
         // Split plan
         let split_h = describe_step(&form, &by_id("split_plan"), &agents, loc);
@@ -573,19 +635,14 @@ mod tests {
         // Builder (per plan item + incoming Condition rework loop)
         let build_h = describe_step(&form, &by_id("build"), &agents, loc);
         assert_eq!(build_h.produces, "Code changes + report");
-        assert!(
-            build_h
-                .receives
-                .iter()
-                .any(|r| r.contains("1 isolated plan item"))
-        );
+        assert!(build_h.receives.iter().any(|r| r.contains("one plan item")));
         assert!(
             build_h
                 .receives
                 .iter()
                 .any(|r| r.contains("review_check") && r.contains("Needs fixes"))
         );
-        assert!(build_h.receives.iter().any(|r| r.contains("worker branch")));
+        assert!(build_h.receives.iter().any(|r| r.contains("own copy")));
 
         // Integration
         let int_h = describe_step(&form, &by_id("integrate"), &agents, loc);
@@ -594,7 +651,7 @@ mod tests {
             int_h
                 .receives
                 .iter()
-                .any(|r| r.contains("build") && r.contains("worker branch"))
+                .any(|r| r.contains("build") && r.contains("committed work"))
         );
 
         // Reviewer
@@ -609,7 +666,7 @@ mod tests {
 
         // Condition (IF)
         let cond_h = describe_step(&form, &by_id("review_check"), &agents, loc);
-        assert_eq!(cond_h.produces, "IF · 2 branches");
+        assert_eq!(cond_h.produces, "Goes on through Approved or Needs fixes");
         assert!(
             cond_h
                 .receives
@@ -663,7 +720,7 @@ mod tests {
             .node
             .clone();
         let h_a = describe_step(&form, &agent_a, &agents, loc);
-        assert!(h_a.receives.iter().any(|r| r.contains("Task prompt")));
+        assert!(h_a.receives.iter().any(|r| r.contains("The task")));
         assert!(
             h_a.receives
                 .iter()

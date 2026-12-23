@@ -3,6 +3,15 @@ use crate::theme::px;
 use gpui_kit::base::FocusTrapElement as _;
 
 impl SaioApp {
+    fn travel_flow_edits(&mut self, undo: bool, cx: &mut Context<Self>) {
+        if self.global_view == GlobalView::Workflows
+            && !self.modal_active()
+            && self.workflows_ui.time_travel(undo)
+        {
+            cx.notify();
+        }
+    }
+
     fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_recents_probe();
         let s = theme::surfaces(cx);
@@ -468,6 +477,12 @@ impl Render for SaioApp {
                 } else {
                     app.open_sidebar_search(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|app, _: &UndoFlowEdit, _, cx| {
+                app.travel_flow_edits(true, cx);
+            }))
+            .on_action(cx.listener(|app, _: &RedoFlowEdit, _, cx| {
+                app.travel_flow_edits(false, cx);
             }))
             .on_action(cx.listener(|app, _: &DismissOverlay, window, cx| {
                 let modal_shown = app.modal_focus.is_some();
