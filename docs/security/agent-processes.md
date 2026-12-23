@@ -3,7 +3,7 @@
 The runner starts the native clients and the test commands of a workflow. The code is in
 `src/run/backend.rs`, `agent.rs`, `process.rs` and `redact.rs`, and the Runs screen starts
 it, only after the operator starts a run. The screen reads the logs back through
-`src/run/logs.rs`, which accepts only plain run and step names, refuses a link at every part
+`src/run/logs.rs`, which accepts only a plain run name, derives a plain one from the step id, refuses a link at every part
 of the path, reads at most 512 KiB from the end and shows the redacted text as plain text,
 without terminal escape sequences, control characters or invisible format characters (zero-width
 and bidirectional controls), so a client cannot draw over the screen or reorder what is read.

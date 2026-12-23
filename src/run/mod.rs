@@ -51,8 +51,8 @@ use crate::providers;
 use crate::store::{self, Store};
 
 pub use engine::Engine;
+pub(crate) use engine::{conflict_agent, is_denied, step_has_instructions, step_writes_text};
 pub use engine::{conflict_sides, publication};
-pub(crate) use engine::{is_denied, step_has_instructions, step_writes_text};
 #[cfg(test)]
 pub use prepare::flow_requires_git;
 pub use prepare::{Admission, StartRequest, prepare_or_enqueue, prepare_with_guidance};

@@ -377,6 +377,8 @@ pub struct Comparison {
     pub data: String,
     pub test: Test,
     pub value: String,
+    /// How a value that looks like a number was written: bare (`true`) or in quotes.
+    pub number: Option<bool>,
 }
 
 impl Comparison {
@@ -388,6 +390,7 @@ impl Comparison {
                 data: path_text(data)?,
                 test,
                 value: String::new(),
+                number: None,
             })
         };
         let is_empty = Tok::Ident("is_empty".into());
@@ -418,18 +421,32 @@ impl Comparison {
             Tok::Lt => Test::Less,
             _ => return None,
         };
+        let number = match tokens.last() {
+            Some(Tok::Num(_)) => Some(true),
+            Some(Tok::Str(s)) if plain_number(s) => Some(false),
+            _ => None,
+        };
         Some(Self {
             value,
+            number,
             ..plain(data, test)?
         })
     }
 
-    /// The expression. `number` says that the data is a number, so the value is one too.
-    pub fn to_expr(&self, number: bool) -> String {
+    /// The expression for data of type `of`. A number is written bare when the data is one,
+    /// and for untyped data unless it was saved in quotes. Text is always quoted.
+    pub fn to_expr(&self, of: ValueType) -> String {
         let data = &self.data;
         let value = self.value.trim();
-        let number = number || matches!(self.test, Test::Greater | Test::Less);
-        let value = if number && value.parse::<f64>().is_ok_and(f64::is_finite) {
+        let ordered = matches!(self.test, Test::Greater | Test::Less);
+        let bare = if of == ValueType::Number || ordered {
+            value.parse::<f64>().is_ok_and(f64::is_finite)
+        } else {
+            let untyped = matches!(of, ValueType::Any | ValueType::Json)
+                && matches!(self.test, Test::Is | Test::IsNot);
+            of != ValueType::Text && self.number.unwrap_or(untyped) && plain_number(value)
+        };
+        let value = if bare {
             value.to_owned()
         } else {
             quoted(value)
@@ -469,6 +486,12 @@ fn path_text(tokens: &[Tok]) -> Option<String> {
         };
     }
     Some(text)
+}
+
+/// A number that reads back as written. `007`, `1.10` or a long id would change, so they are text.
+fn plain_number(text: &str) -> bool {
+    text.parse::<f64>()
+        .is_ok_and(|n| n.is_finite() && n.to_string() == text)
 }
 
 fn quoted(text: &str) -> String {
@@ -1319,7 +1342,12 @@ mod tests {
             ("!tests.passed", false),
         ] {
             let read = Comparison::parse(text).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!(read.to_expr(number), text);
+            let of = if number {
+                ValueType::Number
+            } else {
+                ValueType::Any
+            };
+            assert_eq!(read.to_expr(of), text);
         }
         assert_eq!(
             Comparison::parse("{{tests.passed == false}}").unwrap().test,

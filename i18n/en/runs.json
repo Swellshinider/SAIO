@@ -305,6 +305,7 @@
   "runs.refusal.rule.condition_source": "The condition {node} asks about a review, a test or a decision that no step before it gives. Connect one before it or change its question.",
   "runs.refusal.rule.merge_needs_publish": "Step {node} waits for CI or merges, so it needs a source control step before it that opens the pull request. Add one, or tick Open a pull request on {node}.",
   "runs.refusal.rule.publish_needs_writer": "Source control step {node} has nothing to publish. Connect a step before it whose agent may change files.",
+  "runs.refusal.rule.conflict_agent_files": "Step {node} resolves conflicts with an agent that cannot change files. Choose another one.",
   "runs.refusal.unreadable": "The task or the workflow could not be read.",
   "runs.list.count": "Showing the newest {shown} of {total} runs.",
   "runs.list.older": "Show older runs",

@@ -71,7 +71,7 @@ impl ExecMode {
     }
 
     pub(super) fn apply(self, node: &mut FlowNode, profile_limit: Option<u32>) {
-        let cap_hint = profile_limit.map_or(4, |l| l.clamp(2, 4));
+        let cap_hint = profile_limit.map_or(4, |l| l.clamp(1, 4));
         match self {
             Self::Single => {
                 node.spawn.policy = SpawnPolicy::Fixed;
@@ -90,7 +90,7 @@ impl ExecMode {
             Self::MultipleFixed => {
                 node.spawn.policy = SpawnPolicy::Fixed;
                 if node.spawn.max_instances <= 1 {
-                    let target = profile_limit.map_or(2, |l| l.clamp(2, 2));
+                    let target = profile_limit.map_or(2, |l| l.clamp(1, 2));
                     node.spawn.min_instances = 1;
                     node.spawn.max_instances = target;
                     node.spawn.concurrency_cap = target;
@@ -231,7 +231,7 @@ pub(super) fn render_conflicts(
     let agent = (policy != ConflictPolicy::Ask).then(|| {
         let writers = agents
             .iter()
-            .filter(|a| a.permissions.filesystem.write)
+            .filter(|a| a.permissions.filesystem.write || a.permissions.filesystem.delete)
             .cloned()
             .collect();
         let picker = agent_button(

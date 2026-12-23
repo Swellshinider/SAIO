@@ -509,16 +509,6 @@ mod tests {
                 for text in texts {
                     assert!(!text.is_empty() && !text.contains("workflows."), "{text}");
                 }
-                if loc == Locale::PortugueseBrazil {
-                    println!(
-                        "{:?}: {} | R {:?} | E {} {:?}",
-                        node.kind,
-                        loc.text(&catalog::about_key(node.kind)),
-                        card.receives,
-                        card.produces,
-                        card.data
-                    );
-                }
             }
             let about = catalog::about_key(node.kind);
             assert_ne!(EN.text(&about), about);

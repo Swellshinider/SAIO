@@ -141,44 +141,6 @@ fn a_run_records_the_base_commit_and_branch_and_warns_about_uncommitted_changes(
 }
 
 #[test]
-fn a_node_id_that_could_escape_a_ref_or_a_path_is_refused_at_start() {
-    let rig = Rig::new();
-    let store = rig.store();
-    let w = writer(store);
-    let task = store.create_task(task_input("T")).unwrap();
-    let mut refused = 0;
-    for bad in ["..", "-x", "a..b", "Upper", "a b", "a/b", "x.lock"] {
-        for kind in [
-            NodeKind::Agent,
-            NodeKind::TestPipeline,
-            NodeKind::Integration,
-        ] {
-            let mut node = plain(bad, kind, &[]);
-            node.profile_id = (kind == NodeKind::Agent).then(|| w.clone());
-            let flow = FlowInput {
-                name: "F".into(),
-                description: String::new(),
-                nodes: vec![node],
-                rework_edges: vec![],
-                settings: FlowSettings::default(),
-            };
-            // A definition the editor refuses never reaches a run at all.
-            let Ok(flow) = store.create_flow(flow) else {
-                continue;
-            };
-            assert_eq!(
-                prepare(store, rig.fake.vcs(), &task.id, &flow.id).unwrap_err(),
-                Error::Validation("node_not_runnable"),
-                "{bad} {kind:?}"
-            );
-            refused += 1;
-        }
-    }
-    assert!(refused > 0, "the flow editor accepts these ids");
-    assert!(store.runs().unwrap().is_empty());
-}
-
-#[test]
 fn every_instance_runs_in_its_own_worktree_and_a_writer_is_committed_as_its_profile() {
     let mut rig = Rig::new();
     let w = writer(rig.store());

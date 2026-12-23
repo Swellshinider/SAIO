@@ -80,6 +80,15 @@ pub(in crate::run) fn joins(node: &FlowNode) -> bool {
     }
 }
 
+/// The agent a join names for its conflicts. A name left on a step that no longer joins, or
+/// whose conflicts wait for the operator, has no control to change it and counts for nothing.
+pub(crate) fn conflict_agent(node: &FlowNode) -> Option<&str> {
+    node.config
+        .conflict_profile_id
+        .as_deref()
+        .filter(|_| joins(node) && node.config.on_conflict != ConflictPolicy::Ask)
+}
+
 /// A source control step with instructions for its commit message and pull request. The editor
 /// asks it for an agent.
 pub(crate) fn has_instructions(node: &FlowNode) -> bool {

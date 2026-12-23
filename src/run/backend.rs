@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::agent::{self, Client, Paths, Stream};
 use super::engine::is_denied;
-use super::git::{Git, is_safe_name, one_line};
+use super::git::{Git, is_safe_name, one_line, step_name};
 use super::process::{self, End, Program, Spec, normal};
 use super::redact::{Redactor, Scrub};
 use super::report::{CommandResult, MAX_REPORT_BYTES, TestReport};
@@ -345,7 +345,7 @@ impl RunFiles {
     /// The folder of the job's run, made if it is missing. A link anywhere on the
     /// way is refused: the project is untrusted, and must not redirect a write.
     fn new(root: &Path, job: &AgentJob) -> Result<Self, Failure> {
-        if !is_safe_name(&job.run_id) || !is_safe_name(&job.node_id) {
+        if !is_safe_name(&job.run_id) {
             return Err("client_unsafe");
         }
         // The worktree is `.saio/worktrees/<run>/<name>`, and the client reaches the
@@ -385,7 +385,7 @@ impl RunFiles {
         }
         Ok(Self {
             dir,
-            stem: format!("{}-{}-{}", job.node_id, job.instance, job.round),
+            stem: format!("{}-{}-{}", step_name(&job.node_id), job.instance, job.round),
             run_id: job.run_id.clone(),
             at_root,
         })
@@ -541,9 +541,10 @@ impl Backend for RealBackend {
         }
         // Antigravity's folder, named without the round, so a later one finds the
         // conversation in it. It takes only absolute paths.
-        let gemini_dir = files
-            .dir
-            .join(format!("{}-{}.agy", job.node_id, job.instance));
+        let gemini_dir =
+            files
+                .dir
+                .join(format!("{}-{}.agy", step_name(&job.node_id), job.instance));
         let gemini_text = gemini_dir.to_str().filter(|_| gemini_dir.is_absolute());
         if agy && gemini_text.is_none() {
             return Err("client_unsafe".into());

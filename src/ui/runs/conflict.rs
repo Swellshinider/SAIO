@@ -350,6 +350,14 @@ pub(super) fn render_changes(
                     body = body.child(line(locale.text("runs.conflict.cut").to_owned(), s.muted));
                 }
             }
+            let total = run
+                .node(approval.node_id.as_deref().unwrap_or_default())
+                .and_then(|n| n.conflict.as_ref())
+                .map_or(0, |c| c.files.len());
+            if let Some(more) = total.checked_sub(diffs.len()).filter(|more| *more > 0) {
+                let text = locale.format("runs.conflict.more", &[("count", &more.to_string())]);
+                body = body.child(line(text, s.muted));
+            }
             col = col.child(
                 div()
                     .w_full()

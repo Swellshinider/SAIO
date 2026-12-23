@@ -585,3 +585,33 @@ fn kill_pid(pid: u32) {
     };
     drop(status);
 }
+
+#[test]
+fn the_log_of_a_step_with_an_unsafe_name_is_found_by_its_id() {
+    let root = Scratch::new("named-logs");
+    let work = root.0.join(".saio/worktrees/run-1/tree");
+    fs::create_dir_all(&work).unwrap();
+    let job = AgentJob {
+        run_id: "run-1".into(),
+        node_id: "Publicar PR".into(),
+        instance: 0,
+        round: 1,
+        profile: reader(),
+        policy: ToolPolicy::default(),
+        prompt: String::new(),
+        budget_left_usd: None,
+        workdir: work,
+        read_only_root: false,
+        timeout_seconds: Some(1),
+        cancel: Arc::new(AtomicBool::new(false)),
+        asking: false,
+        memory: false,
+        endpoint: None,
+    };
+    let files = RunFiles::new(&root.0, &job).unwrap();
+    files.write("jsonl", "line\n").unwrap();
+    let found = crate::run::logs::files(&root.0, "run-1", "Publicar PR");
+    assert_eq!(found.len(), 1);
+    let tail = crate::run::logs::tail(&root.0, "run-1", "Publicar PR", &found[0]).unwrap();
+    assert_eq!(tail.lines, ["line"]);
+}

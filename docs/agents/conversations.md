@@ -63,7 +63,8 @@ Opening a thread shows:
 A run card of a succeeded run shows the result below its steps: each agent step's summary, or a
 review's verdict and findings, as plain text. The card marks truncated results. A turn stopped
 before the client reported any usage reads "usage not reported": what it spent is unknown and not
-counted against the budget.
+counted against the budget. A run card offers no approval of a conflict resolution: it opens the
+run, which shows what the agent changed.
 
 Consecutive reasoning and tool calls within a turn share one expandable activity line between
 messages. It shows **Thinking…** while active, then counts of reads, searches, edits, commands

@@ -238,3 +238,65 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
         );
     });
 }
+
+#[test]
+fn a_number_typed_against_untyped_data_stays_a_number() {
+    let mut check = step("check", NodeKind::Condition, None, &[]);
+    check.config.condition.rule = ConditionRule::Expression;
+    let mut form = FlowForm::from_input(&FlowInput {
+        nodes: vec![check],
+        ..flow("none")
+    });
+    let typed = |form: &mut FlowForm, value: &str| {
+        form.compare("check", &[], |c| c.value = value.into());
+        form.nodes[0].node.config.condition.expression.clone()
+    };
+    for (saved, value, written) in [
+        ("loop.item == \"\"", "5", "loop.item == 5"),
+        ("loop.item == 5", "6", "loop.item == 6"),
+        ("loop.item == \"5\"", "6", "loop.item == \"6\""),
+        ("loop.item == \"\"", "007", "loop.item == \"007\""),
+        ("loop.item == \"\"", "1.10", "loop.item == \"1.10\""),
+        (
+            "loop.item == \"\"",
+            "9007199254740993",
+            "loop.item == \"9007199254740993\"",
+        ),
+    ] {
+        form.nodes[0].node.config.condition.expression = saved.into();
+        assert_eq!(typed(&mut form, value), written, "{saved}");
+    }
+    // Typing goes through half-written numbers without sticking to text.
+    for (value, written) in [("0", "0"), ("0.", "\"0.\""), ("0.5", "0.5")] {
+        assert_eq!(typed(&mut form, value), format!("loop.item == {written}"));
+    }
+    let text = crate::run::expr::Comparison::parse("a.b == \"5\"").unwrap();
+    assert_eq!(text.to_expr(crate::model::ValueType::Text), "a.b == \"5\"");
+}
+
+#[test]
+fn a_step_never_asks_for_more_copies_than_its_agent_takes() {
+    let store = crate::store::tests::memory();
+    let agent = |name: &str, max: u32| {
+        let mut input = crate::store::tests::agent_input(name, "worker");
+        input.limits.max_instances = max;
+        store.create_agent(input).unwrap()
+    };
+    let agents = [agent("Solo", 1), agent("Many", 4)];
+    let mut form = FlowForm::from_input(&FlowInput {
+        nodes: vec![
+            step("split", NodeKind::DynamicFanout, None, &[]),
+            step("worker", NodeKind::Agent, Some(&agents[0].id), &["split"]),
+        ],
+        ..flow("none")
+    });
+    form.connected("split", "worker", &agents, Locale::English);
+    assert_eq!(form.nodes[1].node.spawn.max_instances, 1);
+
+    form.set_profile("worker", &agents[1].id, &agents, Locale::English);
+    form.nodes[1].node.spawn.max_instances = 4;
+    form.nodes[1].node.spawn.concurrency_cap = 4;
+    form.set_profile("worker", &agents[0].id, &agents, Locale::English);
+    let spawn = &form.nodes[1].node.spawn;
+    assert_eq!((spawn.max_instances, spawn.concurrency_cap), (1, 1));
+}

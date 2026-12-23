@@ -171,8 +171,8 @@ Tick what else it does: **Push**, **Open a pull request**, **Wait for CI** (GitH
 checks), **Merge the pull request** and **Update the local base branch**. Ticking a box also ticks
 what it needs. A later step can wait for the checks of, or merge, the pull request an earlier step
 opened. To have the commit message and the pull request written for you, write what you want, or
-click an example, and choose **Who writes the text**; the approval card shows the text before
-anything leaves your machine. SAIO runs Git itself. The step also lets you turn approvals off, set
+click an example, and choose **Who writes the text** (without one, SAIO's own texts are used);
+the approval card shows the text before anything leaves your machine. SAIO runs Git itself. The step also lets you turn approvals off, set
 when they expire, choose a **Merge method**, and set how often and how long to wait for CI.
 **Force push** is under **Advanced**.
 To let an agent push by itself, set **Git push** to **Autonomous** in its profile.
@@ -189,7 +189,8 @@ clients**) and a **Git** group: the **Remote** SAIO pushes to (`origin` unless y
 
 While it runs you can follow the agents' output, steps, logs and cost, answer their
 questions, approve or request changes, and cancel, resume, retry or skip. Open a run from its
-card in the conversation, from the Inbox or from the command palette (`Ctrl+K`).
+card in the conversation, from the Inbox or from the command palette (`Ctrl+K`). A conflict
+an agent resolved is approved in the run, where its changes are shown.
 
 ## Tasks
 
@@ -251,7 +252,8 @@ canvas:
 - **Condition (IF)**: goes one way for yes, by the port on the right, and another way for
   anything else, by the port below (**Else**). **Else** can stay unconnected: the flow ends there.
   Choose the question (**Did the reviewer approve?**, **Did the tests pass?** or **Compare some
-  data**, with the data, the comparison and the value), or let **An AI agent** answer. Connecting
+  data**, with the data, the comparison and the value; a number compared with data of no fixed
+  type counts as a number, unless writing it as one would change it, as in `007` or `1.10`), or let **An AI agent** answer. Connecting
   either port to an earlier step creates a way back to fix, taken a limited number of times.
 - **Undo and redo**: `Ctrl+Z` and `Ctrl+Y` (or `Ctrl+Shift+Z`), or the two arrows on the canvas,
   cover steps, connections, positions and settings, also after a save. In a text field, `Ctrl+Z`

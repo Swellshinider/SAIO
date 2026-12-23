@@ -36,7 +36,7 @@ mod vcs;
 use approvals::{chain, gated, pending};
 use questions::{answer, answer_instance, asks, started};
 use scheduling::{asking, pipeline, prompts_of, reporting};
-use vcs::{automatic, detail_of, instances, shipping, writer};
+use vcs::{automatic, detail_of, shipping, writer};
 
 type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
 type JobLimits = (Option<u32>, Option<u32>, Option<u32>);

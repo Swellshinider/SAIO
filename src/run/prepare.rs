@@ -198,17 +198,6 @@ pub fn prepare_or_enqueue(
                 && node.config.condition.mode == ConditionMode::AgentDecision
                 && node.profile_id.is_some();
             let writes_text = engine::step_writes_text(node);
-            let makes_tree = matches!(
-                node.kind,
-                NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
-            ) || is_condition_agent
-                || engine::joins(node);
-            let last = node.spawn.min_instances.max(node.spawn.max_instances);
-            let names_fit =
-                git::is_safe_name(&node.id) && git::is_safe_name(&git::tree_name(&node.id, last));
-            if makes_tree && !names_fit {
-                return Err(Error::Validation("node_not_runnable"));
-            }
             if node.kind == NodeKind::GitHub
                 && node.config.github.op != GitHubOp::CreateBranch
                 && !gh
@@ -228,15 +217,10 @@ pub fn prepare_or_enqueue(
                 }
             }
             // The agent chosen to resolve a join's conflicts has to be ready too.
-            if let Some(id) = node
-                .config
-                .conflict_profile_id
-                .as_ref()
-                .filter(|_| engine::joins(node))
-            {
+            if let Some(id) = engine::conflict_agent(node) {
                 let profile = agents
                     .iter()
-                    .find(|p| &p.id == id)
+                    .find(|p| p.id == id)
                     .ok_or(Error::Validation("flow_invalid"))?;
                 if !profile.enabled {
                     return Err(Error::Validation("agent_disabled"));
@@ -252,7 +236,7 @@ pub fn prepare_or_enqueue(
                 let client = agent::Client::for_provider(provider)
                     .ok_or(Error::Validation("provider_not_runnable"))?;
                 agent::runnable(client, profile, &policy).map_err(Error::Validation)?;
-                if !profiles.iter().any(|p| &p.id == id) {
+                if !profiles.iter().any(|p| p.id == id) {
                     profiles.push(profile.clone());
                 }
             }

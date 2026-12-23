@@ -452,6 +452,58 @@ fn an_open_conflict_is_explained_and_dropping_its_folder_is_asked_first(cx: &mut
         }
     }
 
+    // The conversation's card shows no changes, so it opens the run and offers no Approve there.
+    let thread = {
+        let store = Store::open(&crate::project::db_path(&root)).unwrap();
+        let thread = store
+            .create_thread(crate::model::ThreadCreate {
+                profile_id: store
+                    .create_agent(crate::store::tests::agent_input("Talker", "worker"))
+                    .unwrap()
+                    .id,
+                title: Some("T".into()),
+                model_override: None,
+                location: crate::model::ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+                permission_mode: None,
+            })
+            .unwrap();
+        let item = crate::model::ThreadItem {
+            id: "ti-card".into(),
+            thread_id: thread.id.clone(),
+            turn: 0,
+            seq: store.next_thread_seq(&thread.id).unwrap(),
+            created_at: store.now().unwrap(),
+            kind: crate::model::ThreadItemKind::RunCard {
+                run_id: "run-seed2".into(),
+            },
+        };
+        store.save_thread_item(&item).unwrap();
+        (thread, item)
+    };
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].tab = AppTab::Threads;
+            let threads = &mut app.projects[0].screens.threads;
+            threads.set_thread_for_test(thread.0.clone(), vec![thread.1.clone()]);
+            cx.notify();
+        });
+        window.refresh();
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("rc-open-ap-review").is_some());
+    assert!(visual_cx.debug_bounds("rc-approve-ap-review").is_none());
+    assert!(visual_cx.debug_bounds("rc-approve-ap-push").is_some());
+    app.update(visual_cx, |app, cx| {
+        app.projects[0].tab = AppTab::Runs;
+        cx.notify();
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
     // Retry only asks: the folder and its edits stay until the operator confirms.
     let id: &'static str = Box::leak(format!("runs-conflict-retry-{node}").into_boxed_str());
     let button = visual_cx.debug_bounds(id).unwrap();

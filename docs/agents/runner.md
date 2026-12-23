@@ -46,12 +46,10 @@ checks:
   PATH (`gh_missing`), and one that pushes or does any of those needs a valid remote name in the
   tool policy (`remote_invalid`). The node also needs work to publish, see
   [Start refusals](dynamic-nodes.md#start-refusals).
-- The id of every Agent, TestPipeline, Integration and committing SourceControl node is a plain name (lowercase
-  letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`), and so is
-  the folder name derived from it, `<node>-<n>` for the highest instance number the node
-  can have. Each is at most 64 characters, so a node id of 63 or 64 characters is refused
-  with `node_not_runnable` (62 is the longest for one instance). It becomes part of a branch
-  and a folder.
+- A node id is any text. Where it names a folder, a branch or a log, a plain name (lowercase
+  letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..` or `.lock`
+  ending, at most 64 characters) is used as it is. Any other id, and a `<node>-<n>` worktree
+  name over 64 characters, is replaced by a slug of the id followed by a hash of it.
 - Every dynamic step is wired so it can run, or the run is refused with `node_not_runnable`. The
   rules are under [Start refusals](dynamic-nodes.md#start-refusals), and they only look at the
   workflow's graph and profiles, so the Runs screen applies the same ones before it offers the
@@ -415,8 +413,9 @@ after. A node that starts again starts without them.
     Waiting without merging ends the step once the checks pass. `wait_ci_and_merge` and
     `wait_ci` need an earlier source control step that opens the pull request.
   - **Instructions** (`prompt_template`, with `{{step.field}}` references) have the agent named by
-    `profile_id` write the commit message and the pull request title and body. The profile is
-    required only then. SAIO still runs every Git and `gh` command and asks for the same
+    `profile_id` write the commit message and the pull request title and body. With no profile
+    the step publishes with SAIO's own texts and the editor warns; a `profile_id` that does not
+    exist blocks saving and starting. SAIO still runs every Git and `gh` command and asks for the same
     approvals. After the join the agent runs once, read-only, in its own worktree of the run
     branch, with no tools of the project and no questions. Its prompt holds the task, the
     instructions, and as delimited data the earlier reports and the changed files and patch of
@@ -532,7 +531,8 @@ The operator sends `ResolveConflict` with `Continue`, after editing the files in
 with `Agent`, whose resolution is reviewed unless the step is `agent_auto`. `Retry` starts the
 join over, dropping the edits, and `Skip` and `Cancel` leave the conflict behind.
 
-The agent is the one the operator picks, else the step's `conflict_profile_id`, else the
+The step's `conflict_profile_id` counts only while the step joins and `on_conflict` is not
+`ask`; the editor drops it otherwise. The agent is the one the operator picks, else that one, else the
 profile of the step whose branch conflicted. It has to be one of the run's agents and able to
 change files (`conflict_no_agent`, also at start for a `conflict_profile_id` that cannot). It counts as an agent run, under the budget, concurrency,
 time and turn limits. With no agent run left the conflict stays open for the operator

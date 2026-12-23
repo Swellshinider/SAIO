@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::backend::real_dir;
-use super::git::is_safe_name;
+use super::git::{is_safe_name, step_name};
 
 /// The most bytes read from the end of a log.
 pub const TAIL_BYTES: u64 = 512 * 1024;
@@ -27,7 +27,8 @@ pub struct LogFile {
 
 impl LogFile {
     fn name(&self, node_id: &str) -> String {
-        format!("{node_id}-{}-{}.jsonl", self.instance, self.round)
+        let step = step_name(node_id);
+        format!("{step}-{}-{}.jsonl", self.instance, self.round)
     }
 
     /// `<instance>-<round>` out of `<instance>-<round>.jsonl`.
@@ -56,9 +57,9 @@ pub struct Tail {
     pub cut: bool,
 }
 
-/// `.saio/runs/<run>` when the run and node are plain names and no part of the way is a link.
-fn run_dir(root: &Path, run_id: &str, node_id: &str) -> Option<PathBuf> {
-    if !is_safe_name(run_id) || !is_safe_name(node_id) {
+/// `.saio/runs/<run>` when the run is a plain name and no part of the way is a link.
+fn run_dir(root: &Path, run_id: &str) -> Option<PathBuf> {
+    if !is_safe_name(run_id) {
         return None;
     }
     let saio = root.join(crate::project::DIR);
@@ -70,16 +71,16 @@ fn run_dir(root: &Path, run_id: &str, node_id: &str) -> Option<PathBuf> {
         .then_some(dir)
 }
 
-/// The logs a node has, oldest start first. Empty for a name that is not safe, a missing
+/// The logs a node has, oldest start first. Empty for a run name that is not safe, a missing
 /// folder or a link.
 pub fn files(root: &Path, run_id: &str, node_id: &str) -> Vec<LogFile> {
-    let Some(dir) = run_dir(root, run_id, node_id) else {
+    let Some(dir) = run_dir(root, run_id) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let prefix = format!("{node_id}-");
+    let prefix = format!("{}-", step_name(node_id));
     let mut found: Vec<LogFile> = entries
         .flatten()
         .take(MAX_ENTRIES)
@@ -97,7 +98,7 @@ pub fn files(root: &Path, run_id: &str, node_id: &str) -> Vec<LogFile> {
 /// The end of one log. `None` when it cannot be read: missing, a link, or not a file.
 /// A last line that has no line break yet is still being written and is left out.
 pub fn tail(root: &Path, run_id: &str, node_id: &str, file: &LogFile) -> Option<Tail> {
-    let path = run_dir(root, run_id, node_id)?.join(file.name(node_id));
+    let path = run_dir(root, run_id)?.join(file.name(node_id));
     let meta = fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return None;

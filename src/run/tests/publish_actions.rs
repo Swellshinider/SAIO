@@ -248,7 +248,10 @@ fn instructions_need_an_agent_and_old_steps_need_nothing() {
         crate::flow::has_errors(&rig.store().validate_flow(&input).unwrap())
     };
     assert!(!issues(&sc));
+    // A text left with no writer is only a warning; a writer that is gone blocks.
     sc.config.prompt_template = "Summarise.".into();
+    assert!(!issues(&sc));
+    sc.profile_id = Some("gone".into());
     assert!(issues(&sc));
     sc.profile_id = Some(w.clone());
     assert!(!issues(&sc));

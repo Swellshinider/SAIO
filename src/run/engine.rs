@@ -53,10 +53,10 @@ use graph::{
     is_condition_agent, kept_work, live, max_questions, node_actor, over, questions_available,
     spent, unjoined_branches, upstream_reports, work_before, writes, writes_text,
 };
-pub(super) use graph::{downstream, joins, upstream};
 pub(crate) use graph::{
-    has_instructions as step_has_instructions, writes_text as step_writes_text,
+    conflict_agent, has_instructions as step_has_instructions, writes_text as step_writes_text,
 };
+pub(super) use graph::{downstream, joins, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
 pub(super) use publish::check as check_publishing;
 use publish_text::forget_rewords;

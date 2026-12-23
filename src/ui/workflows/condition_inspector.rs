@@ -2,6 +2,7 @@
 
 use super::data_picker::{Fields, Takes, edit_step, insert_into, write_expression};
 use super::*;
+use crate::run::dynamic::{WHEN_APPROVED, WHEN_PASSED};
 use crate::run::expr::{Comparison, Test};
 use crate::theme::px;
 
@@ -315,8 +316,7 @@ pub(super) fn render_condition_section(
             )
             .into_any_element()
         } else {
-            // A rule has a fixed answer for each way: the first is its yes.
-            let key = if bi == 0 { "when_yes" } else { "when_else" };
+            let key = answer_key(&branch.when);
             div()
                 .text_xs()
                 .text_color(s.muted)
@@ -507,9 +507,11 @@ fn comparison_fields(
                     data: datum.path.trim_matches(['{', '}']).to_owned(),
                     test: Test::of(datum.value_type)[0],
                     value: String::new(),
+                    number: None,
                 };
-                edit_step(app, |n| {
-                    n.config.condition.expression = comparison.to_expr(false);
+                let of = datum.value_type;
+                edit_step(app, move |n| {
+                    n.config.condition.expression = comparison.to_expr(of);
                 });
             }
             None => write_expression(app, window, cx),
@@ -579,4 +581,26 @@ fn comparison_fields(
                 cx,
             ))
         })
+}
+
+/// What a rule's way says about itself, by the answer it takes, not by its place in the list.
+fn answer_key(when: &str) -> &'static str {
+    if matches!(when, WHEN_APPROVED | WHEN_PASSED | "true") {
+        "when_yes"
+    } else {
+        "when_else"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_answer_decides_which_way_is_the_yes() {
+        for yes in ["approved", "passed", "true"] {
+            assert_eq!(super::answer_key(yes), "when_yes");
+        }
+        for other in ["changes_requested", "failed", "false"] {
+            assert_eq!(super::answer_key(other), "when_else");
+        }
+    }
 }

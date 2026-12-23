@@ -418,12 +418,7 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
 
     for node in nodes {
         // The agent chosen to resolve a join's conflicts has to exist too.
-        let resolver = node
-            .config
-            .conflict_profile_id
-            .as_deref()
-            .filter(|_| matches!(node.kind, NodeKind::Integration | NodeKind::SourceControl));
-        if let Some(id) = resolver {
+        if let Some(id) = crate::run::conflict_agent(node) {
             let severity = match profiles_by_id.get(id) {
                 None => Some(Severity::Error),
                 Some(profile) => (!profile.enabled).then_some(Severity::Warning),
@@ -432,17 +427,40 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                 let params = vec![("profile", id.to_owned())];
                 add(IssueCode::MissingProfile, severity, Some(&node.id), params);
             }
+            let cannot_write = profiles_by_id.get(id).is_some_and(|profile| {
+                let files = &profile.permissions.filesystem;
+                !files.write && !files.delete
+            });
+            if cannot_write {
+                let params = vec![("rule", "conflict_agent_files".to_owned())];
+                add(
+                    IssueCode::WillNotStart,
+                    Severity::Warning,
+                    Some(&node.id),
+                    params,
+                );
+            }
         }
         // The agent a source control step's instructions are for.
         if crate::run::step_has_instructions(node) {
-            let id = node.profile_id.clone().unwrap_or_default();
-            let severity = match profiles_by_id.get(id.as_str()) {
-                None => Some(Severity::Error),
-                Some(profile) => (!profile.enabled).then_some(Severity::Warning),
-            };
-            if let Some(severity) = severity {
-                let params = vec![("profile", id)];
-                add(IssueCode::MissingProfile, severity, Some(&node.id), params);
+            match node.profile_id.as_deref() {
+                // A step saved with a text and no writer publishes without one.
+                None => add(
+                    IssueCode::MissingProfile,
+                    Severity::Warning,
+                    Some(&node.id),
+                    vec![("writer", String::new())],
+                ),
+                Some(id) => {
+                    let severity = match profiles_by_id.get(id) {
+                        None => Some(Severity::Error),
+                        Some(profile) => (!profile.enabled).then_some(Severity::Warning),
+                    };
+                    if let Some(severity) = severity {
+                        let params = vec![("profile", id.to_owned())];
+                        add(IssueCode::MissingProfile, severity, Some(&node.id), params);
+                    }
+                }
             }
         }
         let profile = node
@@ -793,6 +811,9 @@ fn sorted(mut issues: Vec<FlowIssue>, ids: &[&str]) -> Vec<FlowIssue> {
     issues.sort_by_key(|i| (i.severity == Severity::Warning, position(i)));
     issues
 }
+
+#[cfg(test)]
+mod publish_tests;
 
 #[cfg(test)]
 mod tests {

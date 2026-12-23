@@ -25,7 +25,7 @@ fn resolver(
     asked: Option<&str>,
 ) -> Option<AgentProfile> {
     let id = asked
-        .or(node.config.conflict_profile_id.as_deref())
+        .or(super::graph::conflict_agent(node))
         .or_else(|| owner(run, &conflict.branch)?.profile_id.as_deref())?;
     run.profiles
         .iter()

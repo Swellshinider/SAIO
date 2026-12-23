@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use sha2::{Digest, Sha256};
+
 // ---- Names -----------------------------------------------------------------
 
 /// Whether `name` may be a ref component or a folder name: lowercase letters,
@@ -42,9 +46,41 @@ pub fn ad_hoc_run_branch(run_id: &str) -> Option<String> {
     (is_safe_name(run_id) && is_safe_name(&name)).then(|| format!("saio/{name}"))
 }
 
+/// What the files of step `node_id` are called: the id itself when it is a safe name, else a
+/// readable slug of it with a hash that keeps two ids apart.
+pub fn step_name(node_id: &str) -> Cow<'_, str> {
+    if is_safe_name(node_id) {
+        Cow::Borrowed(node_id)
+    } else {
+        Cow::Owned(hashed_name(node_id))
+    }
+}
+
+fn hashed_name(node_id: &str) -> String {
+    let lower = node_id.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut slug = words.join("-");
+    slug.truncate(32);
+    let slug = match slug.trim_end_matches('-') {
+        "" => "step",
+        slug => slug,
+    };
+    let digest = Sha256::digest(node_id.as_bytes());
+    let hash: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{slug}-{hash}")
+}
+
 /// The worktree folder of instance `instance` of `node`.
 pub fn tree_name(node_id: &str, instance: u32) -> String {
-    format!("{node_id}-{instance}")
+    let plain = format!("{node_id}-{instance}");
+    if is_safe_name(&plain) {
+        plain
+    } else {
+        format!("{}-{instance}", hashed_name(node_id))
+    }
 }
 
 /// `saio/<run>/<node>-<n>`, the branch of one agent instance.

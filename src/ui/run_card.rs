@@ -888,19 +888,39 @@ fn render_inline_approval(
                         dispatch_command(app, &r_no, &run_no, Command::Reject(ap_no.clone()), cx);
                     })),
                 )
-                .child(
-                    Button::new(SharedString::from(format!(
-                        "rc-{item_id}-approve-{}",
-                        approval.id
-                    )))
-                    .primary()
-                    .small()
-                    .disabled(!allowed)
-                    .label(locale.text("runs.action.approve").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_command(app, &r_ok, &run_ok, Command::Approve(ap_ok.clone()), cx);
-                    })),
-                ),
+                .child(if approval.action == ApprovalAction::ReviewConflict {
+                    // What the agent changed is shown in Runs: it is approved there.
+                    let test_id = format!("rc-open-{}", approval.id);
+                    let (root, run_id) = (root.to_path_buf(), run.id.clone());
+                    div().debug_selector(move || test_id.clone()).child(
+                        Button::new(SharedString::from(format!(
+                            "rc-{item_id}-open-{}",
+                            approval.id
+                        )))
+                        .primary()
+                        .small()
+                        .label(locale.text("threads.run_card.open_runs").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.open_run(root.clone(), run_id.clone(), cx);
+                        })),
+                    )
+                } else {
+                    let test_id = format!("rc-approve-{}", approval.id);
+                    div().debug_selector(move || test_id.clone()).child(
+                        Button::new(SharedString::from(format!(
+                            "rc-{item_id}-approve-{}",
+                            approval.id
+                        )))
+                        .primary()
+                        .small()
+                        .disabled(!allowed)
+                        .label(locale.text("runs.action.approve").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let command = Command::Approve(ap_ok.clone());
+                            dispatch_command(app, &r_ok, &run_ok, command, cx);
+                        })),
+                    )
+                }),
         )
         .into_any_element()
 }

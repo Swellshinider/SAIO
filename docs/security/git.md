@@ -146,9 +146,10 @@ Every one of them:
     effective push URL. HTTPS, HTTP and SSH repository URLs are accepted, with transport
     credentials excluded from these selectors. A missing remote or a URL that cannot identify
     a GitHub repository fails before `gh` starts.
-- **Gets only checked names.** Run, node and task ids, and generated branch components, are
+- **Gets only checked names.** Run and task ids, the
+  [names derived from node ids](../agents/runner.md#starting-a-run), and generated branch components, are
   lowercase letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`, no `.lock` ending
-  and at most 64 characters (a node's worktree name `<node>-<n>` as well), are passed after
+  and at most 64 characters, are passed after
   `--` where Git accepts it, and a worktree path is made only under
   `.saio/worktrees/<run>/` or `.saio/worktrees/<thread>/`, refusing a link at any step on the way.
   A thread's recorded base branch is checked with `is_safe_branch` before any use.

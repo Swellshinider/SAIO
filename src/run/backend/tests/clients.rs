@@ -691,7 +691,7 @@ fn a_worktree_outside_the_layout_is_refused() {
     assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "worktree_failed");
     for bad in ["../x", "a b", "A", "a&b"] {
         let mut job = fx.job(reader());
-        job.node_id = bad.into();
+        job.run_id = bad.into();
         assert_eq!(
             fx.backend.run_agent(&job).unwrap_err(),
             "client_unsafe",

@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::project;
 use crate::run::expr::{ExprContext, SinkKind, render_template};
+use crate::run::git::step_name;
 use crate::run::session::default_redactor;
 use crate::run::workspace::{
     atomic_write_bytes, check_existing_path_no_symlinks, ensure_safe_dest, is_denied_rel_path,
@@ -164,7 +165,7 @@ pub fn execute_file_node(
             } else {
                 FileWriteStatus::AwaitingReview
             };
-            let artifact_rel_path = format!("artifacts/{node_id}/{rel}");
+            let artifact_rel_path = format!("artifacts/{}/{rel}", step_name(node_id));
             let art_base = format!("{}/runs/{run_id}/{artifact_rel_path}", project::DIR);
             let art_abs = ensure_safe_dest(root, &art_base)?;
             atomic_write_bytes(&art_abs, bytes)?;

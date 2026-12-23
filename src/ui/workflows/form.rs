@@ -192,9 +192,7 @@ impl FlowForm {
                     } else {
                         Default::default()
                     },
-                    conflict_profile_id: node.config.conflict_profile_id.clone().filter(|_| {
-                        matches!(node.kind, NodeKind::Integration | NodeKind::SourceControl)
-                    }),
+                    conflict_profile_id: node.config.conflict_profile_id.clone(),
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
@@ -212,6 +210,9 @@ impl FlowForm {
                         ConditionConfig::default()
                     },
                 };
+                if crate::run::conflict_agent(&node).is_none() {
+                    node.config.conflict_profile_id = None;
+                }
                 // A source control step names the agent that writes by its instructions.
                 let keeps_profile = node.kind == NodeKind::Agent
                     || crate::run::step_writes_text(&node)
@@ -447,6 +448,14 @@ impl FlowForm {
     ) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.node.id == id) {
             n.node.profile_id = Some(profile.to_owned());
+            // The step never asks for more copies than the agent takes.
+            let limit = agents.iter().find(|a| a.id == profile);
+            if let Some(limit) = limit.map(|a| a.limits.max_instances.max(1)) {
+                let spawn = &mut n.node.spawn;
+                spawn.max_instances = spawn.max_instances.min(limit);
+                spawn.min_instances = spawn.min_instances.min(limit);
+                spawn.concurrency_cap = spawn.concurrency_cap.min(limit);
+            }
         }
         let nodes = self.flow_nodes();
         for after in loops::following(&nodes, id) {
@@ -473,10 +482,11 @@ impl FlowForm {
         if let Some(mut comparison) = expr::Comparison::parse(expression) {
             change(&mut comparison);
             let path = format!("{{{{{}}}}}", comparison.data);
-            let number = data
+            let of = data
                 .iter()
-                .any(|d| d.path == path && d.value_type == ValueType::Number);
-            *expression = comparison.to_expr(number);
+                .find(|d| d.path == path)
+                .map_or(ValueType::Any, |d| d.value_type);
+            *expression = comparison.to_expr(of);
         }
     }
 

@@ -255,7 +255,13 @@ pub(crate) fn build_approval_subject(
                     .take(SHOWN_ITEMS)
                     .map(|f| logs::plain(&f.path))
                     .collect();
-                let files = files.join(", ");
+                let mut files = files.join(", ");
+                let more = conflict.files.len().saturating_sub(SHOWN_ITEMS);
+                if more > 0 {
+                    let count = more.to_string();
+                    let more = locale.format("runs.conflict.more", &[("count", &count)]);
+                    files = format!("{files} {more}");
+                }
                 view.step_line =
                     Some(locale.format("runs.conflict.review_files", &[("files", &files)]));
             }

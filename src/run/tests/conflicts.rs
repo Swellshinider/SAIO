@@ -564,3 +564,27 @@ fn what_the_agent_changed_is_read_while_the_merge_is_still_open() {
     assert!(sides.incoming.is_some() && !sides.resolvers.is_empty());
     real.untouched();
 }
+
+#[test]
+fn step_names_that_are_not_ref_names_run_on_real_git() {
+    let mut publish = plain("Publicar PR", NodeKind::SourceControl, &["merge"]);
+    publish.config.sc_action = SourceControlAction::Commit;
+    let checks = pipeline("Testes finais", &["Publicar PR"], &["cargo test"]);
+    let (real, id) = Real::with_after(
+        &[
+            ("Enviar código", &[("one.txt", Some("1\n"))]),
+            ("enviar código", &[("two.txt", Some("2\n"))]),
+            ("Construção 1", &[("three.txt", Some("3\n"))]),
+        ],
+        ConflictPolicy::Ask,
+        vec![publish, checks],
+    );
+    assert_eq!(state_of(&real.rig, &id), DONE);
+    assert_eq!(real.rig.run(&id).status, RunStatus::Succeeded);
+    for (file, text) in [("one.txt", "1"), ("two.txt", "2"), ("three.txt", "3")] {
+        assert_eq!(real.on_branch(&id, file), text);
+    }
+    let branches = real.git(&["branch", "--list", "saio/*", "--format=%(refname:short)"]);
+    assert_eq!(branches.lines().count(), 4, "{branches}");
+    real.untouched();
+}

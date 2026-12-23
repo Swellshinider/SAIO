@@ -305,6 +305,7 @@
   "runs.refusal.rule.condition_source": "La condición {node} pregunta por una revisión, una prueba o una decisión que ningún paso anterior proporciona. Conecta uno antes o cambia su pregunta.",
   "runs.refusal.rule.merge_needs_publish": "El paso {node} espera la CI o hace el merge, por lo que necesita antes un paso de control de código fuente que abra el pull request. Añade uno o marca Abrir un pull request en {node}.",
   "runs.refusal.rule.publish_needs_writer": "El paso de control de código fuente {node} no tiene nada que publicar. Conecta antes un paso cuyo agente pueda cambiar archivos.",
+  "runs.refusal.rule.conflict_agent_files": "El paso {node} resuelve conflictos con un agente que no puede cambiar archivos. Elige otro.",
   "runs.refusal.unreadable": "No se pudo leer la tarea o el flujo.",
   "runs.list.count": "Mostrando las {shown} ejecuciones más recientes de {total}.",
   "runs.list.older": "Mostrar ejecuciones anteriores",

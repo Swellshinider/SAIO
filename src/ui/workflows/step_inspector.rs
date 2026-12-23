@@ -241,6 +241,8 @@ pub(super) fn render_step_inspector(
                                         {
                                             let agents = ed.agents.clone().unwrap_or_default();
                                             ed.form.set_profile(&cur, &aid, &agents, loc);
+                                            // The counts may have been lowered to its limit.
+                                            ed.step_inputs = None;
                                             cx.notify();
                                         }
                                     });

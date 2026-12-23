@@ -43,7 +43,7 @@ pub use conflicts::{SHOWN_RESOLUTION_FILES, conflict_folder, resolution_diffs};
 use names::is_commit_id;
 pub use names::{
     ad_hoc_run_branch, is_safe_branch, is_safe_name, is_safe_remote, one_line, run_branch,
-    tree_name, worker_branch,
+    step_name, tree_name, worker_branch,
 };
 
 /// Git's well-known empty tree. Attributes are read from it instead of the

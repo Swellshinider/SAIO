@@ -364,6 +364,9 @@ fn duplicate(def: &WorkflowDefinition, loc: Locale) -> Editing {
 }
 
 pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
+    if issue.params.iter().any(|(name, _)| *name == "writer") {
+        return loc.text("flow.issue.no_writer").to_owned();
+    }
     let params: Vec<(&str, String)> = issue
         .params
         .iter()

@@ -305,6 +305,7 @@
   "runs.refusal.rule.condition_source": "A condição {node} pergunta sobre uma revisão, um teste ou uma decisão que nenhuma etapa antes dela fornece. Conecte uma antes dela ou mude a pergunta.",
   "runs.refusal.rule.merge_needs_publish": "A etapa {node} espera a CI ou faz o merge, por isso precisa de uma etapa de controle de versão antes dela que abra o pull request. Adicione uma ou marque Abrir um pull request em {node}.",
   "runs.refusal.rule.publish_needs_writer": "A etapa de controle de versão {node} não tem o que publicar. Conecte antes dela uma etapa cujo agente possa alterar arquivos.",
+  "runs.refusal.rule.conflict_agent_files": "A etapa {node} resolve conflitos com um agente que não pode alterar arquivos. Escolha outro.",
   "runs.refusal.unreadable": "Não foi possível ler a tarefa ou o fluxo.",
   "runs.list.count": "Mostrando as {shown} execuções mais recentes de {total}.",
   "runs.list.older": "Mostrar execuções mais antigas",
