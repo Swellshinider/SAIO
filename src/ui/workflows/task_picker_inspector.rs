@@ -40,6 +40,15 @@ pub(super) fn sync(app: &mut SaioApp) {
             .runs
             .automation
             .refresh(&ws.store, app.app_store.as_ref());
+        // Instructions saved elsewhere replace the textarea, or typing would save its old text.
+        let stored = &entry.screens.runs.automation.saved().picker_prompt;
+        if ed
+            .step_inputs
+            .as_ref()
+            .is_some_and(|si| si.picker_stored != *stored)
+        {
+            ed.step_inputs = None;
+        }
     }
 }
 
@@ -48,18 +57,13 @@ pub(super) fn criteria_input(
     app: &SaioApp,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
-) -> (Option<PathBuf>, Entity<TextareaState>, Subscription) {
+) -> (Option<PathBuf>, String, Entity<TextareaState>, Subscription) {
     let entry = app.current();
     let root = entry.map(|e| e.root.clone());
-    let initial = match entry.map(|e| &e.mode) {
-        Some(Mode::Project(ws)) => ws
-            .store
-            .automation_config()
-            .map(|c| c.picker_prompt)
-            .unwrap_or_default(),
-        _ => String::new(),
-    };
-    let input = cx.new(|cx| TextareaState::new(window, cx).default_value(initial));
+    let stored = entry
+        .map(|e| e.screens.runs.automation.saved().picker_prompt.clone())
+        .unwrap_or_default();
+    let input = cx.new(|cx| TextareaState::new(window, cx).default_value(stored.clone()));
     let target = root.clone();
     let sub = cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
         if matches!(event, InputEvent::Change)
@@ -67,9 +71,22 @@ pub(super) fn criteria_input(
         {
             let text = input.read(cx).value().to_string();
             automation::update_config(app, root, |c| c.picker_prompt.clone_from(&text), cx);
+            // What the store kept of the text, so this save does not replace the textarea.
+            let stored = app
+                .entry(root)
+                .map(|e| e.screens.runs.automation.saved().picker_prompt.clone());
+            if let Some(stored) = stored
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+                && let Some(si) = ed
+                    .step_inputs
+                    .as_mut()
+                    .filter(|si| si.picker_prompt == input)
+            {
+                si.picker_stored = stored;
+            }
         }
     });
-    (root, input, sub)
+    (root, stored, input, sub)
 }
 
 /// Turns the automation on for `workflow_id`, asking first when it runs another workflow.

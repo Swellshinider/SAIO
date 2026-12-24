@@ -366,8 +366,10 @@ pub(super) fn ensure_step_inputs(
                             let raw = inp.read(cx).value().to_string();
                             if let Ok(v) = raw.trim().parse::<u32>() {
                                 ($set)(nf, v);
-                            } else {
-                                let canonical = ($get)(nf).to_string();
+                            }
+                            // The setter may clamp, so the field shows what is kept.
+                            let canonical = ($get)(nf).to_string();
+                            if raw != canonical {
                                 inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
                             }
                             cx.notify();
@@ -532,7 +534,7 @@ pub(super) fn ensure_step_inputs(
         |n: &mut NodeForm, v: u32| n.node.config.interval_seconds =
             v.clamp(*INTERVAL_SECONDS.start(), *INTERVAL_SECONDS.end())
     );
-    let (picker_root, picker_prompt, picker_sub) =
+    let (picker_root, picker_stored, picker_prompt, picker_sub) =
         task_picker_inspector::criteria_input(app, window, cx);
     subs.push(picker_sub);
 
@@ -641,6 +643,7 @@ pub(super) fn ensure_step_inputs(
             picker_interval,
             picker_root,
             picker_prompt,
+            picker_stored,
             commands,
             options,
             criteria,

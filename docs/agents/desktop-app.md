@@ -299,7 +299,8 @@ text field copies and pastes its own text instead. Pasted steps are selected and
 their own, such as `plan-2`. Connections, ways back to fix, loop and condition targets and
 references between them follow those names. Dependencies on steps that were not copied are
 dropped and targets pointing at them are left empty, while text that reads such a step keeps its
-name, so validation reports it when the workflow has no such step. A group move, a group delete
+name as written. In a run, a step that does not exist reads as empty, and a loop that repeats steps
+stops when its list reads one. A group move, a group delete
 and a paste are one undo step each. A keyboard paste lands 32 units beside the copied positions,
 further with each paste; when the copies would not fit in view there, the copies land centred on the
 canvas, stepping past earlier ones. The canvas takes the keyboard when the editor appears, on
@@ -326,7 +327,7 @@ click-to-select summaries of those configured on **Condition (IF)** branches) an
 workflow, **Versions**.
 
 With one step selected, the header has the way back to the workflow, the step's kind (which
-changes it), its name, and a `⋯` menu with **Move up**, **Move down**, **Copy** and **Remove
+changes it), its name, and a `⋯` menu with **Move earlier**, **Move later**, **Copy** and **Remove
 step**. Its tabs are:
 
 - **Configure**: the fields of the kind, listed below. A kind without any says what it does.
@@ -380,7 +381,7 @@ fields by kind:
   tests** and **Source control** steps display only their own settings. **Human approval** sets
   when it expires.
 
-**Move up** and **Move down** move a step earlier or later in the list: the position on the canvas does not
+**Move earlier** and **Move later** change the order of the list: the position on the canvas does not
 matter to a run, but the order does, since the earlier of several ready steps starts first when
 the agent limit is reached.
 

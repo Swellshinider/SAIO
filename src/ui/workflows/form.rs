@@ -169,11 +169,9 @@ impl FlowForm {
                     } else {
                         NodeConfig::default().ci_poll_seconds
                     },
-                    ci_timeout_minutes: if publishes {
-                        node.config.ci_timeout_minutes
-                    } else {
-                        NodeConfig::default().ci_timeout_minutes
-                    },
+                    // Kept for every kind: earlier records hold 30 where the default is none,
+                    // and replacing it would make saving an unchanged workflow a new version.
+                    ci_timeout_minutes: node.config.ci_timeout_minutes,
                     update_base_branch: publishes && node.config.update_base_branch,
                     file_output: node.config.file_output,
                     prompt_template: node.config.prompt_template.clone(),
@@ -878,11 +876,12 @@ impl FlowForm {
     }
 
     pub(super) fn add_edge(&mut self) {
-        let first = self
+        let mut steps = self
             .nodes
             .iter()
-            .find(|n| n.node.kind != NodeKind::TaskPicker);
-        if let (Some(first), Some(last)) = (first, self.nodes.last()) {
+            .filter(|n| n.node.kind != NodeKind::TaskPicker);
+        // A way back needs two steps: one leading to itself is an error.
+        if let (Some(first), Some(last)) = (steps.next(), steps.next_back()) {
             self.edges.push(ReworkEdge {
                 from: last.node.id.clone(),
                 to: first.node.id.clone(),

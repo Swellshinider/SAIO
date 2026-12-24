@@ -762,10 +762,8 @@ fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() 
         saved_join.config.ci_poll_seconds,
         NodeConfig::default().ci_poll_seconds
     );
-    assert_eq!(
-        saved_join.config.ci_timeout_minutes,
-        NodeConfig::default().ci_timeout_minutes
-    );
+    // Kept as stored: only the CI wait reads it.
+    assert_eq!(saved_join.config.ci_timeout_minutes, Some(60));
 }
 
 #[gpui_kit::test]

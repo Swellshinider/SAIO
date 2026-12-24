@@ -196,3 +196,152 @@ fn saving_one_setting_leaves_the_runs_drafts_edits_unsaved(cx: &mut TestAppConte
         assert!(!draft(app).pause_on_failure);
     });
 }
+
+#[test]
+fn an_old_ci_timeout_on_a_step_without_ci_stays_as_stored() {
+    let mut input = picker_flow("w");
+    input.nodes[1].config.ci_timeout_minutes = Some(30);
+    assert_eq!(FlowForm::from_input(&input).to_input(), input);
+}
+
+#[test]
+fn a_new_way_back_leaves_the_picker_out() {
+    let mut input = picker_flow("w");
+    input.nodes.reverse();
+    input
+        .nodes
+        .insert(0, FlowNode::new("start", NodeKind::Join));
+    let mut form = FlowForm::from_input(&input);
+    form.add_edge();
+    let edge = &form.edges[0];
+    assert_eq!((edge.from.as_str(), edge.to.as_str()), ("done", "start"));
+
+    let mut form = FlowForm::from_input(&picker_flow("w"));
+    form.add_edge();
+    assert!(form.edges.is_empty());
+}
+
+#[gpui_kit::test]
+fn picker_fields_show_what_is_stored(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(crate::project::ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("wf-picker-fields");
+    let ws = project::create(&dir.0, plain("Demo")).unwrap();
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let flow = Store::open_app(&app_db)
+        .unwrap()
+        .create_flow(picker_flow("First"))
+        .unwrap();
+    let fake = crate::run::fake::Scripted::shared();
+    let factory: crate::app::BackendFactory = std::sync::Arc::new(move |_| fake.clone());
+    let root = dir.0.clone();
+    let (window, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                crate::project::Registry::default(),
+                factory,
+                app_db,
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(1200.0)));
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    let change = |cx: &mut gpui_kit::VisualTestContext, text: &str| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let root = app.projects[0].root.clone();
+                automation::update_config(
+                    app,
+                    &root,
+                    |c| {
+                        c.picker_mode = TaskPickerMode::Agent;
+                        c.picker_prompt = text.into();
+                    },
+                    cx,
+                );
+                cx.notify();
+            });
+        });
+        draw(cx);
+        draw(cx);
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.global_view = crate::app::GlobalView::Workflows;
+            let mut ed = Editing::from_definition(&flow);
+            ed.selected.only(Some("pick".into()));
+            app.workflows_ui.editing = Some(ed);
+            cx.notify();
+        });
+    });
+    change(cx, "bugs");
+
+    let inputs = |cx: &mut gpui_kit::VisualTestContext| {
+        app.read_with(cx, |app, _| {
+            let ed = app.workflows_ui.editing.as_ref().unwrap();
+            let si = ed.step_inputs.as_ref().unwrap();
+            (si.picker_prompt.clone(), si.picker_interval.clone())
+        })
+    };
+    let type_into = |cx: &mut gpui_kit::VisualTestContext, text: &str| {
+        let (prompt, _) = inputs(cx);
+        cx.update(|window, cx| prompt.update(cx, |input, cx| input.focus(window, cx)));
+        cx.simulate_input(text);
+        draw(cx);
+    };
+    let shown = |cx: &mut gpui_kit::VisualTestContext| {
+        let (prompt, _) = inputs(cx);
+        prompt.read_with(cx, |input, _| input.value().to_string())
+    };
+
+    // A save of its own keeps the textarea, with the space the store trims.
+    let (before, _) = inputs(cx);
+    type_into(cx, " ");
+    let (after, _) = inputs(cx);
+    assert_eq!(before, after);
+    assert!(shown(cx).contains(' '));
+
+    // Instructions saved elsewhere replace the text, and typing keeps them.
+    change(cx, "docs");
+    assert_eq!(shown(cx), "docs");
+    type_into(cx, "x");
+    let stored = Store::open(&project::db_path(&dir.0))
+        .unwrap()
+        .automation_config()
+        .unwrap()
+        .picker_prompt;
+    assert_eq!(stored, shown(cx));
+    assert!(stored.contains("docs"));
+
+    // A number below the minimum shows what is kept once the field is left.
+    let (_, interval) = inputs(cx);
+    cx.update(|window, cx| {
+        interval.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        })
+    });
+    draw(cx);
+    cx.simulate_input("5");
+    draw(cx);
+    interval.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    draw(cx);
+    assert_eq!(interval.read_with(cx, |i, _| i.value().to_string()), "10");
+}

@@ -102,6 +102,8 @@ pub(super) struct StepInputs {
     /// The project the task picker criteria are read from and saved to.
     picker_root: Option<std::path::PathBuf>,
     picker_prompt: Entity<TextareaState>,
+    /// The stored instructions `picker_prompt` was built from or last saved.
+    picker_stored: String,
     pub(super) commands: Entity<TextareaState>,
     pub(super) options: Entity<TextareaState>,
     pub(super) criteria: Entity<TextareaState>,
