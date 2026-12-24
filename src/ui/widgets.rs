@@ -144,6 +144,20 @@ pub fn join(list: &[String]) -> String {
     list.join("\n")
 }
 
+/// Sets what an empty input shows. `NumberInput::placeholder` is not drawn, and this follows a
+/// change of language.
+pub(super) fn placeholder(
+    input: &Entity<gpui_kit::component::input::InputState>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if input.read(cx).presentation().placeholder().as_ref() != text {
+        let text = text.to_owned();
+        input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

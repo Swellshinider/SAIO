@@ -327,11 +327,14 @@ pub(super) fn render_overview(
 
     // 3. Totals & budget progress bars (compact 2-column grid for the inspector).
     let (totals, budget) = (&run.totals, &run.budget);
-    let of = |used: String, limit: String| {
-        locale.format("runs.totals.of", &[("used", &used), ("limit", &limit)])
+    // Without a limit a metric shows its usage alone, with no share of anything.
+    let of = |used: String, limit: Option<String>| match limit {
+        Some(limit) => locale.format("runs.totals.of", &[("used", &used), ("limit", &limit)]),
+        None => used,
     };
-    let limit_usd = cost_limit(run);
-    let runtime_limit = u64::from(budget.max_runtime_minutes) * 60;
+    let share = |used: f64, limit: Option<f64>| limit.map(|limit| pct(used, limit));
+    let limit_usd = run.cost_limit();
+    let runtime_limit = budget.max_runtime_minutes.map(|m| u64::from(m) * 60);
     let metrics = [
         (
             "cost",
@@ -339,37 +342,49 @@ pub(super) fn render_overview(
             if totals.cost_usd == 0.0 && run.cost_unreported() {
                 run_cost(locale, 0.0, true)
             } else {
-                of(money(totals.cost_usd), money(limit_usd))
+                of(money(totals.cost_usd), limit_usd.map(money))
             },
-            pct(totals.cost_usd, limit_usd),
+            share(totals.cost_usd, limit_usd),
         ),
         (
             "tokens",
             locale.text("runs.totals.tokens"),
             of(
                 totals.tokens.to_string(),
-                budget.max_total_tokens.to_string(),
+                budget.max_total_tokens.map(|max| max.to_string()),
             ),
-            pct(totals.tokens as f64, budget.max_total_tokens as f64),
+            share(
+                totals.tokens as f64,
+                budget.max_total_tokens.map(|max| max as f64),
+            ),
         ),
         (
             "agent-runs",
             locale.text("runs.totals.agent_runs"),
             of(
                 totals.agent_runs.to_string(),
-                budget.max_agent_runs.to_string(),
+                budget.max_agent_runs.map(|max| max.to_string()),
             ),
-            pct(totals.agent_runs as f64, budget.max_agent_runs as f64),
+            share(
+                f64::from(totals.agent_runs),
+                budget.max_agent_runs.map(f64::from),
+            ),
         ),
         (
             "runtime",
             locale.text("runs.totals.runtime"),
-            of(duration(totals.runtime_seconds), duration(runtime_limit)),
-            pct(totals.runtime_seconds as f64, runtime_limit as f64),
+            of(
+                duration(totals.runtime_seconds),
+                runtime_limit.map(duration),
+            ),
+            share(
+                totals.runtime_seconds as f64,
+                runtime_limit.map(|max| max as f64),
+            ),
         ),
     ];
 
-    let metric_card = |id: &str, label: &str, value: String, percent: f32| {
+    let metric_card = |id: &str, label: &str, value: String, percent: Option<f32>| {
         v_flex()
             .flex_1()
             .min_w(px(120.0))
@@ -388,11 +403,13 @@ pub(super) fn render_overview(
                     .truncate()
                     .child(value),
             )
-            .child(
-                Progress::new(ElementId::Name(format!("metric-{id}").into()))
-                    .value(percent)
-                    .color(bar_color(percent, cx)),
-            )
+            .when_some(percent, |card, percent| {
+                card.child(
+                    Progress::new(ElementId::Name(format!("metric-{id}").into()))
+                        .value(percent)
+                        .color(bar_color(percent, cx)),
+                )
+            })
     };
 
     let totals_section = v_flex()

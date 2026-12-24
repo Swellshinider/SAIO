@@ -1,6 +1,7 @@
 //! The controls that explain a step: drawn in every language inside the inspector, and the
 //! changes they make.
 
+use super::inspector_tabs::StepTab;
 use super::*;
 use crate::project::{
     self,
@@ -87,9 +88,11 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
         });
     });
 
-    let shown: [(&str, &[&'static str]); 2] = [
+    use StepTab::{Configure, Data, Execution};
+    let shown: [(&str, StepTab, &[&'static str]); 5] = [
         (
             "merge",
+            Execution,
             &[
                 "wf-start-all",
                 "wf-start-first",
@@ -99,8 +102,10 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
                 "wf-conflict-agent",
             ],
         ),
+        ("merge", Data, &["wf-step-handoff"]),
         (
             "publish",
+            Configure,
             &[
                 "wf-sc-commit-note",
                 "wf-sc-push",
@@ -113,17 +118,19 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
                 "wf-sc-example-commit",
                 "wf-sc-example-pr",
                 "wf-sc-writer",
-                "wf-conflict-ask",
             ],
         ),
+        ("publish", Execution, &["wf-conflict-ask"]),
+        ("publish", Data, &["wf-step-handoff"]),
     ];
     for locale in Locale::ALL {
-        for (id, controls) in shown {
+        for (id, tab, controls) in shown {
             visual_cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.locale = locale;
                     let ed = app.workflows_ui.editing.as_mut().unwrap();
-                    ed.selected = Some(id.into());
+                    ed.selected.only(Some(id.into()));
+                    ed.step_tab = tab;
                     ed.step_inputs = None;
                     cx.notify();
                 });
@@ -131,7 +138,7 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
             });
             visual_cx.run_until_parked();
             visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-            let panel = visual_cx.debug_bounds("wf-step-handoff").unwrap();
+            let panel = visual_cx.debug_bounds("wf-tab-body").unwrap();
             for control in controls {
                 let at = visual_cx
                     .debug_bounds(control)
@@ -146,14 +153,14 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
 
     assert!(visual_cx.debug_bounds("wf-node-first-merge").is_some());
 
-    // Controls that depend on something appear only with it; force push is under Advanced.
+    // Controls that depend on something appear only with it, all in the Execution tab.
     let select = |cx: &mut gpui_kit::VisualTestContext, id: &str, on_conflict: bool| {
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let ed = app.workflows_ui.editing.as_mut().unwrap();
-                ed.selected = Some(id.into());
+                ed.selected.only(Some(id.into()));
                 ed.step_inputs = None;
-                ed.advanced_open = true;
+                ed.step_tab = StepTab::Execution;
                 if on_conflict {
                     let node = ed.form.nodes.iter_mut().find(|n| n.node.id == id);
                     node.unwrap().node.config.on_conflict = ConflictPolicy::Ask;
@@ -173,6 +180,7 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
         assert_eq!(ed.form.to_input().nodes, saved.nodes);
     });
     select(visual_cx, "one", false);
+    assert!(visual_cx.debug_bounds("wf-step-execution").is_some());
     assert!(visual_cx.debug_bounds("wf-start-all").is_none());
     select(visual_cx, "merge", true);
     assert!(visual_cx.debug_bounds("wf-conflict-ask").is_some());
@@ -183,7 +191,7 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
         app.update(cx, |app, cx| {
             let loc = app.locale;
             let ed = app.workflows_ui.editing.as_mut().unwrap();
-            ed.selected = None;
+            ed.selected.only(None);
             assert!(ed.form.connect("split", "worker"));
             ed.form.connected("split", "worker", &agents, loc);
             cx.notify();
@@ -215,7 +223,8 @@ fn each_new_control_draws_in_every_language_and_its_change_can_be_undone(cx: &mu
         app.update(cx, |app, cx| {
             app.locale = Locale::English;
             let ed = app.workflows_ui.editing.as_mut().unwrap();
-            ed.selected = Some("publish".into());
+            ed.selected.only(Some("publish".into()));
+            ed.step_tab = StepTab::Configure;
             ed.step_inputs = None;
             cx.notify();
         });

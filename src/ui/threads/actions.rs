@@ -617,7 +617,9 @@ pub(crate) fn launch_from_composer(
             return false;
         };
         let refusal = match &task_source {
-            RunTaskSource::Existing(id) => runs::check_start(&ws.store, app_store, id, &flow_id),
+            RunTaskSource::Existing(id) | RunTaskSource::Claim(id) => {
+                runs::check_start(&ws.store, app_store, id, &flow_id)
+            }
             RunTaskSource::Create(_) | RunTaskSource::None { .. } => {
                 runs::check_flow_start(app_store, &flow_id)
             }

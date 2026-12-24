@@ -708,6 +708,21 @@ pub struct EffectRecord {
 }
 
 impl Run {
+    /// The cost the run may reach: the tighter of the project's and the flow's own budget.
+    pub fn cost_limit(&self) -> Option<f64> {
+        [self.budget.max_cost_per_task, self.flow.settings.budget_usd]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+    }
+
+    /// No further agent may start.
+    pub fn agent_runs_exhausted(&self) -> bool {
+        self.budget
+            .max_agent_runs
+            .is_some_and(|max| self.totals.agent_runs >= max)
+    }
+
     /// Human-readable identification: linked task title, or `<flow> · <YYYY-MM-DD HH:MM>` for
     /// ad-hoc runs without a task.
     pub fn display_title(&self) -> String {

@@ -39,6 +39,12 @@ fn a_denied_command_never_reaches_the_event_trail() {
 #[test]
 fn a_late_result_of_a_cancelled_run_does_not_disturb_the_next_run() {
     let mut rig = Rig::new();
+    rig.store()
+        .save_budget(&Budget {
+            max_runtime_minutes: Some(60),
+            ..Budget::default()
+        })
+        .unwrap();
     let p = worker(rig.store());
     rig.fake.script("a", vec![Step::Hang, Step::Hang]);
     let first = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
@@ -55,10 +61,7 @@ fn a_late_result_of_a_cancelled_run_does_not_disturb_the_next_run() {
     rig.engine.handle(late);
 
     // The second run still has its clock: the runtime budget stops it.
-    rig.fake.clock.store(
-        u64::from(Budget::default().max_runtime_minutes) * 60,
-        Ordering::SeqCst,
-    );
+    rig.fake.clock.store(60 * 60, Ordering::SeqCst);
     rig.engine.handle(Msg::Tick);
     let run = rig.run(&second);
     assert_eq!(run.status, RunStatus::Failed);
@@ -70,7 +73,7 @@ fn a_budget_hold_is_raised_again_when_an_interrupted_run_resumes() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_total_tokens: 100,
+            max_total_tokens: Some(100),
             on_threshold: BudgetAction::PauseForApproval,
             ..Budget::default()
         })
@@ -107,7 +110,7 @@ fn the_last_node_going_over_budget_does_not_fail_a_finished_run() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_cost_per_task: 5.0,
+            max_cost_per_task: Some(5.0),
             ..Budget::default()
         })
         .unwrap();
@@ -123,7 +126,7 @@ fn a_budget_hold_raised_by_the_last_node_leaves_no_open_approval() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_total_tokens: 100,
+            max_total_tokens: Some(100),
             on_threshold: BudgetAction::PauseForApproval,
             ..Budget::default()
         })
@@ -148,7 +151,7 @@ fn the_run_limit_waits_for_running_agents_and_then_refuses_the_next() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 1,
+            max_agent_runs: Some(1),
             ..Budget::default()
         })
         .unwrap();

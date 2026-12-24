@@ -105,10 +105,11 @@ impl BudgetAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Budget {
-    pub max_cost_per_task: f64,
-    pub max_agent_runs: u32,
-    pub max_total_tokens: u64,
-    pub max_runtime_minutes: u32,
+    /// The four maximums: None is no limit.
+    pub max_cost_per_task: Option<f64>,
+    pub max_agent_runs: Option<u32>,
+    pub max_total_tokens: Option<u64>,
+    pub max_runtime_minutes: Option<u32>,
     /// 1 to 100.
     pub warning_threshold_percent: u32,
     pub on_threshold: BudgetAction,
@@ -138,10 +139,10 @@ fn default_max_plan_items() -> u32 {
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            max_cost_per_task: 10.0,
-            max_agent_runs: 10,
-            max_total_tokens: 500_000,
-            max_runtime_minutes: 60,
+            max_cost_per_task: None,
+            max_agent_runs: None,
+            max_total_tokens: None,
+            max_runtime_minutes: None,
             warning_threshold_percent: 80,
             on_threshold: BudgetAction::Warn,
             max_concurrency: default_max_concurrency(),

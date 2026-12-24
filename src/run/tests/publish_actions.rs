@@ -212,7 +212,7 @@ fn the_writer_is_an_agent_run_that_the_budget_and_cancel_stop() {
     let mut rig = Rig::new();
     new_commit(&rig);
     let mut budget = rig.store().budget().unwrap();
-    budget.max_agent_runs = 1;
+    budget.max_agent_runs = Some(1);
     rig.store().save_budget(&budget).unwrap();
     let sc = written(&rig, SourceControlAction::Commit);
     let id = start(&mut rig, sc, automatic());

@@ -881,18 +881,22 @@ impl Engine {
         }
         let budget = &run.budget;
         let totals = &run.totals;
-        let share = |used: f64, limit: f64| if limit > 0.0 { used / limit } else { 1.0 };
-        // The flow's own budget can only tighten the project's.
-        let cost_limit = budget.max_cost_per_task.min(run.flow.settings.budget_usd);
-        let cost = share(totals.cost_usd, cost_limit);
-        let tokens = share(totals.tokens as f64, budget.max_total_tokens as f64);
+        // A dimension without a limit has used no share of it.
+        let share = |used: f64, limit: Option<f64>| {
+            limit.map_or(0.0, |max| if max > 0.0 { used / max } else { 1.0 })
+        };
+        let cost = share(totals.cost_usd, run.cost_limit());
+        let tokens = share(
+            totals.tokens as f64,
+            budget.max_total_tokens.map(|max| max as f64),
+        );
         let time = share(
             totals.runtime_seconds as f64,
-            f64::from(budget.max_runtime_minutes) * 60.0,
+            budget.max_runtime_minutes.map(|max| f64::from(max) * 60.0),
         );
         let runs = share(
             f64::from(totals.agent_runs),
-            f64::from(budget.max_agent_runs),
+            budget.max_agent_runs.map(f64::from),
         );
         // The run count is a limit on starting an agent, see `check_run_limit`.
         if cost >= 1.0 || tokens >= 1.0 || time >= 1.0 {

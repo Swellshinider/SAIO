@@ -24,7 +24,8 @@ workflow runner is wired into the Runs screen and runs on the native clients.
   thin over `Store` and `Runner`, so that seam holds.
 - **Background work off the UI thread.** `Runner::start`, project opening and closing, folder
   picking and update checks run on worker threads. A `WakeSignal` wakes GPUI's foreground loop
-  when a worker has something to report, with no polling while the app is idle (see
+  when a worker has something to report, with no polling while the app is idle other than a
+  once-a-second redraw while a task automation counts down to its next check (see
   [Workflow definitions and the engine](#workflow-definitions-and-the-engine)). **Add project**
   uses the native OS folder dialog.
 - **Headless tests.** Screens are tested with `#[gpui_kit::test]` and `TestAppContext`, in
@@ -227,7 +228,9 @@ The workflow editor (`src/ui/workflows.rs`, with step communication derivation i
 caches what it derives so panning, zooming and dragging stay cheap. It validates the definition
 again only after an edit or a change of the global agents. The canvas (`src/ui/workflows/canvas.rs`,
 with shape geometry and color palettes in `shapes.rs`, interactive overlays in `nodes.rs`, GPU
-painting in `paint.rs`, and the searchable step catalog popover in `picker.rs`) rebuilds its
+painting in `paint.rs`, and the searchable step catalog popover in `picker.rs`; the selected group
+and its gestures are in `selection.rs`, copy and paste in `clipboard.rs`; the side panel's tabs
+and the tab each issue belongs to are in `inspector_tabs.rs`) rebuilds its
 scene geometry only after an edit, a card move, a change of the global agents or a change of
 language, and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in `paint.rs`) by widening the
 dot spacing when the view is zoomed out.
@@ -315,8 +318,14 @@ Each open project owns an `AutomationHandle` (`src/run/automation.rs`) backed by
   `TaskPickerMode::Agent`, it runs a strictly read-only agent profile over `Backend::run_agent`
   against the versioned `TaskPickReport.v1` schema and validates that any returned `task_id` matches
   an existing `Open` task before emitting `AutomationNotice::TriggerRun`.
-- **Run coordination.** `ProjectEntry::tick` translates `AutomationNotice::TriggerRun` into
-  `Runner::start` and forwards run status updates (`notify_run_started`, `notify_run_status`,
+- **Interval.** When the version of the chosen workflow that the project runs has a Task Picker
+  step, the step's seconds separate the checks; otherwise `interval_minutes` does, also when the
+  app database cannot be read. Saving or deleting a workflow and activating a version reload the
+  workers. An unchanged `none_ready` or `error` outcome is logged once, and `started` is logged
+  when the run exists.
+- **Run coordination.** `ProjectEntry::tick` translates `AutomationNotice::TriggerRun` into a
+  `RunTaskSource::Claim` start, refused with `task_not_open` when the task is no longer open (the
+  worker then waits for its next check), and forwards run status updates (`notify_run_started`, `notify_run_status`,
   `notify_start_refused`) back to `AutomationHandle`. `AutomationNotice::Changed` refreshes the
   Runs automation panel and Tasks screen without per-frame SQLite queries.
 

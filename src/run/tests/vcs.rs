@@ -516,7 +516,7 @@ fn worktrees_are_removed_when_a_run_succeeds_fails_is_cancelled_or_is_interrupte
     // Failed: the budget stops it.
     rig.store()
         .save_budget(&Budget {
-            max_total_tokens: 100,
+            max_total_tokens: Some(100),
             on_threshold: BudgetAction::Stop,
             ..Budget::default()
         })

@@ -63,7 +63,7 @@ impl Engine {
         let idle = !self.jobs().any(|f| f.run_id == run.id);
         if live(run)
             && run.budget_approval.is_none()
-            && run.totals.agent_runs >= run.budget.max_agent_runs
+            && run.agent_runs_exhausted()
             && idle
             && waiting
             && !pending_question
@@ -150,6 +150,11 @@ impl Engine {
         }
         if node.kind == NodeKind::HumanApproval {
             self.request_node_approval(run, i, ApprovalAction::Gate, node.config.expiry_hours)?;
+            return Ok(true);
+        }
+        // The task is already on the run; the card only marks where the workflow begins.
+        if node.kind == NodeKind::TaskPicker {
+            self.succeed(run, i)?;
             return Ok(true);
         }
         // What a dynamic node does is settled before it asks for anything: a node that is left
@@ -255,7 +260,7 @@ impl Engine {
             NodeKind::Agent | NodeKind::Condition => {
                 if self.run_agent_jobs(&run.id) >= concurrency_limit(run)
                     || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
-                    || run.totals.agent_runs >= run.budget.max_agent_runs
+                    || run.agent_runs_exhausted()
                 {
                     return Ok(false);
                 }
@@ -331,7 +336,7 @@ impl Engine {
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
                 || self.run_agent_jobs(&run.id) >= concurrency_limit(run)
                 || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
-                || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
+                || (run.agent_runs_exhausted() && !answered)
             {
                 break;
             }

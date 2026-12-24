@@ -156,10 +156,11 @@ impl ThreadUsage {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ThreadBudget {
-    pub max_cost_usd: f64,
-    pub max_turns: u32,
-    pub max_total_tokens: u64,
-    pub max_runtime_minutes: u32,
+    /// The four maximums: None is no limit.
+    pub max_cost_usd: Option<f64>,
+    pub max_turns: Option<u32>,
+    pub max_total_tokens: Option<u64>,
+    pub max_runtime_minutes: Option<u32>,
     pub warning_threshold_percent: u32,
     pub on_threshold: BudgetAction,
     pub warning_noticed: bool,
@@ -186,15 +187,29 @@ impl ThreadBudget {
         }
     }
 
+    fn max_seconds(&self) -> Option<u64> {
+        self.max_runtime_minutes
+            .map(|m| u64::from(m).saturating_mul(60))
+    }
+
     /// Returns the first dimension whose hard limit has been reached or exceeded.
     pub fn hard_exceeded(&self, usage: &ThreadUsage) -> Option<BudgetDimension> {
-        if usage.turns >= self.max_turns {
+        if self.max_turns.is_some_and(|max| usage.turns >= max) {
             Some(BudgetDimension::Turns)
-        } else if usage.cost_usd.is_some_and(|c| c >= self.max_cost_usd) {
+        } else if self
+            .max_cost_usd
+            .is_some_and(|max| usage.cost_usd.is_some_and(|c| c >= max))
+        {
             Some(BudgetDimension::Cost)
-        } else if usage.total_tokens >= self.max_total_tokens {
+        } else if self
+            .max_total_tokens
+            .is_some_and(|max| usage.total_tokens >= max)
+        {
             Some(BudgetDimension::Tokens)
-        } else if usage.runtime_seconds >= u64::from(self.max_runtime_minutes).saturating_mul(60) {
+        } else if self
+            .max_seconds()
+            .is_some_and(|max| usage.runtime_seconds >= max)
+        {
             Some(BudgetDimension::Runtime)
         } else {
             None
@@ -204,23 +219,26 @@ impl ThreadBudget {
     /// Returns the first dimension that has reached the warning threshold percentage.
     pub fn warning_dimension(&self, usage: &ThreadUsage) -> Option<BudgetDimension> {
         let pct = f64::from(self.warning_threshold_percent.clamp(1, 100)) / 100.0;
-        if self.max_turns > 0 && f64::from(usage.turns) >= f64::from(self.max_turns) * pct {
+        let reached = |used: f64, max: Option<f64>| max.is_some_and(|m| m > 0.0 && used >= m * pct);
+        if reached(f64::from(usage.turns), self.max_turns.map(f64::from)) {
             Some(BudgetDimension::Turns)
-        } else if self.max_cost_usd > 0.0
-            && usage.cost_usd.is_some_and(|c| c >= self.max_cost_usd * pct)
+        } else if usage
+            .cost_usd
+            .is_some_and(|c| reached(c, self.max_cost_usd))
         {
             Some(BudgetDimension::Cost)
-        } else if self.max_total_tokens > 0
-            && (usage.total_tokens as f64) >= (self.max_total_tokens as f64) * pct
-        {
+        } else if reached(
+            usage.total_tokens as f64,
+            self.max_total_tokens.map(|m| m as f64),
+        ) {
             Some(BudgetDimension::Tokens)
+        } else if reached(
+            usage.runtime_seconds as f64,
+            self.max_seconds().map(|m| m as f64),
+        ) {
+            Some(BudgetDimension::Runtime)
         } else {
-            let max_secs = u64::from(self.max_runtime_minutes).saturating_mul(60);
-            if max_secs > 0 && (usage.runtime_seconds as f64) >= (max_secs as f64) * pct {
-                Some(BudgetDimension::Runtime)
-            } else {
-                None
-            }
+            None
         }
     }
 
@@ -228,22 +246,22 @@ impl ThreadBudget {
     /// For `Cost`, `delta` is interpreted in whole US dollars (minimum 1).
     pub fn extend(&mut self, dimension: BudgetDimension, delta: u64, usage: &ThreadUsage) {
         let delta = delta.max(1);
+        let small = u32::try_from(delta).unwrap_or(u32::MAX);
+        // An unlimited dimension stays unlimited.
         match dimension {
             BudgetDimension::Cost => {
-                self.max_cost_usd += delta as f64;
+                self.max_cost_usd = self.max_cost_usd.map(|max| max + delta as f64);
             }
             BudgetDimension::Turns => {
-                self.max_turns = self
-                    .max_turns
-                    .saturating_add(u32::try_from(delta).unwrap_or(u32::MAX));
+                self.max_turns = self.max_turns.map(|max| max.saturating_add(small));
             }
             BudgetDimension::Tokens => {
-                self.max_total_tokens = self.max_total_tokens.saturating_add(delta);
+                self.max_total_tokens = self.max_total_tokens.map(|max| max.saturating_add(delta));
             }
             BudgetDimension::Runtime => {
                 self.max_runtime_minutes = self
                     .max_runtime_minutes
-                    .saturating_add(u32::try_from(delta).unwrap_or(u32::MAX));
+                    .map(|max| max.saturating_add(small));
             }
         }
         self.exhausted = self.hard_exceeded(usage);

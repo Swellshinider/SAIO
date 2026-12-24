@@ -172,7 +172,7 @@ mod runner_tests {
         runner
             .notices()
             .filter_map(|n| match n {
-                Notice::Failed(error) => Some(error.code()),
+                Notice::Failed(error) | Notice::ClaimRefused(error) => Some(error.code()),
                 Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
             })
             .collect()

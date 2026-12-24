@@ -411,6 +411,39 @@ fn an_action_that_lost_and_ended_anyway_is_recorded() {
 }
 
 #[test]
+fn a_command_step_without_a_timeout_gets_no_deadline() {
+    let root = Scratch::new("command-unlimited");
+    let mut rig = Rig::new();
+    let (tx, inbox) = mpsc::channel();
+    let backend = Arc::new(RootedFake {
+        inner: rig.fake.clone(),
+        root: root.0.clone(),
+    });
+    let (notice_tx, _notices) = mpsc::channel();
+    rig.engine = Engine::new(memory(), backend, tx, notice_tx);
+    rig.inbox = inbox;
+    let mut call = plain("call", NodeKind::Command, &[]);
+    call.config.command.program = "cargo".into();
+    let id = rig.prepare(vec![call], vec![], automatic());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    let ended = rig.inbox.recv_timeout(Duration::from_secs(60)).unwrap();
+    // However late the result arrives, the watchdog has nothing to expire.
+    rig.fake.clock.store(1_000_000, Ordering::SeqCst);
+    rig.engine.handle(Msg::Tick);
+    assert_eq!(rig.node(&id, "call").status, NodeStatus::Running);
+    rig.engine.handle(ended);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let actions = rig.fake.actions.lock().unwrap();
+    assert!(matches!(
+        &actions[..],
+        [nodes::ActionJob::Command {
+            timeout_seconds: None,
+            ..
+        }]
+    ));
+}
+
+#[test]
 fn flows_and_runs_stored_without_the_new_fields_load_as_before() {
     let mut flow = serde_json::to_value(FlowNode::new("a", NodeKind::Agent)).unwrap();
     flow.as_object_mut().unwrap().remove("start_when");

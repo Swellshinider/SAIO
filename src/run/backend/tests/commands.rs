@@ -59,6 +59,37 @@ fn test_commands_run_without_a_shell_and_make_a_report() {
 }
 
 #[test]
+fn a_command_without_a_timeout_ends_when_cancelled() {
+    let root = Scratch::new("action-cancel");
+    let (program, args) = if cfg!(windows) {
+        ("ping", ["-n", "60", "127.0.0.1"].as_slice())
+    } else {
+        ("sleep", ["60"].as_slice())
+    };
+    let job = crate::run::nodes::ActionJob::Command {
+        node_id: "c".into(),
+        program: program.into(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        project_root: root.0.clone(),
+        cwd: root.0.clone(),
+        denied_commands: Vec::new(),
+        inherit_env: Vec::new(),
+        timeout_seconds: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    let ended = crate::run::nodes::execute_action_os(&job, &cancel);
+    canceller.join().unwrap();
+    assert_eq!(ended.unwrap_err(), "cancelled");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
 fn a_test_command_that_needs_a_shell_is_refused_and_nothing_runs() {
     let root = Scratch::new("tests-shell");
     let marker = root.0.join("marker.txt");

@@ -140,13 +140,6 @@ pub(super) fn duration(seconds: u64) -> String {
     }
 }
 
-/// The cost a run may reach: the flow's own budget can only tighten the project's.
-pub(super) fn cost_limit(run: &Run) -> f64 {
-    run.budget
-        .max_cost_per_task
-        .min(run.flow.settings.budget_usd)
-}
-
 /// The step to show a log for when the operator has not picked one: the one that is
 /// running, else one that needs attention, else the last that finished.
 pub(super) fn default_node(run: &Run) -> Option<String> {

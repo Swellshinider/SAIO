@@ -40,7 +40,7 @@ fn flow(rig: &Rig) -> Vec<FlowNode> {
 
 fn roomy(rig: &Rig) {
     let budget = Budget {
-        max_agent_runs: 100,
+        max_agent_runs: Some(100),
         ..Budget::default()
     };
     rig.store().save_budget(&budget).unwrap();

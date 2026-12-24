@@ -358,13 +358,14 @@ pub(crate) fn build_approval_subject(
             | ApprovalAction::Push
             | ApprovalAction::MergePullRequest
     ) {
-        view.budget_used = Some(locale.format(
-            "runs.approvals.budget_used",
-            &[
-                ("used", &money(run.totals.cost_usd)),
-                ("limit", &money(cost_limit(run))),
-            ],
-        ));
+        let used = money(run.totals.cost_usd);
+        view.budget_used = Some(match run.cost_limit() {
+            Some(limit) => locale.format(
+                "runs.approvals.budget_used",
+                &[("used", &used), ("limit", &money(limit))],
+            ),
+            None => locale.format("runs.approvals.budget_used_unlimited", &[("used", &used)]),
+        });
     }
 
     view

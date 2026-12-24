@@ -43,8 +43,12 @@ impl Backend for RootedFake {
         self.inner.run_tests(job)
     }
 
-    fn execute_action(&self, job: &nodes::ActionJob) -> std::result::Result<ActionResult, Failure> {
-        self.inner.execute_action(job)
+    fn execute_action(
+        &self,
+        job: &nodes::ActionJob,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<ActionResult, Failure> {
+        self.inner.execute_action(job, cancel)
     }
 
     fn seconds(&self) -> u64 {

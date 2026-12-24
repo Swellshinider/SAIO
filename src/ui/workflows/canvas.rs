@@ -20,7 +20,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -40,9 +40,29 @@ use paint::{PaintEdge, Scene};
 use shapes::{PaintNode, with_alpha};
 
 pub use geometry::State;
+pub(super) use layout::card_rects as geometry_cards;
 pub use layout::fill_missing;
 
 // ---- Render ----------------------------------------------------------------
+
+/// Gives the canvas the keyboard when it appears, on opening the editor or coming back to it, so
+/// its shortcuts work without a click. A focused text field keeps the keyboard, and an open dialog
+/// or palette only postpones it.
+fn focus_when_shown(handle: &FocusHandle, dialog: bool, window: &mut Window, cx: &mut App) {
+    // Element state lives only while it is drawn every frame: it is new on each appearance.
+    let pending = window.use_keyed_state(ElementId::from(handle), cx, |_, _| true);
+    if dialog || !*pending.read(cx) {
+        return;
+    }
+    let handle = handle.clone();
+    // After the frame, when focus has left whatever is no longer drawn.
+    window.defer(cx, move |window, cx| {
+        if !window.has_focused_input(cx) {
+            window.focus(&handle, cx);
+        }
+        pending.update(cx, |pending, _| *pending = false);
+    });
+}
 
 pub fn render(
     app: &mut SaioApp,
@@ -61,7 +81,8 @@ pub fn render(
         (cards, dep_edges, edge_badges, edge_tones, rework_arcs, cycles, metas),
         zoom,
         pan,
-        selected_id,
+        selected,
+        marquee,
         hovered_id,
         selected_edge,
         connecting,
@@ -119,7 +140,11 @@ pub fn render(
             (cards, edges, badges, tones, rework, cycles, metas),
             ed.canvas.zoom,
             ed.canvas.pan,
-            ed.selected.clone(),
+            ed.selected.members().clone(),
+            match ed.canvas.drag {
+                Some(DragMode::Marquee { start, end, .. }) => Some(Rect2::spanning(start, end)),
+                _ => None,
+            },
             ed.canvas.hovered_node.clone(),
             ed.canvas.edge.clone(),
             ed.canvas.connecting.clone(),
@@ -130,6 +155,9 @@ pub fn render(
             fh,
         )
     };
+
+    let dialog = app.modal_active() || app.palette.open;
+    focus_when_shown(&focus_handle, dialog, window, cx);
 
     let danger_color = theme::tone_colors(Tone::Danger, cx).fg;
     let warn_color = theme::tone_colors(Tone::Warning, cx).fg;
@@ -155,7 +183,7 @@ pub fn render(
                 shapes::kind_accent(meta.kind, dark)
             };
             accent_map.insert(meta.id.clone(), accent);
-            let is_selected = selected_id.as_deref() == Some(meta.id.as_str());
+            let is_selected = selected.contains(&meta.id);
             let is_hovered = hovered_id.as_deref() == Some(meta.id.as_str());
             let border = if is_selected {
                 accent
@@ -335,7 +363,7 @@ pub fn render(
             zoom,
             pan,
             dark,
-            selected_id: selected_id.as_deref(),
+            selected: &selected,
             hovered_id: hovered_id.as_deref(),
             connecting: connecting.as_deref(),
             connecting_port,
@@ -557,6 +585,7 @@ pub fn render(
 
     let app_ctx_bg = cx.entity().clone();
     let remove_edge_label = loc.text("workflows.canvas.remove_edge").to_owned();
+    let paste_label = loc.text("workflows.selection.paste").to_owned();
     let fh_bg = focus_handle.clone();
     let is_empty = cards.is_empty();
 
@@ -585,11 +614,15 @@ pub fn render(
                 if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     picker::set_picker_open(ed, false, window, cx);
                     let scene = ed.canvas.screen_to_scene(ev.position);
-                    ed.canvas.edge = edge_at(&ed.form, scene, ed.canvas.zoom);
-                    ed.selected = None;
-                    ed.canvas.drag = Some(DragMode::Pan {
-                        last_screen: Pt::new(ev.position.x.into(), ev.position.y.into()),
-                    });
+                    if ev.modifiers.shift {
+                        ed.press_marquee(scene);
+                    } else {
+                        ed.canvas.edge = edge_at(&ed.form, scene, ed.canvas.zoom);
+                        ed.selected.only(None);
+                        ed.canvas.drag = Some(DragMode::Pan {
+                            last_screen: Pt::new(ev.position.x.into(), ev.position.y.into()),
+                        });
+                    }
                     cx.notify();
                 }
             }),
@@ -645,15 +678,10 @@ pub fn render(
                     ed.canvas.drag = Some(DragMode::Pan { last_screen: cur });
                     cx.notify();
                 }
-                DragMode::Node { id, offset } => {
-                    let next = clamp_position([scene.x - offset.x, scene.y - offset.y])
-                        .unwrap_or([0.0, 0.0]);
-                    let at = ed.form.layout.get(&id).copied().unwrap_or([f32::MAX; 2]);
-                    if !moved(next[0] - at[0], next[1] - at[1]) {
-                        return;
+                DragMode::Node { .. } | DragMode::Marquee { .. } => {
+                    if ed.drag_to(scene) {
+                        cx.notify();
                     }
-                    ed.form.layout_mut().insert(id, next);
-                    cx.notify();
                 }
                 DragMode::Connect { .. } => {
                     let last = ed.canvas.pointer_scene;
@@ -673,6 +701,7 @@ pub fn render(
                         return;
                     };
                     let drag = ed.canvas.drag.take();
+                    ed.release_drag(&drag);
                     let connecting = ed.canvas.connecting.take();
                     if let (Some(DragMode::Connect { from }), Some(_)) | (_, Some(from)) =
                         (drag, connecting)
@@ -734,6 +763,24 @@ pub fn render(
             cx.notify();
         }))
         .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _window, cx| {
+            // Bound here, not globally, so a focused text field copies and pastes its own text.
+            let held = ev.keystroke.modifiers;
+            let blocked = |ed: &super::Editing| ed.confirm_leave || ed.canvas.picker_open;
+            if (held.control || held.platform)
+                && !held.shift
+                && !held.alt
+                && matches!(ev.keystroke.key.as_str(), "c" | "v")
+                && !app.workflows_ui.editing.as_ref().is_some_and(blocked)
+            {
+                if ev.keystroke.key == "c" {
+                    app.workflows_ui.copy_steps(None);
+                } else {
+                    app.workflows_ui.paste_steps(None);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
@@ -745,17 +792,17 @@ pub fn render(
                     if let Some((from, to)) = ed.canvas.edge.take() {
                         ed.form.disconnect(&from, &to);
                         cx.notify();
-                    } else if let Some(id) = ed.selected.clone() {
-                        remove_step_from_ed(ed, &id);
+                    } else if ed.delete_selected() {
                         cx.notify();
                     }
                 }
                 "escape" => {
                     cx.stop_propagation();
-                    if ed.canvas.connecting.take().is_some() {
-                        ed.canvas.drag = None;
-                    } else {
-                        ed.selected = None;
+                    let connecting = ed.canvas.connecting.take().is_some();
+                    // A drag under way would otherwise select again on the next move.
+                    ed.canvas.drag = None;
+                    if !connecting {
+                        ed.selected.only(None);
                         ed.canvas.edge = None;
                     }
                     cx.notify();
@@ -779,6 +826,20 @@ pub fn render(
                     })
                     .unwrap_or((None, Pt::ZERO))
             };
+            if live_edge.is_none() && app_ctx_bg.read(cx).workflows_ui.clipboard.is_some() {
+                let h = app_ctx_bg.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new(paste_label.clone()).on_click(move |_, window, cx| {
+                            h.update(cx, |app, cx| {
+                                app.workflows_ui.paste_steps(Some(live_scene));
+                                app.workflows_ui.focus_canvas(window, cx);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .separator();
+            }
             if let Some((from, to)) = live_edge {
                 let h = app_ctx_bg.clone();
                 menu = menu.item(
@@ -815,7 +876,7 @@ pub fn render(
                                     let loc = app.locale;
                                     if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                         let id = ed.form.add_node_localized(kind, None, at, loc);
-                                        ed.selected = Some(id);
+                                        ed.selected.only(Some(id));
                                         ed.canvas.edge = None;
                                         ed.step_inputs = None;
                                         cx.notify();
@@ -830,6 +891,18 @@ pub fn render(
         })
         .child(vector_layer)
         .children(node_elements)
+        .children(marquee.map(|area| {
+            div()
+                .debug_selector(|| "wf-marquee".into())
+                .absolute()
+                .left(px((area.min.x - pan.x) * zoom))
+                .top(px((area.min.y - pan.y) * zoom))
+                .w(px(area.width() * zoom))
+                .h(px(area.height() * zoom))
+                .bg(with_alpha(info_color, 0.12))
+                .border_1()
+                .border_color(info_color)
+        }))
         .children(rework_badges)
         .children(forward_badges)
         .when(is_empty, |canvas_div| {
@@ -870,7 +943,7 @@ pub(super) fn cycle_selection(ed: &mut super::Editing, backwards: bool) -> bool 
         None => 0,
     };
     let next_id = ed.form.nodes[next_idx].node.id.clone();
-    ed.selected = Some(next_id.clone());
+    ed.selected.only(Some(next_id.clone()));
     ed.focus = Some(next_id);
     ed.canvas.edge = None;
     ed.step_inputs = None;
@@ -880,9 +953,7 @@ pub(super) fn cycle_selection(ed: &mut super::Editing, backwards: bool) -> bool 
 pub(super) fn remove_step_from_ed(ed: &mut super::Editing, id: &str) {
     if let Some(pos) = ed.form.nodes.iter().position(|n| n.node.id == id) {
         ed.form.remove_node(pos);
-        if ed.selected.as_deref() == Some(id) {
-            ed.selected = None;
-        }
+        ed.selected.retain(|selected| selected != id);
         if ed.canvas.hovered_node.as_deref() == Some(id) {
             ed.canvas.hovered_node = None;
         }

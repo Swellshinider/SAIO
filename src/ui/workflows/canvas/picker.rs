@@ -172,7 +172,7 @@ fn picker_row(
                 let existing = card_rects(&ed.form);
                 let at = place_new_node(&existing, center, sz);
                 let id = ed.form.add_node_localized(kind, None, at, loc);
-                ed.selected = Some(id);
+                ed.selected.only(Some(id));
                 ed.canvas.edge = None;
                 set_picker_open(ed, false, window, cx);
                 ed.step_inputs = None;

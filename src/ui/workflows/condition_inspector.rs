@@ -27,7 +27,7 @@ pub(super) fn render_condition_section(
     let ancestors = handoff::form_ancestors(&ed.form, &node_id);
     let other_ids: Vec<String> = ed
         .form
-        .ids()
+        .targets()
         .into_iter()
         .filter(|id| id != &node_id)
         .collect();
@@ -213,9 +213,10 @@ pub(super) fn render_condition_section(
                 cx,
             ))
             .when(has_profile, |col| {
-                col.child(widgets::field(
-                    loc.text("workflows.cond.criteria").to_owned(),
-                    Some(loc.text("workflows.cond.criteria_hint").to_owned().into()),
+                col.child(inspector_tabs::field(
+                    "wf-criteria",
+                    loc.text("workflows.cond.criteria"),
+                    Some(loc.text("workflows.cond.criteria_hint").to_owned()),
                     Textarea::new(&si.criteria).h(px(72.0)),
                     cx,
                 ))

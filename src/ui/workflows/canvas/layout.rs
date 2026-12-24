@@ -227,7 +227,12 @@ pub(super) fn drop_target_typed<'a>(
     pointer: Pt,
     zoom: f32,
 ) -> Option<&'a str> {
-    let others = || cards.iter().filter(|(id, _)| id != from);
+    // A task picker step has no way in.
+    let others = || {
+        cards
+            .iter()
+            .filter(|(id, _)| id != from && kinds.get(id.as_str()) != Some(&NodeKind::TaskPicker))
+    };
     others()
         .map(|(id, card)| {
             let kind = kinds.get(id.as_str()).copied().unwrap_or(NodeKind::Agent);

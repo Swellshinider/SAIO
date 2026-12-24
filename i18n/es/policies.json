@@ -2,7 +2,7 @@
   "policies.unsaved": "Cambios sin guardar",
   "policies.revert": "Revertir",
   "policies.budget.title": "Presupuesto",
-  "policies.budget.hint": "Límites para cada tarea. Cuando el uso alcanza el umbral de aviso, SAIO aplica la acción elegida abajo.",
+  "policies.budget.hint": "Límites para cada tarea. Cuando el uso alcanza el umbral de aviso, SAIO aplica la acción elegida abajo. Deja un campo vacío para no limitarlo.",
   "policies.max_cost": "Coste máximo por tarea (USD)",
   "policies.max_runs": "Máximo de ejecuciones de agente",
   "policies.max_tokens": "Máximo total de tokens",

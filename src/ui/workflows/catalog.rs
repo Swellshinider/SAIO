@@ -22,7 +22,7 @@ pub fn grouped_catalog() -> Vec<CatalogGroup> {
         },
         CatalogGroup {
             title_key: "workflows.catalog.control",
-            kinds: vec![NodeKind::Condition, NodeKind::Loop],
+            kinds: vec![NodeKind::TaskPicker, NodeKind::Condition, NodeKind::Loop],
         },
         CatalogGroup {
             title_key: "workflows.catalog.data",

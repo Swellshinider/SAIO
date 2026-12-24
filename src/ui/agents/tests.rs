@@ -251,6 +251,7 @@ fn editor_accepts_a_typed_zero_question_limit(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
         let inputs = app.read(cx).agents_ui.inputs.as_ref().unwrap();
         let field = inputs.max_questions.clone();
+        assert_eq!(field.read(cx).presentation().placeholder(), "No limit");
         field.update(cx, |state, cx| state.focus(window, cx));
         window.draw(cx).clear(cx);
     });

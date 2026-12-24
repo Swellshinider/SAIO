@@ -196,7 +196,7 @@ fn an_answer_is_not_held_back_by_the_run_limit_it_continues_a_start_already_coun
     rig.fake.script("a", vec![asks("Which?"), ok()]);
     let id = rig.start(vec![agent("a", &p, &[])], vec![]);
     let mut run = rig.run(&id);
-    run.budget.max_agent_runs = run.totals.agent_runs;
+    run.budget.max_agent_runs = Some(run.totals.agent_runs);
     rig.store().save_run(&run).unwrap();
 
     rig.send(answer(&rig, &id, "a", "This one"));
@@ -348,6 +348,12 @@ fn a_continuation_spends_only_the_remaining_limits_and_budget() {
     p.limits.max_tool_calls = Some(4);
     p.limits.max_runtime_seconds = Some(20);
     let p = rig.store().create_agent(p).unwrap().id;
+    rig.store()
+        .save_budget(&Budget {
+            max_cost_per_task: Some(10.0),
+            ..Budget::default()
+        })
+        .unwrap();
     let first = Step::Ok(AgentResult {
         question: Some("Which?".into()),
         usage: AgentUsage {
@@ -375,6 +381,9 @@ fn a_continuation_spends_only_the_remaining_limits_and_budget() {
 fn no_turn_is_launched_if_the_first_turn_exhausted_its_allowance() {
     let mut rig = Rig::new();
     let p = asker(rig.store());
+    let mut limited = AgentInput::from_profile(&rig.store().agent(&p).unwrap());
+    limited.limits.max_turns = Some(150);
+    rig.store().update_agent(&p, limited).unwrap();
     let Step::Ok(mut response) = asks("Which?") else {
         unreachable!()
     };

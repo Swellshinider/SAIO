@@ -1,5 +1,11 @@
 //! Collapsible per-project Task Automation card on the Runs screen.
 
+mod controls;
+
+use std::collections::BTreeMap;
+
+pub(in crate::ui) use controls::*;
+
 use super::*;
 use crate::store::{MAX_AUTOMATION_INTERVAL_MINUTES, MIN_AUTOMATION_INTERVAL_MINUTES};
 use crate::theme::px;
@@ -18,6 +24,8 @@ pub(crate) struct UiState {
     pub(crate) draft: AutomationConfig,
     pub(crate) logs: Vec<AutomationLogEntry>,
     workflows: Vec<(String, String)>,
+    /// Interval of each workflow whose version in this project has a task picker step.
+    card_seconds: BTreeMap<String, u32>,
     agents: Vec<(String, String)>,
     interval_input: Option<(Entity<InputState>, [Subscription; 2])>,
     prompt_input: Option<(Entity<TextareaState>, Subscription)>,
@@ -35,6 +43,7 @@ impl Default for UiState {
             draft: AutomationConfig::default(),
             logs: Vec::new(),
             workflows: Vec::new(),
+            card_seconds: BTreeMap::new(),
             agents: Vec::new(),
             interval_input: None,
             prompt_input: None,
@@ -45,7 +54,7 @@ impl Default for UiState {
 }
 
 impl UiState {
-    pub(super) fn mark_stale(&mut self) {
+    pub(in crate::ui) fn mark_stale(&mut self) {
         self.stale = true;
     }
 
@@ -54,7 +63,7 @@ impl UiState {
         self.prompt_input = None;
     }
 
-    pub(super) fn refresh(&mut self, store: &Store, app_store: Option<&Store>) {
+    pub(in crate::ui) fn refresh(&mut self, store: &Store, app_store: Option<&Store>) {
         if self.loaded && !self.stale {
             return;
         }
@@ -79,6 +88,13 @@ impl UiState {
         }
         if let Some(app_store) = app_store {
             if let Ok(flows) = app_store.flows() {
+                self.card_seconds = flows
+                    .iter()
+                    .filter_map(|f| {
+                        let active = store.resolve_project_flow(app_store, &f.id).ok()?;
+                        Some((f.id.clone(), active.picker_seconds()?))
+                    })
+                    .collect();
                 self.workflows = flows.into_iter().map(|f| (f.id, f.name)).collect();
             }
             if let Ok(agents) = app_store.agents() {
@@ -332,7 +348,7 @@ fn save_settings(
     }
 }
 
-pub(super) fn status_badge(locale: Locale, phase: &AutomationPhase) -> (Tone, String) {
+pub(in crate::ui) fn status_badge(locale: Locale, phase: &AutomationPhase) -> (Tone, String) {
     match phase {
         AutomationPhase::Stopped => (
             Tone::Neutral,
@@ -367,7 +383,7 @@ pub(super) fn status_badge(locale: Locale, phase: &AutomationPhase) -> (Tone, St
     }
 }
 
-pub(super) fn reason_text(locale: Locale, reason: &str) -> String {
+pub(in crate::ui) fn reason_text(locale: Locale, reason: &str) -> String {
     if let Some(priority) = reason.strip_prefix("priority:") {
         let p_key = format!("tasks.priority.{priority}");
         let p_label = locale.text(&p_key);
@@ -399,7 +415,7 @@ pub(super) fn reason_text(locale: Locale, reason: &str) -> String {
     logs::plain(reason)
 }
 
-pub(super) fn paused_notice(locale: Locale, reason: &str) -> String {
+pub(in crate::ui) fn paused_notice(locale: Locale, reason: &str) -> String {
     let key = match reason {
         "reopened" => Some("runs.automation.paused.reopened"),
         "run_failed" => Some("runs.automation.paused.run_failed"),
@@ -429,7 +445,7 @@ pub(super) fn outcome_badge(locale: Locale, outcome: &str) -> (Tone, String) {
     (tone, locale.text(key).to_owned())
 }
 
-fn current_status(entry: &ProjectEntry) -> AutomationStatus {
+pub(in crate::ui) fn current_status(entry: &ProjectEntry) -> AutomationStatus {
     #[cfg(test)]
     if let Some(status) = &entry.screens.runs.automation.status_override {
         return status.clone();
@@ -740,47 +756,35 @@ fn render_expanded_body(
             menu
         });
 
-    // Picker mode dropdown.
-    let cur_mode = draft.picker_mode;
-    let h_mode = cx.entity().clone();
     let r_mode = root.to_path_buf();
-    let picker_mode_select = Button::new("runs-auto-picker-mode")
-        .debug_selector(|| "runs-auto-picker-mode".into())
-        .secondary()
-        .small()
-        .label(
-            locale
-                .text(&format!("runs.automation.picker.{}", cur_mode.key()))
-                .to_owned(),
-        )
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for mode in TaskPickerMode::ALL {
-                let h = h_mode.clone();
-                let r = r_mode.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(
-                        locale
-                            .text(&format!("runs.automation.picker.{}", mode.key()))
-                            .to_owned(),
-                    )
-                    .checked(cur_mode == mode)
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(idx) = app.entry_index(&r) {
-                                app.projects[idx].screens.runs.automation.draft.picker_mode = mode;
-                                cx.notify();
-                            }
-                        });
-                    }),
-                );
+    let cur_mode = draft.picker_mode;
+    let picker_mode_select = mode_menu(
+        "runs-auto-picker-mode",
+        cur_mode,
+        locale,
+        move |app, mode, cx| {
+            if let Some(idx) = app.entry_index(&r_mode) {
+                app.projects[idx].screens.runs.automation.draft.picker_mode = mode;
+                cx.notify();
             }
-            menu
-        });
+        },
+        cx,
+    );
 
-    let interval_control: AnyElement = match &ui.interval_input {
-        Some((entity, _)) => NumberInput::new(entity).small().into_any_element(),
-        None => div().into_any_element(),
+    // A task picker step sets its own interval, in seconds.
+    let card_seconds = ui.card_seconds.get(&draft.workflow_id);
+    let interval_control: AnyElement = match (card_seconds, &ui.interval_input) {
+        (Some(seconds), _) => div()
+            .debug_selector(|| "runs-auto-card-interval".into())
+            .text_sm()
+            .text_color(s.text)
+            .child(locale.format(
+                "runs.automation.interval_from_card",
+                &[("sec", &seconds.to_string())],
+            ))
+            .into_any_element(),
+        (None, Some((entity, _))) => NumberInput::new(entity).small().into_any_element(),
+        (None, None) => div().into_any_element(),
     };
 
     let top_grid = h_flex()
@@ -793,12 +797,20 @@ fn render_expanded_body(
             workflow_select,
             cx,
         )))
-        .child(div().w(px(160.0)).flex_shrink_0().child(widgets::field(
-            locale.text("runs.automation.interval").to_owned(),
-            None,
-            interval_control,
-            cx,
-        )))
+        .child(
+            div().w(px(160.0)).flex_shrink_0().child(widgets::field(
+                locale
+                    .text(if card_seconds.is_some() {
+                        "runs.automation.interval_card"
+                    } else {
+                        "runs.automation.interval"
+                    })
+                    .to_owned(),
+                None,
+                interval_control,
+                cx,
+            )),
+        )
         .child(div().flex_1().min_w_0().child(widgets::field(
             locale.text("runs.automation.picker_mode").to_owned(),
             None,
@@ -807,54 +819,25 @@ fn render_expanded_body(
         )));
 
     let agent_section = (cur_mode == TaskPickerMode::Agent).then(|| {
-        let cur_agent = draft.picker_profile_id.clone().unwrap_or_default();
-        let agent_label = if cur_agent.is_empty() {
-            locale.text("workflows.profile_choose").to_owned()
-        } else {
-            ui.agents
-                .iter()
-                .find(|(id, _)| *id == cur_agent)
-                .map(|(_, name)| name.clone())
-                .unwrap_or_else(|| cur_agent.clone())
-        };
-        let agents_menu = ui.agents.clone();
-        let h_agent = cx.entity().clone();
         let r_agent = root.to_path_buf();
-        let agent_select = Button::new("runs-auto-picker-agent")
-            .debug_selector(|| "runs-auto-picker-agent".into())
-            .secondary()
-            .small()
-            .label(agent_label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                if agents_menu.is_empty() {
-                    menu = menu.label(locale.text("workflows.no_agents").to_owned());
-                } else {
-                    for (id, name) in &agents_menu {
-                        let h = h_agent.clone();
-                        let r = r_agent.clone();
-                        let aid = id.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(cur_agent == *id)
-                                .on_click(move |_, _, cx| {
-                                    h.update(cx, |app, cx| {
-                                        if let Some(idx) = app.entry_index(&r) {
-                                            app.projects[idx]
-                                                .screens
-                                                .runs
-                                                .automation
-                                                .draft
-                                                .picker_profile_id = Some(aid.clone());
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        );
-                    }
+        let agent_select = agent_menu(
+            "runs-auto-picker-agent",
+            draft.picker_profile_id.clone().unwrap_or_default(),
+            &ui.agents,
+            locale,
+            move |app, id, cx| {
+                if let Some(idx) = app.entry_index(&r_agent) {
+                    app.projects[idx]
+                        .screens
+                        .runs
+                        .automation
+                        .draft
+                        .picker_profile_id = Some(id);
+                    cx.notify();
                 }
-                menu
-            });
+            },
+            cx,
+        );
 
         let prompt_control: AnyElement = match &ui.prompt_input {
             Some((entity, _)) => div()

@@ -45,11 +45,14 @@ workflow engine. See
   SAIO refuses a permission a client cannot hold rather than weaken it, and keeps a few limits
   of its own: one active run per project, one active Local conversation per project, Merge,
   push and pull requests only from Worktree conversations, at most 8 rework notes per run, a
-  project budget above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
+  set budget limit above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
+  No step, agent profile, flow or project has a time, cost, token, turn, tool call or agent run
+  limit unless the user sets one.
 - Per-project task automation runs locally in the app process (`src/run/automation.rs`), selecting
   open tasks by priority or with a strictly read-only AI Task Picker and starting runs of a chosen
-  workflow. Reopening a project with automation enabled keeps the loop paused until the operator
-  clicks **Resume**.
+  workflow. A workflow may start with one **Task Picker** step, which sets the check interval in
+  seconds; such a workflow starts only with a task. Reopening a project with automation enabled
+  keeps the loop paused until the operator clicks **Resume**.
 
 See the [architecture](../architecture.md) and the [security model](../security.md).
 

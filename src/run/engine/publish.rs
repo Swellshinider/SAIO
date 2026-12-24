@@ -136,8 +136,11 @@ impl Engine {
     pub(super) fn start_ci_wait(&mut self, run: &mut Run, i: usize) -> Result<()> {
         let node = flow_node(run, i)?;
         let poll_seconds = node.config.ci_poll_seconds.min(3600);
-        let timeout_minutes = node.config.ci_timeout_minutes.clamp(1, 24 * 60);
-        let timeout_seconds = u64::from(timeout_minutes) * 60;
+        let timeout_minutes = node
+            .config
+            .ci_timeout_minutes
+            .map(|minutes| minutes.clamp(1, 24 * 60));
+        let timeout_seconds = timeout_minutes.map(|minutes| u64::from(minutes) * 60);
         run.nodes[i].status = NodeStatus::Running;
         let round = run.nodes[i].round;
         let launch = Launch::CiWait {
@@ -151,7 +154,7 @@ impl Engine {
             &node.id,
             (round, 0),
             &launch,
-            Some(timeout_minutes.saturating_mul(60)),
+            timeout_minutes.map(|minutes| minutes.saturating_mul(60)),
             cancel,
         );
         self.stage(flight, launch);

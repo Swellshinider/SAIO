@@ -181,11 +181,12 @@ impl Engine {
                 if let Some(rec) = run.effects.iter_mut().find(|e| e.id == effect_id) {
                     // Keep `Uncertain` when the failure happened after the external request might
                     // have been sent (e.g. HTTP timeout/network failure), otherwise mark Failed.
-                    rec.status = if matches!(code, "http_failed" | "timeout" | "crashed") {
-                        EffectStatus::Uncertain
-                    } else {
-                        EffectStatus::Failed
-                    };
+                    rec.status =
+                        if matches!(code, "http_failed" | "timeout" | "crashed" | "cancelled") {
+                            EffectStatus::Uncertain
+                        } else {
+                            EffectStatus::Failed
+                        };
                 }
                 run.nodes[i].finished = 1;
                 self.event(

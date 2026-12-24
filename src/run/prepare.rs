@@ -164,6 +164,11 @@ pub fn prepare_or_enqueue(
         Ok((flow, app.agents()?))
     })?;
 
+    // The task picker step is fed by the run's task, so no start goes without one.
+    if matches!(req.task, RunTaskSource::None { .. }) && flow.picker_seconds().is_some() {
+        return Err(Error::Validation("task_required"));
+    }
+
     let requires_git = flow_requires_git(&flow, &agents);
     let (repo, workspace_mode) = if requires_git {
         let repo = vcs.inspect().map_err(Error::Validation)?;
@@ -186,6 +191,15 @@ pub fn prepare_or_enqueue(
     };
 
     store.atomic(|store| {
+        // Checked in the transaction that marks the task in progress, so two starts cannot
+        // claim it.
+        if let RunTaskSource::Claim(task_id) = &req.task
+            && !store
+                .find::<Task>(store::TASK, task_id)?
+                .is_some_and(|t| t.status == TaskStatus::Open)
+        {
+            return Err(Error::Validation("task_not_open"));
+        }
         let policy = store.tool_policy()?;
         if flow::has_errors(&flow::validate(&FlowInput::from_definition(&flow), &agents)) {
             return Err(Error::Validation("flow_invalid"));
@@ -212,7 +226,9 @@ pub fn prepare_or_enqueue(
                 if contacts_remote && !git::is_safe_remote(&policy.remote) {
                     return Err(Error::Validation("remote_invalid"));
                 }
-                if node.config.ci_poll_seconds > 3600 || node.config.ci_timeout_minutes > 1440 {
+                if node.config.ci_poll_seconds > 3600
+                    || node.config.ci_timeout_minutes.is_some_and(|m| m > 1440)
+                {
                     return Err(Error::Validation("node_not_runnable"));
                 }
             }
@@ -298,7 +314,7 @@ pub fn prepare_or_enqueue(
                 return Err(Error::Validation("run_active"));
             }
             let (task_q, run_inputs, trigger) = match req.task {
-                RunTaskSource::Existing(task_id) => {
+                RunTaskSource::Existing(task_id) | RunTaskSource::Claim(task_id) => {
                     let _: Task = store.get(store::TASK, &task_id)?;
                     (
                         QueuedTaskSource::Existing { task_id },
@@ -350,7 +366,7 @@ pub fn prepare_or_enqueue(
         }
 
         let (task, run_inputs, trigger) = match req.task {
-            RunTaskSource::Existing(task_id) => (
+            RunTaskSource::Existing(task_id) | RunTaskSource::Claim(task_id) => (
                 Some(store.get::<Task>(store::TASK, &task_id)?),
                 BTreeMap::new(),
                 RunTriggerMeta::default(),

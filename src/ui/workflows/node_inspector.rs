@@ -319,9 +319,10 @@ pub(super) fn render_file_output_policy(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let h = cx.entity().clone();
-    widgets::field(
-        loc.text("workflows.node.file_output").to_owned(),
-        Some(loc.text("workflows.hint.file_output").to_owned().into()),
+    inspector_tabs::field(
+        "wf-file-output",
+        loc.text("workflows.node.file_output"),
+        Some(loc.text("workflows.hint.file_output").to_owned()),
         Button::new("wf-node-file-output")
             .secondary()
             .small()
@@ -479,7 +480,6 @@ pub(super) fn render_node_kind_config(
                             cx,
                         ))
                     })
-                    .child(render_file_output_policy(loc, node.config.file_output, cx))
                     .into_any_element(),
             )
         }
@@ -924,7 +924,7 @@ fn loop_target(fields: &Fields<'_>, node: &FlowNode, cx: &mut Context<SaioApp>) 
     };
     let steps: Vec<String> = fields
         .form
-        .ids()
+        .targets()
         .into_iter()
         .filter(|id| *id != node.id)
         .collect();

@@ -1,8 +1,33 @@
 //! Keeps the editor's GPUI inputs in sync with the form.
 
 use super::*;
+use crate::model::INTERVAL_SECONDS;
 
 // ---- Input Sync Helpers ----------------------------------------------------
+
+/// Where the steppers start from an empty field.
+const BUDGET_START_USD: f64 = 10.0;
+const CI_TIMEOUT_START_MINUTES: u32 = 30;
+
+fn budget_text(usd: Option<f64>) -> String {
+    usd.map(|usd| format!("{usd:.2}")).unwrap_or_default()
+}
+
+/// Says on each optional limit of the editor that empty means no limit.
+pub(super) fn sync_placeholders(app: &SaioApp, window: &mut Window, cx: &mut App) {
+    let text = app.locale.text("common.no_limit");
+    let Some(ed) = app.workflows_ui.editing.as_ref() else {
+        return;
+    };
+    let budget = ed.flow_inputs.iter().map(|fi| &fi.budget_usd);
+    let step = ed
+        .step_inputs
+        .iter()
+        .flat_map(|si| [&si.timeout, &si.ci_timeout_minutes]);
+    for input in budget.chain(step) {
+        widgets::placeholder(input, text, window, cx);
+    }
+}
 
 pub(super) fn ensure_flow_inputs(
     app: &mut SaioApp,
@@ -30,9 +55,8 @@ pub(super) fn ensure_flow_inputs(
     let max_loops = cx.new(|cx| {
         InputState::new(window, cx).default_value(f.settings.max_rework_loops.to_string())
     });
-    let budget_usd = cx.new(|cx| {
-        InputState::new(window, cx).default_value(format!("{:.2}", f.settings.budget_usd))
-    });
+    let budget_usd =
+        cx.new(|cx| InputState::new(window, cx).default_value(budget_text(f.settings.budget_usd)));
 
     let mut subs = Vec::new();
     subs.push(
@@ -143,32 +167,25 @@ pub(super) fn ensure_flow_inputs(
         &budget_usd,
         window,
         |app, inp, ev: &InputEvent, window, cx| {
+            if !matches!(ev, InputEvent::Change | InputEvent::Blur) {
+                return;
+            }
             let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
-            match ev {
-                InputEvent::Change => {
-                    if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
-                        && v.is_finite()
-                    {
-                        ed.form.settings.budget_usd = v;
-                        cx.notify();
-                    }
-                }
-                InputEvent::Blur => {
-                    let raw = inp.read(cx).value().to_string();
-                    if let Ok(v) = raw.trim().parse::<f64>()
-                        && v.is_finite()
-                    {
-                        ed.form.settings.budget_usd = v;
-                    } else {
-                        let canonical = format!("{:.2}", ed.form.settings.budget_usd);
-                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                    }
-                    cx.notify();
-                }
-                _ => {}
+            let raw = inp.read(cx).value();
+            let raw = raw.trim();
+            if raw.is_empty() {
+                ed.form.settings.budget_usd = None;
+            } else if let Ok(v) = raw.parse::<f64>()
+                && v.is_finite()
+            {
+                ed.form.settings.budget_usd = Some(v);
+            } else if matches!(ev, InputEvent::Blur) {
+                let canonical = budget_text(ed.form.settings.budget_usd);
+                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
             }
+            cx.notify();
         },
     ));
     subs.push(cx.subscribe_in(
@@ -177,10 +194,11 @@ pub(super) fn ensure_flow_inputs(
         |app, inp, ev: &NumberInputEvent, window, cx| {
             let NumberInputEvent::Step(action) = *ev;
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                let next =
-                    widgets::step_f64(ed.form.settings.budget_usd, action, 1.0, 0.01..=1_000_000.0);
-                ed.form.settings.budget_usd = next;
-                inp.update(cx, |s, cx| s.set_value(format!("{next:.2}"), window, cx));
+                let next = ed.form.settings.budget_usd.map_or(BUDGET_START_USD, |usd| {
+                    widgets::step_f64(usd, action, 1.0, 0.01..=1_000_000.0)
+                });
+                ed.form.settings.budget_usd = Some(next);
+                inp.update(cx, |s, cx| s.set_value(budget_text(Some(next)), window, cx));
                 cx.notify();
             }
         },
@@ -251,7 +269,10 @@ pub(super) fn ensure_step_inputs(
         InputState::new(window, cx).default_value(nf.node.config.ci_poll_seconds.to_string())
     });
     let ci_timeout_minutes = cx.new(|cx| {
-        InputState::new(window, cx).default_value(nf.node.config.ci_timeout_minutes.to_string())
+        InputState::new(window, cx).default_value(timeout_text(nf.node.config.ci_timeout_minutes))
+    });
+    let picker_interval = cx.new(|cx| {
+        InputState::new(window, cx).default_value(nf.node.config.interval_seconds.to_string())
     });
     let commands = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.commands.clone()));
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
@@ -402,66 +423,81 @@ pub(super) fn ensure_step_inputs(
         |n: &NodeForm| n.node.spawn.concurrency_cap,
         |n: &mut NodeForm, v| n.node.spawn.concurrency_cap = v
     );
-    fn node_timeout<'a>(
-        app: &'a mut SaioApp,
-        input: &Entity<InputState>,
-    ) -> Option<&'a mut Option<u32>> {
-        let editor = app.workflows_ui.editing.as_mut()?;
-        let step = editor
-            .step_inputs
-            .as_ref()
-            .filter(|si| si.timeout == *input)?;
-        editor
-            .form
-            .nodes
-            .iter_mut()
-            .find(|n| n.node.id == step.node_id)
-            .map(|n| &mut n.node.timeout_seconds)
+    // A limit that an empty field turns off.
+    macro_rules! bind_node_limit {
+        ($inp:ident, $($field:ident).+, $start:expr, $step:expr, $range:expr $(,)?) => {{
+            fn limit<'a>(
+                app: &'a mut SaioApp,
+                input: &Entity<InputState>,
+            ) -> Option<&'a mut Option<u32>> {
+                let editor = app.workflows_ui.editing.as_mut()?;
+                let step = editor.step_inputs.as_ref().filter(|si| si.$inp == *input)?;
+                editor
+                    .form
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.node.id == step.node_id)
+                    .map(|n| &mut n.node.$($field).+)
+            }
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    if !matches!(
+                        ev,
+                        InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                    ) {
+                        return;
+                    }
+                    let Some(current) = limit(app, inp) else {
+                        return;
+                    };
+                    let raw = inp.read(cx).value();
+                    let raw = raw.trim();
+                    if raw.is_empty() {
+                        *current = None;
+                    } else if let Ok(value) = raw.parse::<u32>()
+                        && $range.contains(&value)
+                    {
+                        *current = Some(value);
+                    } else if !matches!(ev, InputEvent::Change) {
+                        let canonical = timeout_text(*current);
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                    }
+                    cx.notify();
+                },
+            ));
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                |app, inp, ev: &NumberInputEvent, window, cx| {
+                    let NumberInputEvent::Step(action) = *ev;
+                    if let Some(current) = limit(app, inp) {
+                        let next = current.map_or($start, |value| {
+                            widgets::step_u32(value, action, $step, $range)
+                        });
+                        *current = Some(next);
+                        inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                        cx.notify();
+                    }
+                },
+            ));
+        }};
     }
-    const TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 1..=86_400;
-    subs.push(cx.subscribe_in(
-        &timeout,
-        window,
-        move |app, inp, ev: &InputEvent, window, cx| {
-            if !matches!(
-                ev,
-                InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
-            ) {
-                return;
-            }
-            let Some(current) = node_timeout(app, inp) else {
-                return;
-            };
-            let raw = inp.read(cx).value();
-            let raw = raw.trim();
-            if raw.is_empty() {
-                *current = None;
-            } else if let Ok(seconds) = raw.parse::<u32>()
-                && TIMEOUT_RANGE.contains(&seconds)
-            {
-                *current = Some(seconds);
-            } else if !matches!(ev, InputEvent::Change) {
-                let canonical = timeout_text(*current);
-                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-            }
-            cx.notify();
-        },
-    ));
-    subs.push(cx.subscribe_in(
-        &timeout,
-        window,
-        |app, inp, ev: &NumberInputEvent, window, cx| {
-            let NumberInputEvent::Step(action) = *ev;
-            if let Some(current) = node_timeout(app, inp) {
-                let next = current.map_or(FlowNode::DEFAULT_TIMEOUT_SECONDS, |seconds| {
-                    widgets::step_u32(seconds, action, 30, TIMEOUT_RANGE)
-                });
-                *current = Some(next);
-                inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
-                cx.notify();
-            }
-        },
-    ));
+    bind_node_limit!(
+        timeout,
+        timeout_seconds,
+        FlowNode::DEFAULT_TIMEOUT_SECONDS,
+        30,
+        1..=86_400
+    );
+    bind_node_limit!(
+        ci_timeout_minutes,
+        config.ci_timeout_minutes,
+        CI_TIMEOUT_START_MINUTES,
+        5,
+        1..=1440
+    );
     bind_node_u32!(
         max_retries,
         max_retries,
@@ -486,14 +522,19 @@ pub(super) fn ensure_step_inputs(
         |n: &NodeForm| n.node.config.ci_poll_seconds,
         |n: &mut NodeForm, v: u32| n.node.config.ci_poll_seconds = v.clamp(1, 3600)
     );
+
     bind_node_u32!(
-        ci_timeout_minutes,
-        ci_timeout_minutes,
-        5,
-        1..=1440,
-        |n: &NodeForm| n.node.config.ci_timeout_minutes,
-        |n: &mut NodeForm, v: u32| n.node.config.ci_timeout_minutes = v.clamp(1, 1440)
+        picker_interval,
+        picker_interval,
+        10,
+        INTERVAL_SECONDS,
+        |n: &NodeForm| n.node.config.interval_seconds,
+        |n: &mut NodeForm, v: u32| n.node.config.interval_seconds =
+            v.clamp(*INTERVAL_SECONDS.start(), *INTERVAL_SECONDS.end())
     );
+    let (picker_root, picker_prompt, picker_sub) =
+        task_picker_inspector::criteria_input(app, window, cx);
+    subs.push(picker_sub);
 
     subs.push(
         cx.subscribe_in(&commands, window, |app, inp, ev: &InputEvent, _, cx| {
@@ -597,6 +638,9 @@ pub(super) fn ensure_step_inputs(
             expiry,
             ci_poll_seconds,
             ci_timeout_minutes,
+            picker_interval,
+            picker_root,
+            picker_prompt,
             commands,
             options,
             criteria,

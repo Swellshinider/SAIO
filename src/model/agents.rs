@@ -167,9 +167,9 @@ fn default_max_questions() -> Option<u32> {
 impl Default for AgentLimits {
     fn default() -> Self {
         Self {
-            max_turns: Some(150),
-            max_runtime_seconds: Some(1800),
-            max_tool_calls: Some(200),
+            max_turns: None,
+            max_runtime_seconds: None,
+            max_tool_calls: None,
             max_instances: 1,
             max_questions: default_max_questions(),
         }

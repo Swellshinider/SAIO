@@ -1,12 +1,13 @@
-//! The side inspector of one step.
+//! The side inspector of one step: a fixed header over the Configure, Data and Execution tabs.
 
 use super::data_picker::{Fields, Takes, insert_into};
+use super::inspector_tabs::{StepTab, Target};
 use super::run_options::ExecMode;
 use super::*;
 use crate::theme::px;
 
-/// What a step of this kind does, what this one gets and what it hands on.
-fn render_handoff_card(
+/// What this step gets and what it hands on.
+fn render_handoff(
     kind: NodeKind,
     handoff: &handoff::StepHandoff,
     loc: Locale,
@@ -25,18 +26,7 @@ fn render_handoff_card(
         .id("wf-step-handoff")
         .debug_selector(|| "wf-step-handoff".into())
         .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(s.elevated)
-        .border_1()
-        .border_color(s.border)
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_sm()
-                .text_color(s.text)
-                .child(loc.text(&catalog::about_key(kind)).to_owned()),
-        )
+        .gap(px(14.0))
         .child(
             v_flex()
                 .w_full()
@@ -108,23 +98,98 @@ pub(super) fn render_step_inspector(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
-    let s = theme::surfaces(cx);
-    let nf = &ed.form.nodes[pos];
-    let node = &nf.node;
-    let node_id = node.id.clone();
+    let node = &ed.form.nodes[pos].node;
     let Some(si) = ed.step_inputs.as_ref() else {
         return div().into_any_element();
     };
-
-    let flow_level: Vec<&FlowIssue> = issues.iter().filter(|i| i.node_id.is_none()).collect();
+    let tab = ed.step_tab.shown(node.kind);
     let step_issues: Vec<&FlowIssue> = issues
         .iter()
-        .filter(|i| i.node_id.as_deref() == Some(&node_id))
+        .filter(|i| i.node_id.as_deref() == Some(&node.id))
         .collect();
+    let owner = |issue: &FlowIssue| inspector_tabs::issue_target(issue, Some(node));
 
-    let handoff_info = handoff::describe_step(&ed.form, node, agents, loc);
-    let id_rm = node_id.clone();
-    let total_nodes = ed.form.nodes.len();
+    let header = render_header(app, ed, pos, si, issues, cx);
+
+    let tabs = StepTab::of(node.kind);
+    let marks: Vec<(&'static str, Option<Tone>)> = tabs
+        .iter()
+        .map(|t| {
+            let here = step_issues
+                .iter()
+                .copied()
+                .filter(|i| owner(i) == Target::Step(*t));
+            (t.key(), inspector_tabs::marker(here))
+        })
+        .collect();
+    let selected = tabs.iter().position(|t| *t == tab).unwrap_or_default();
+    let tab_bar = inspector_tabs::tab_bar(
+        loc,
+        &marks,
+        selected,
+        move |ed, at| ed.step_tab = tabs[at],
+        cx,
+    );
+
+    let content = match tab {
+        StepTab::Configure => render_configure(app, ed, pos, si, issues, agents, cx),
+        StepTab::Data => {
+            let handoff_info = handoff::describe_step(&ed.form, node, agents, loc);
+            let file_output = node.kind == NodeKind::File
+                || (node.kind == NodeKind::Agent && files_apply(app, node));
+            v_flex()
+                .w_full()
+                .gap(px(14.0))
+                .child(render_handoff(node.kind, &handoff_info, loc, cx))
+                .when(file_output, |col| {
+                    col.child(node_inspector::render_file_output_policy(
+                        loc,
+                        node.config.file_output,
+                        cx,
+                    ))
+                })
+        }
+        StepTab::Execution => execution_tab::render(app, ed, pos, si, agents, cx),
+    };
+
+    // This tab's issues sit above its fields.
+    let mut body = v_flex().w_full().gap(px(12.0));
+    for issue in step_issues.iter().filter(|i| owner(i) == Target::Step(tab)) {
+        body = body.child(issue_notice(loc, issue, cx));
+    }
+    inspector_tabs::frame(
+        header,
+        tab_bar,
+        format!("wf-step-body-{}-{}", node.id, tab.key()),
+        body.child(content),
+    )
+}
+
+fn issue_notice(loc: Locale, issue: &FlowIssue, cx: &App) -> Div {
+    let tone = match issue.severity {
+        Severity::Error => Tone::Danger,
+        Severity::Warning => Tone::Warning,
+    };
+    let selector = format!("wf-issue-{}", issue.code.key());
+    div()
+        .w_full()
+        .debug_selector(move || selector.clone())
+        .child(theme::notice(tone, issue_text(loc, issue), cx))
+}
+
+/// Back to the workflow, the kind, the name and the step's menu, above every tab.
+fn render_header(
+    app: &SaioApp,
+    ed: &Editing,
+    pos: usize,
+    si: &StepInputs,
+    issues: &[FlowIssue],
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let loc = app.locale;
+    let node = &ed.form.nodes[pos].node;
+    let total = ed.form.nodes.len();
+    let id = node.id.clone();
 
     // Kind dropdown.
     let h_kind = cx.entity().clone();
@@ -163,6 +228,14 @@ pub(super) fn render_step_inspector(
                                         n.node.profile_id = None;
                                     }
                                     n.node.kind = k;
+                                    if k == NodeKind::TaskPicker {
+                                        ed.form.make_picker(&cur);
+                                    }
+                                    let Some(n) =
+                                        ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                                    else {
+                                        return;
+                                    };
                                     if k != NodeKind::Agent {
                                         n.node.spawn = Spawn::default();
                                     }
@@ -189,6 +262,190 @@ pub(super) fn render_step_inspector(
             }
             menu
         });
+
+    let h = cx.entity().clone();
+    let menu = Button::new("wf-step-menu")
+        .debug_selector(|| "wf-step-menu".into())
+        .ghost()
+        .small()
+        .icon(theme::icon::MORE)
+        .tooltip(loc.text("workflows.step_menu").to_owned())
+        .accessibility_label(loc.text("workflows.step_menu").to_owned())
+        .dropdown_menu(move |menu, _, _| {
+            let item =
+                |icon: Icon, key: &str| PopupMenuItem::new(loc.text(key).to_owned()).icon(icon);
+            let (up, down, copy, remove) = (h.clone(), h.clone(), h.clone(), h.clone());
+            let id = id.clone();
+            menu.item(
+                item(Icon::new(theme::icon::ARROW_UP), "workflows.move_up")
+                    .disabled(pos == 0)
+                    .on_click(move |_, _, cx| {
+                        up.update(cx, |app, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                ed.form.move_node(pos, -1);
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+            .item(
+                item(Icon::new(theme::icon::ARROW_DOWN), "workflows.move_down")
+                    .disabled(pos + 1 >= total)
+                    .on_click(move |_, _, cx| {
+                        down.update(cx, |app, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                ed.form.move_node(pos, 1);
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(loc.text("common.copy").to_owned())
+                    .icon(Icon::new(theme::icon::COPY))
+                    .on_click(move |_, window, cx| {
+                        copy.update(cx, |app, cx| {
+                            app.workflows_ui.copy_steps(None);
+                            app.workflows_ui.focus_canvas(window, cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .separator()
+            .item(
+                item(Icon::new(theme::icon::TRASH), "workflows.remove_step").on_click(
+                    move |_, _, cx| {
+                        remove.update(cx, |app, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                canvas::remove_step_from_ed(ed, &id);
+                                cx.notify();
+                            }
+                        });
+                    },
+                ),
+            )
+        });
+
+    let mut header = v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            h_flex().child(
+                Button::new("wf-back-to-flow")
+                    .ghost()
+                    .xsmall()
+                    .icon(theme::icon::ARROW_LEFT)
+                    .label(loc.text("workflows.canvas.flow_panel").to_owned())
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                            ed.selected.only(None);
+                            ed.step_inputs = None;
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(4.0))
+                .child(div().min_w_0().overflow_hidden().child(kind_select))
+                .child(inspector_tabs::info_tip(
+                    "wf-kind",
+                    loc.text(&catalog::about_key(cur_kind)).to_owned(),
+                ))
+                .child(div().flex_1())
+                .child(menu),
+        )
+        .child(widgets::field(
+            loc.text("workflows.step_id").to_owned(),
+            None,
+            Input::new(&si.id).small(),
+            cx,
+        ))
+        .when(si.id_invalid, |col| {
+            col.child(theme::notice(
+                Tone::Danger,
+                loc.text("workflows.id_invalid").to_owned(),
+                cx,
+            ))
+        });
+
+    let flow_level: Vec<&FlowIssue> = issues.iter().filter(|i| i.node_id.is_none()).collect();
+    if let Some(first) = flow_level.first() {
+        let tone = if flow_level.iter().any(|i| i.severity == Severity::Error) {
+            Tone::Danger
+        } else {
+            Tone::Warning
+        };
+        let count = flow_level.len().to_string();
+        let text = loc.format("workflows.canvas.flow_issues", &[("count", &count)]);
+        header = header.child(issue_link(
+            "wf-flow-issues",
+            tone,
+            text,
+            (*first).clone(),
+            cx,
+        ));
+    }
+    // Issues of this step whose field is in the workflow's own tabs.
+    let elsewhere = issues.iter().filter(|i| {
+        i.node_id.as_deref() == Some(&node.id)
+            && matches!(inspector_tabs::issue_target(i, Some(node)), Target::Flow(_))
+    });
+    for (at, issue) in elsewhere.enumerate() {
+        let tone = match issue.severity {
+            Severity::Error => Tone::Danger,
+            Severity::Warning => Tone::Warning,
+        };
+        let text = issue_text(loc, issue);
+        header = header.child(issue_link(
+            ("wf-step-elsewhere", at),
+            tone,
+            text,
+            issue.clone(),
+            cx,
+        ));
+    }
+    header
+}
+
+/// A notice that goes to what its issue is about.
+pub(super) fn issue_link(
+    id: impl Into<ElementId>,
+    tone: Tone,
+    text: String,
+    issue: FlowIssue,
+    cx: &mut Context<SaioApp>,
+) -> Stateful<Div> {
+    let selector = format!("wf-issue-{}", issue.code.key());
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .cursor_pointer()
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                inspector_tabs::open_issue(ed, &issue);
+                cx.notify();
+            }
+        }))
+        .child(theme::notice(tone, text, cx))
+}
+
+/// The fields of the step's kind.
+fn render_configure(
+    app: &SaioApp,
+    ed: &Editing,
+    pos: usize,
+    si: &StepInputs,
+    issues: &[FlowIssue],
+    agents: &[AgentProfile],
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let loc = app.locale;
+    let node = &ed.form.nodes[pos].node;
 
     // Agent-only fields: profile + execution mode (+ instance counts when not Single).
     let agent_section = (node.kind == NodeKind::Agent).then(|| {
@@ -292,10 +549,28 @@ pub(super) fn render_step_inspector(
                 menu
             });
 
-        let show_counts = cur_exec != ExecMode::Single;
+        let count = |id: &str, name: &str, input: &Entity<InputState>, cx: &App| {
+            inspector_tabs::field(
+                id,
+                loc.text(&format!("workflows.{name}")),
+                Some(loc.text(&format!("workflows.{name}_hint")).to_owned()),
+                NumberInput::new(input).small(),
+                cx,
+            )
+        };
+        let counts = (cur_exec != ExecMode::Single).then(|| {
+            v_flex()
+                .w_full()
+                .gap(px(12.0))
+                .child(widgets::field_row(
+                    count("wf-min", "min_instances", &si.min_instances, cx),
+                    count("wf-max", "max_instances", &si.max_instances, cx),
+                ))
+                .child(count("wf-cap", "concurrency_cap", &si.concurrency_cap, cx))
+        });
         v_flex()
             .w_full()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(profile_field)
             .child(widgets::field(
                 loc.text("workflows.exec_mode").to_owned(),
@@ -303,53 +578,32 @@ pub(super) fn render_step_inspector(
                 exec_select,
                 cx,
             ))
-            .when(show_counts, |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(8.0))
-                        .child(widgets::field(
-                            loc.text("workflows.min_instances").to_owned(),
-                            Some(loc.text("workflows.min_instances_hint").to_owned().into()),
-                            NumberInput::new(&si.min_instances).small(),
-                            cx,
-                        ))
-                        .child(widgets::field(
-                            loc.text("workflows.max_instances").to_owned(),
-                            Some(loc.text("workflows.max_instances_hint").to_owned().into()),
-                            NumberInput::new(&si.max_instances).small(),
-                            cx,
-                        )),
-                )
-                .child(widgets::field(
-                    loc.text("workflows.concurrency_cap").to_owned(),
-                    Some(loc.text("workflows.concurrency_cap_hint").to_owned().into()),
-                    NumberInput::new(&si.concurrency_cap).small(),
-                    cx,
-                ))
-            })
+            .children(counts)
     });
 
     // Kind-specific primary section for non-Agent kinds.
     let kind_primary: Option<AnyElement> = match node.kind {
+        NodeKind::TaskPicker => Some(task_picker_inspector::render(app, ed, issues, si, cx)),
         NodeKind::Agent | NodeKind::DynamicFanout | NodeKind::Integration | NodeKind::Join => None,
         NodeKind::Condition => Some(
             condition_inspector::render_condition_section(app, ed, pos, si, agents, cx)
                 .into_any_element(),
         ),
         NodeKind::HumanApproval => Some(
-            widgets::field(
-                loc.text("workflows.expiry").to_owned(),
-                Some(loc.text("workflows.answers.expiry").to_owned().into()),
+            inspector_tabs::field(
+                "wf-expiry",
+                loc.text("workflows.expiry"),
+                Some(loc.text("workflows.answers.expiry").to_owned()),
                 NumberInput::new(&si.expiry).small(),
                 cx,
             )
             .into_any_element(),
         ),
         NodeKind::TestPipeline => Some(
-            widgets::field(
-                loc.text("workflows.commands").to_owned(),
-                Some(loc.text("workflows.hint.commands").to_owned().into()),
+            inspector_tabs::field(
+                "wf-commands",
+                loc.text("workflows.commands"),
+                Some(loc.text("workflows.hint.commands").to_owned()),
                 Textarea::new(&si.commands).h(px(80.0)),
                 cx,
             )
@@ -378,368 +632,33 @@ pub(super) fn render_step_inspector(
         }
     };
 
-    // Collapsible Advanced section (timeout, failure policy, retries, pre-step approval, depends_on).
-    let show_runtime_controls = matches!(
-        node.kind,
-        NodeKind::Agent
-            | NodeKind::TestPipeline
-            | NodeKind::Integration
-            | NodeKind::SourceControl
-            | NodeKind::OrchestratorDecision
-    ) || (node.kind == NodeKind::Condition
-        && node.config.condition.mode == ConditionMode::AgentDecision
-        && node.profile_id.is_some());
-    let show_pre_approval = !matches!(node.kind, NodeKind::HumanApproval | NodeKind::SourceControl);
-
-    let adv_open = ed.advanced_open;
-    let advanced_body = adv_open.then(|| {
-        let mut col = v_flex().w_full().gap(px(10.0));
-        if show_runtime_controls {
-            let h_fail = cx.entity().clone();
-            let cur_fail = node.on_failure.action;
-            let fail_select = Button::new("wf-step-fail")
-                .secondary()
-                .small()
-                .label(
-                    loc.text(&format!("workflows.failure.{}", cur_fail.key()))
-                        .to_owned(),
-                )
-                .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for fa in FailureAction::ALL {
-                        let h = h_fail.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(
-                                loc.text(&format!("workflows.failure.{}", fa.key()))
-                                    .to_owned(),
-                            )
-                            .checked(cur_fail == fa)
-                            .on_click(move |_, _, cx| {
-                                h.update(cx, |app, cx| {
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                        && let Some(cur) = ed.selected.clone()
-                                        && let Some(n) =
-                                            ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                                    {
-                                        n.node.on_failure.action = fa;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                        );
-                    }
-                    menu
-                });
-            col = col
-                .child(widgets::field(
-                    loc.text("workflows.timeout").to_owned(),
-                    Some(loc.text("workflows.timeout_hint").to_owned().into()),
-                    NumberInput::new(&si.timeout).small(),
-                    cx,
-                ))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(8.0))
-                        .child(widgets::field(
-                            loc.text("workflows.on_failure").to_owned(),
-                            None,
-                            fail_select,
-                            cx,
-                        ))
-                        .when(cur_fail == FailureAction::Retry, |row| {
-                            row.child(widgets::field(
-                                loc.text("workflows.max_retries").to_owned(),
-                                Some(loc.text("workflows.max_retries_hint").to_owned().into()),
-                                NumberInput::new(&si.max_retries).small(),
-                                cx,
-                            ))
-                        }),
-                );
-        }
-        if node.kind == NodeKind::SourceControl && node.config.pushes() {
-            col = col.child(
-                v_flex()
-                    .debug_selector(|| "wf-step-force-push".into())
-                    .w_full()
-                    .gap(px(2.0))
-                    .child(widgets::checkbox(
-                        "wf-step-force-push",
-                        loc.text("workflows.force_push").to_owned(),
-                        node.config.force_push,
-                        cx.listener(|app, next: &bool, _, cx| {
-                            data_picker::edit_step(app, |n| n.config.force_push = *next);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(s.muted)
-                            .child(loc.text("workflows.force_push_hint").to_owned()),
-                    ),
-            );
-        }
-        if show_pre_approval {
-            col = col
-                .child(widgets::checkbox(
-                    "wf-step-approval",
-                    loc.text("workflows.approval").to_owned(),
-                    node.approval_required,
-                    cx.listener(|app, next: &bool, _, cx| {
-                        if let Some(ed) = app.workflows_ui.editing.as_mut()
-                            && let Some(cur) = ed.selected.clone()
-                            && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                        {
-                            n.node.approval_required = *next;
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .when(node.approval_required, |c| {
-                    c.child(widgets::field(
-                        loc.text("workflows.expiry").to_owned(),
-                        None,
-                        NumberInput::new(&si.expiry).small(),
-                        cx,
-                    ))
-                });
-        }
-
-        let others: Vec<String> = ed
-            .form
-            .ids()
-            .into_iter()
-            .filter(|id| id != &node_id)
-            .collect();
-        let deps_block = v_flex()
-            .w_full()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.secondary)
-                    .child(loc.text("workflows.depends_on").to_owned()),
-            )
-            .when(others.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(loc.text("workflows.depends_none").to_owned()),
-                )
-            })
-            .child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
-                others.into_iter().enumerate().map(|(di, dep_id)| {
-                    let on = node.depends_on.contains(&dep_id);
-                    let dep_clone = dep_id.clone();
-                    widgets::checkbox(
-                        ("wf-dep", di),
-                        dep_id,
-                        on,
-                        cx.listener(move |app, next: &bool, _, cx| {
-                            if let Some(ed) = app.workflows_ui.editing.as_mut()
-                                && let Some(cur) = ed.selected.clone()
-                            {
-                                if *next {
-                                    let agents = ed.agents.clone().unwrap_or_default();
-                                    if ed.form.connect(&dep_clone, &cur) {
-                                        ed.form.connected(&dep_clone, &cur, &agents, loc);
-                                        ed.step_inputs = None;
-                                    }
-                                } else {
-                                    ed.form.disconnect(&dep_clone, &cur);
-                                }
-                                cx.notify();
-                            }
-                        }),
-                    )
-                }),
-            ));
-        col.child(deps_block)
-    });
-
-    let advanced_section = v_flex()
-        .w_full()
-        .pt(px(8.0))
-        .border_t_1()
-        .border_color(s.border)
-        .gap(px(10.0))
-        .child(
-            h_flex()
-                .id("wf-step-advanced-toggle")
-                .cursor_pointer()
-                .items_center()
-                .gap(px(6.0))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                        ed.advanced_open = !ed.advanced_open;
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    Icon::new(if adv_open {
-                        theme::icon::CHEVRON_DOWN
-                    } else {
-                        theme::icon::CHEVRON_RIGHT
-                    })
-                    .xsmall()
-                    .text_color(s.muted),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.secondary)
-                        .child(loc.text("workflows.advanced").to_owned()),
-                ),
-        )
-        .when_some(advanced_body, |col, body| col.child(body));
-
     let fields = Fields {
         loc,
         form: &ed.form,
         agents,
-        step: &node_id,
+        step: &node.id,
     };
-    let card = theme::card(cx)
+    // Kinds with nothing to set say what they do instead.
+    let about = (agent_section.is_none() && kind_primary.is_none()).then(|| {
+        div()
+            .debug_selector(|| "wf-step-about".into())
+            .text_xs()
+            .text_color(theme::surfaces(cx).secondary)
+            .child(loc.text(&catalog::about_key(node.kind)).to_owned())
+    });
+    v_flex()
+        .debug_selector(|| "wf-step-configure".into())
         .w_full()
         .gap(px(12.0))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(theme::chip(
-                    loc.text(&format!("workflows.kind.{}", node.kind.key()))
-                        .to_owned(),
-                    cx,
-                ))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            Button::new("wf-step-up")
-                                .ghost()
-                                .xsmall()
-                                .icon(theme::icon::ARROW_UP)
-                                .tooltip(loc.text("workflows.move_up").to_owned())
-                                .disabled(pos == 0)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                        ed.form.move_node(pos, -1);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("wf-step-down")
-                                .ghost()
-                                .xsmall()
-                                .icon(theme::icon::ARROW_DOWN)
-                                .tooltip(loc.text("workflows.move_down").to_owned())
-                                .disabled(pos + 1 >= total_nodes)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                        ed.form.move_node(pos, 1);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("wf-step-remove")
-                                .danger()
-                                .xsmall()
-                                .icon(theme::icon::TRASH)
-                                .tooltip(loc.text("workflows.remove_step").to_owned())
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                        canvas::remove_step_from_ed(ed, &id_rm);
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                ),
-        )
-        .child(render_handoff_card(cur_kind, &handoff_info, loc, cx))
-        .child(widgets::field(
-            loc.text("workflows.step_id").to_owned(),
-            None,
-            Input::new(&si.id).small(),
-            cx,
-        ))
-        .when(si.id_invalid, |col| {
-            col.child(theme::notice(
-                Tone::Danger,
-                loc.text("workflows.id_invalid").to_owned(),
+        .children(about)
+        .when_some(agent_section, |col, el| {
+            col.child(el).child(fields.with_data(
+                "prompt_template",
+                Takes::Anything,
+                insert_into!(si.node_cfg.prompt_template),
+                Textarea::new(&si.node_cfg.prompt_template).h(px(68.0)),
                 cx,
             ))
         })
-        .child(widgets::field(
-            loc.text("workflows.kind").to_owned(),
-            None,
-            kind_select,
-            cx,
-        ))
-        .when_some(agent_section, |col, el| {
-            col.child(el)
-                .child(fields.with_data(
-                    "prompt_template",
-                    Takes::Anything,
-                    insert_into!(si.node_cfg.prompt_template),
-                    Textarea::new(&si.node_cfg.prompt_template).h(px(68.0)),
-                    cx,
-                ))
-                .when(files_apply(app, node), |col| {
-                    col.child(node_inspector::render_file_output_policy(
-                        loc,
-                        node.config.file_output,
-                        cx,
-                    ))
-                })
-        })
         .when_some(kind_primary, |col, el| col.child(el))
-        .children(run_options::render_conflicts(
-            loc, &ed.form, node, agents, cx,
-        ))
-        .children(run_options::render_start_when(loc, &ed.form, node, cx))
-        .child(advanced_section);
-
-    let mut panel = v_flex().w_full().gap(px(10.0)).child(
-        Button::new("wf-back-to-flow")
-            .ghost()
-            .xsmall()
-            .icon(theme::icon::ARROW_LEFT)
-            .label(loc.text("workflows.canvas.flow_panel").to_owned())
-            .on_click(cx.listener(|app, _, _, cx| {
-                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                    ed.selected = None;
-                    ed.step_inputs = None;
-                    cx.notify();
-                }
-            })),
-    );
-    if !flow_level.is_empty() {
-        let tone = if flow_level.iter().any(|i| i.severity == Severity::Error) {
-            Tone::Danger
-        } else {
-            Tone::Warning
-        };
-        let count = flow_level.len().to_string();
-        panel = panel.child(theme::notice(
-            tone,
-            loc.format("workflows.canvas.flow_issues", &[("count", &count)]),
-            cx,
-        ));
-    }
-    for issue in step_issues {
-        let tone = match issue.severity {
-            Severity::Error => Tone::Danger,
-            Severity::Warning => Tone::Warning,
-        };
-        panel = panel.child(theme::notice(tone, issue_text(loc, issue), cx));
-    }
-    panel.child(card).into_any_element()
 }

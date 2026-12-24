@@ -403,6 +403,7 @@ impl Backend for Scripted {
     fn execute_action(
         &self,
         job: &crate::run::nodes::ActionJob,
+        _cancel: &AtomicBool,
     ) -> Result<crate::run::nodes::ActionResult, Failure> {
         Ok(simulate_action(job))
     }
@@ -610,7 +611,7 @@ pub fn failure(runner: &Runner) -> &'static str {
     let mut code = None;
     wait("a failure notice", || {
         for notice in runner.notices() {
-            if let Notice::Failed(error) = notice {
+            if let Notice::Failed(error) | Notice::ClaimRefused(error) = notice {
                 code = Some(error.code());
             }
         }

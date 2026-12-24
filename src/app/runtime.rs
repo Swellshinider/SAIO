@@ -486,6 +486,10 @@ impl SaioApp {
             entry.screens.threads.refresh();
             entry.screens.tasks.refresh();
             entry.screens.runs.entered();
+            // A saved or deleted workflow may change the picker's interval.
+            if let Some(automation) = &entry.automation {
+                automation.reload_config();
+            }
         }
     }
 
@@ -504,6 +508,8 @@ impl SaioApp {
             || self.projects.iter().any(|e| e.live)
         {
             Some(LIVE_POLL)
+        } else if self.projects.iter().any(ProjectEntry::counting_down) {
+            Some(COUNTDOWN_POLL)
         } else {
             None
         };

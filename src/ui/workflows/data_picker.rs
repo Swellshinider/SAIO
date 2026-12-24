@@ -199,7 +199,14 @@ impl Fields<'_> {
 
     /// A field that only takes what is typed or chosen in it.
     pub(super) fn plain(&self, name: &str, control: impl IntoElement, cx: &App) -> Div {
-        widgets::field(self.label(name), self.hint(name), control, cx)
+        let id = format!("wf-field-{name}");
+        inspector_tabs::field(
+            &id,
+            self.label(name),
+            self.hint(name).map(Into::into),
+            control,
+            cx,
+        )
     }
 
     /// A field with the button that inserts data of an earlier step in it.
@@ -211,7 +218,6 @@ impl Fields<'_> {
         control: impl IntoElement,
         cx: &App,
     ) -> Div {
-        let s = theme::surfaces(cx);
         let id = SharedString::from(format!("wf-data-{name}"));
         let selector = id.to_string();
         let button = Button::new(id)
@@ -235,19 +241,15 @@ impl Fields<'_> {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.secondary)
-                            .child(self.label(name)),
-                    )
+                    .child(inspector_tabs::label_row(
+                        &format!("wf-field-{name}"),
+                        self.label(name),
+                        self.hint(name),
+                        cx,
+                    ))
                     .child(button),
             )
             .child(control)
-            .when_some(self.hint(name), |col, hint| {
-                col.child(div().text_xs().text_color(s.muted).child(hint))
-            })
     }
 
     /// The choice of the data `path` names, with a way to write an expression instead.

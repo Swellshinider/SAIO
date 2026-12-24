@@ -73,7 +73,8 @@ impl Store {
         }
         match &trigger.spec {
             TriggerSpec::Schedule { interval_seconds } => {
-                if !(10..=86_400).contains(interval_seconds) {
+                let (min, max) = INTERVAL_SECONDS.into_inner();
+                if !(u64::from(min)..=u64::from(max)).contains(interval_seconds) {
                     return Err(Error::Validation("trigger_invalid"));
                 }
             }
@@ -128,6 +129,27 @@ impl Store {
         saved.updated_at = now;
         self.put(TRIGGER, &saved.id, &saved)?;
         Ok(saved)
+    }
+
+    /// A workflow with a task picker step takes no taskless run, and every trigger starts one.
+    /// An unreadable workflow is left for its start to report.
+    pub fn flow_needs_task(&self, app_store: &Store, flow_id: &str) -> bool {
+        self.resolve_project_flow(app_store, flow_id)
+            .is_ok_and(|flow| flow.picker_seconds().is_some())
+    }
+
+    /// `save_trigger` for the operator: refuses to enable a trigger that could never start.
+    pub fn save_usable_trigger(
+        &self,
+        app_store: Option<&Store>,
+        trigger: &ProjectTrigger,
+    ) -> Result<ProjectTrigger> {
+        if trigger.enabled
+            && app_store.is_some_and(|app| self.flow_needs_task(app, &trigger.flow_id))
+        {
+            return Err(Error::Validation("task_required"));
+        }
+        self.save_trigger(trigger)
     }
 
     pub fn delete_trigger(&self, id: &str) -> Result<()> {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::AutomationPhase;
 
 impl ProjectEntry {
     pub(super) fn new(root: PathBuf) -> Self {
@@ -388,6 +389,12 @@ impl ProjectEntry {
             .collect();
     }
 
+    pub(super) fn counting_down(&self) -> bool {
+        self.automation
+            .as_ref()
+            .is_some_and(|a| matches!(a.status().phase, AutomationPhase::Waiting { .. }))
+    }
+
     pub(super) fn wire(&mut self, wake: &Arc<WakeSignal>) {
         if !self.wired && (self.runner.is_some() || self.threads.is_some()) {
             if let Some(runner) = &self.runner {
@@ -417,6 +424,12 @@ impl ProjectEntry {
         if let Some(runner) = &self.runner {
             for notice in runner.notices() {
                 changed = true;
+                // Only a refused claim concerns the picker.
+                if let Notice::ClaimRefused(error) = &notice
+                    && let Some(automation) = &self.automation
+                {
+                    automation.notify_start_refused(error.code().to_owned());
+                }
                 match notice {
                     Notice::ThreadRunStarted { run_id, thread_id } => {
                         if let (Some(automation), Mode::Project(ws)) =
@@ -452,17 +465,7 @@ impl ProjectEntry {
                                     &run.trigger.chain,
                                 );
                                 for trig in fired {
-                                    let _ = runner.start_request(crate::run::StartRequest {
-                                        flow_id: trig.flow_id,
-                                        flow_version: None,
-                                        task: crate::run::RunTaskSource::None {
-                                            inputs: trig.inputs,
-                                            trigger: trig.meta,
-                                        },
-                                        thread_target: None,
-                                        queue_if_full: true,
-                                        from_queue_id: None,
-                                    });
+                                    let _ = runner.start_trigger(trig);
                                 }
                             }
                         }
@@ -473,9 +476,11 @@ impl ProjectEntry {
                     Notice::QueueChanged => {
                         self.screens.runs.mark_stale();
                     }
-                    Notice::Failed(error) => {
-                        if let Some(automation) = &self.automation {
-                            automation.notify_start_refused(error.code().to_owned());
+                    Notice::Failed(error) | Notice::ClaimRefused(error) => {
+                        // Only the picker claims a task, and losing that race is not the
+                        // operator's problem: it looks again at the next check.
+                        if error.code() == "task_not_open" {
+                            continue;
                         }
                         let text = ui::error_text(locale, &error);
                         toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
@@ -500,17 +505,7 @@ impl ProjectEntry {
                     .poll(&self.root, &ws.store, &denied, std::time::Instant::now());
             for trig in fired {
                 changed = true;
-                let _ = runner.start_request(crate::run::StartRequest {
-                    flow_id: trig.flow_id,
-                    flow_version: None,
-                    task: crate::run::RunTaskSource::None {
-                        inputs: trig.inputs,
-                        trigger: trig.meta,
-                    },
-                    thread_target: None,
-                    queue_if_full: true,
-                    from_queue_id: None,
-                });
+                let _ = runner.start_trigger(trig);
             }
             if crate::run::triggers::TriggerEvaluator::has_active_triggers(&ws.store) {
                 next_poll = Some(Duration::from_secs(2));
@@ -520,17 +515,7 @@ impl ProjectEntry {
                     let git_fired = self.triggers.on_git_head(&ws.store, &head_sig, kind);
                     for trig in git_fired {
                         changed = true;
-                        let _ = runner.start_request(crate::run::StartRequest {
-                            flow_id: trig.flow_id,
-                            flow_version: None,
-                            task: crate::run::RunTaskSource::None {
-                                inputs: trig.inputs,
-                                trigger: trig.meta,
-                            },
-                            thread_target: None,
-                            queue_if_full: true,
-                            from_queue_id: None,
-                        });
+                        let _ = runner.start_trigger(trig);
                     }
                 }
             }
@@ -551,7 +536,9 @@ impl ProjectEntry {
                         .runner
                         .as_ref()
                         .ok_or(Error::Validation("invalid_state"))
-                        .and_then(|runner| runner.start(&task_id, &workflow_id));
+                        .and_then(|runner| {
+                            runner.start(crate::run::RunTaskSource::Claim(task_id), &workflow_id)
+                        });
                     if let Err(err) = started
                         && let Some(automation) = &self.automation
                     {
@@ -572,6 +559,11 @@ impl ProjectEntry {
         for notice in notices {
             changed = true;
             self.thread_notice(notice, locale, toasts);
+        }
+
+        // The Task Picker's countdown is on screen while it waits.
+        if self.counting_down() {
+            next_poll = Some(next_poll.map_or(COUNTDOWN_POLL, |p| p.min(COUNTDOWN_POLL)));
         }
 
         let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);

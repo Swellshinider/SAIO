@@ -37,10 +37,13 @@ pub(super) fn render_editor(
         .workflows_ui
         .editing
         .as_ref()
+        .filter(|ed| ed.selected.len() == 1)
         .and_then(|ed| ed.selected.clone());
+    task_picker_inspector::sync(app);
     if let Some(sid) = &selected_step_id {
         ensure_step_inputs(app, sid, window, cx);
     }
+    sync_placeholders(app, window, cx);
 
     let (
         input,
@@ -336,6 +339,29 @@ pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option
                         app.global_config_changed();
                     }
                     Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+                }
+            },
+            cx,
+        ));
+    }
+    if let Some(id) = app.workflows_ui.confirm_picker.clone() {
+        let ask = Confirm {
+            id: "wf-picker-replace",
+            title: locale.text("workflows.picker.replace_title").to_owned(),
+            prompt: locale.text("workflows.picker.replace_body").to_owned(),
+            subject: None,
+            extra: None,
+            back: locale.text("common.cancel").to_owned(),
+            accept: locale.text("workflows.picker.replace").to_owned(),
+            blocked: false,
+        };
+        return Some(confirm::dialog(
+            ask,
+            |app| app.workflows_ui.confirm_picker = None,
+            move |app, cx| {
+                app.workflows_ui.confirm_picker = None;
+                if let Some(root) = app.current().map(|e| e.root.clone()) {
+                    crate::ui::runs::automation::activate(app, &root, &id, cx);
                 }
             },
             cx,

@@ -11,11 +11,12 @@ impl Store {
     }
 
     pub fn save_budget(&self, budget: &Budget) -> Result<()> {
-        let valid = budget.max_cost_per_task.is_finite()
-            && budget.max_cost_per_task > 0.0
-            && budget.max_agent_runs > 0
-            && budget.max_total_tokens > 0
-            && budget.max_runtime_minutes > 0
+        let valid = budget
+            .max_cost_per_task
+            .is_none_or(|usd| usd.is_finite() && usd > 0.0)
+            && budget.max_agent_runs != Some(0)
+            && budget.max_total_tokens != Some(0)
+            && budget.max_runtime_minutes != Some(0)
             && (1..=100).contains(&budget.warning_threshold_percent)
             && budget.max_concurrency > 0
             && (1..=16).contains(&budget.max_concurrent_runs)

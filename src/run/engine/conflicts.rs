@@ -208,9 +208,9 @@ impl Engine {
         // A flow that asks before every agent gets its go-ahead from `ResolveConflict`.
         let agent = (node.config.on_conflict != ConflictPolicy::Ask
             && run.flow.settings.mode != FlowMode::Manual
-            && run.totals.agent_runs < run.budget.max_agent_runs)
-            .then(|| resolver(run, &node, &conflict, None))
-            .flatten();
+            && !run.agent_runs_exhausted())
+        .then(|| resolver(run, &node, &conflict, None))
+        .flatten();
         match agent {
             Some(profile) => {
                 conflict.state = ConflictState::Resolving;
@@ -242,7 +242,7 @@ impl Engine {
                 let agent = resolver(run, &flow, &conflict, profile.as_deref())
                     .ok_or(Error::Validation("conflict_no_agent"))?;
                 // Refused rather than failing the run: the conflict can still be resolved by hand.
-                if run.totals.agent_runs >= run.budget.max_agent_runs {
+                if run.agent_runs_exhausted() {
                     return Err(Error::Validation("budget_exceeded"));
                 }
                 conflict.state = ConflictState::Resolving;
@@ -300,7 +300,7 @@ impl Engine {
         node: &FlowNode,
         mut conflict: MergeConflict,
     ) -> Result<bool> {
-        if run.totals.agent_runs >= run.budget.max_agent_runs {
+        if run.agent_runs_exhausted() {
             self.reopen(run, i, "merge_conflict")?;
             return Ok(true);
         }

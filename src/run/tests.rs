@@ -31,6 +31,7 @@ mod regressions;
 mod review;
 mod rework;
 mod scheduling;
+mod task_picker;
 mod vcs;
 
 use approvals::{chain, gated, pending};
@@ -310,6 +311,7 @@ impl Backend for Fake {
     fn execute_action(
         &self,
         job: &nodes::ActionJob,
+        _cancel: &AtomicBool,
     ) -> std::result::Result<nodes::ActionResult, Failure> {
         self.actions.lock().unwrap().push(job.clone());
         if let Some(res) = self
@@ -792,7 +794,7 @@ impl Rig {
     /// The first notice that is an error, as its code.
     fn failure(&self) -> Option<&'static str> {
         self.notices.try_iter().find_map(|n| match n {
-            Notice::Failed(error) => Some(match error {
+            Notice::Failed(error) | Notice::ClaimRefused(error) => Some(match error {
                 Error::Validation(code) => code,
                 _ => "other",
             }),

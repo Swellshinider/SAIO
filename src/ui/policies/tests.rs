@@ -86,14 +86,14 @@ fn save_writes_valid_drafts_and_keeps_invalid_ones_inline() {
     let saved = ws.store.budget().unwrap();
     let mut budget = Edit {
         draft: Budget {
-            max_agent_runs: 3,
+            max_agent_runs: Some(3),
             ..saved.clone()
         },
         saved,
         error: None,
     };
     save_budget(&mut budget, &mut cx);
-    assert_eq!(ws.store.budget().unwrap().max_agent_runs, 3);
+    assert_eq!(ws.store.budget().unwrap().max_agent_runs, Some(3));
     assert_eq!(budget.saved, budget.draft);
     budget.draft.warning_threshold_percent = 0;
     save_budget(&mut budget, &mut cx);

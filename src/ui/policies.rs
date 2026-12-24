@@ -221,6 +221,7 @@ pub fn render(
     }
 
     budget::ensure_budget_inputs(app, index, window, cx);
+    budget::sync_placeholders(app, index, window, cx);
     policy::ensure_policy_inputs(app, index, window, cx);
     destinations::ensure_inputs(app, index, window, cx);
 

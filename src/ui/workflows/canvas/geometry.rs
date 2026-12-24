@@ -94,6 +94,21 @@ impl Rect2 {
         p.x >= self.min.x && p.x <= self.max.x && p.y >= self.min.y && p.y <= self.max.y
     }
 
+    /// The rectangle with these two opposite corners.
+    pub fn spanning(a: Pt, b: Pt) -> Self {
+        Self {
+            min: Pt::new(a.x.min(b.x), a.y.min(b.y)),
+            max: Pt::new(a.x.max(b.x), a.y.max(b.y)),
+        }
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.min.x <= other.max.x
+            && self.max.x >= other.min.x
+            && self.min.y <= other.max.y
+            && self.max.y >= other.min.y
+    }
+
     pub fn union(self, other: Self) -> Self {
         Self {
             min: Pt::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y)),
@@ -138,15 +153,31 @@ pub(super) const SNAP: f32 = 24.0;
 pub(super) const EDGE_REACH: f32 = 6.0;
 pub const ZOOM: RangeInclusive<f32> = 0.25..=1.5;
 /// Screen pixels a drag must move before the canvas redraws.
-pub(super) const MIN_MOVE: f32 = 0.5;
+pub(in crate::ui::workflows) const MIN_MOVE: f32 = 0.5;
 pub(super) const MARGIN: f32 = 56.0;
 pub(super) const MIN_VIEW: Pt = Pt::new(900.0, 560.0);
 
 #[derive(Clone, Debug)]
 pub(in crate::ui::workflows) enum DragMode {
-    Pan { last_screen: Pt },
-    Node { id: String, offset: Pt },
-    Connect { from: String },
+    Pan {
+        last_screen: Pt,
+    },
+    /// The grabbed card and every card moving with it, from where each was.
+    Node {
+        grabbed: String,
+        start: Pt,
+        from: Vec<(String, [f32; 2])>,
+        moved: bool,
+    },
+    /// The selection box, over what was selected before it.
+    Marquee {
+        start: Pt,
+        end: Pt,
+        base: std::collections::BTreeSet<String>,
+    },
+    Connect {
+        from: String,
+    },
 }
 
 /// Camera and interaction state kept by the canvas between renders.
@@ -211,6 +242,7 @@ impl State {
         self.pan = other.pan;
         self.zoom = other.zoom;
         self.fit_pending = other.fit_pending;
+        self.focus_handle.clone_from(&other.focus_handle);
     }
 
     pub(crate) fn focus_handle(&self) -> Option<FocusHandle> {
@@ -231,6 +263,14 @@ impl State {
             self.pan.x + (sx - ox) / self.factor(),
             self.pan.y + (sy - oy) / self.factor(),
         )
+    }
+
+    /// The part of the scene the canvas shows, unless it was never laid out.
+    pub(in crate::ui::workflows) fn visible_scene(&self) -> Option<Rect2> {
+        let size = self.viewport_bounds.size;
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let far = Pt::new(w, h).scale(1.0 / self.factor());
+        (w > 1.0 && h > 1.0).then(|| Rect2::from_min_size(self.pan, far))
     }
 
     pub fn viewport_center_scene(&self) -> Pt {

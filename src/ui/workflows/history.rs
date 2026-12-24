@@ -115,8 +115,8 @@ impl Editing {
         let Some(form) = self.history.step(undo) else {
             return false;
         };
-        let exists = |id: &String| form.nodes.iter().any(|n| n.node.id == *id);
-        self.selected = self.selected.take().filter(exists);
+        let exists = |id: &str| form.nodes.iter().any(|n| n.node.id == *id);
+        self.selected.retain(exists);
         self.canvas.hovered_node = None;
         self.canvas.connecting = None;
         self.canvas.edge = None;
@@ -159,14 +159,14 @@ mod tests {
         ed.record();
         ed.form.layout_mut().insert(second.clone(), [300.0, 200.0]);
         ed.record();
-        ed.selected = Some(second.clone());
+        ed.selected.only(Some(second.clone()));
 
         assert!(ed.time_travel(true));
         assert_eq!(ed.form.layout[&second], [300.0, 0.0]);
         assert!(ed.time_travel(true));
         assert!(ed.form.nodes[1].node.depends_on.is_empty());
         assert!(ed.time_travel(true));
-        assert_eq!((ed.form.nodes.len(), &ed.selected), (1, &None));
+        assert_eq!((ed.form.nodes.len(), ed.selected.as_deref()), (1, None));
         assert!(ed.time_travel(true));
         assert!(ed.form.nodes.is_empty() && !ed.time_travel(true));
 
@@ -200,8 +200,10 @@ mod tests {
         assert_eq!(ed.form.nodes[0].node.config.file.path, "");
 
         ed.canvas.drag = Some(canvas::geometry::DragMode::Node {
-            id: id.clone(),
-            offset: canvas::geometry::Pt::ZERO,
+            grabbed: id.clone(),
+            start: canvas::geometry::Pt::ZERO,
+            from: vec![(id.clone(), [0.0, 0.0])],
+            moved: false,
         });
         for x in [10.0, 20.0, 30.0] {
             ed.form.layout_mut().insert(id.clone(), [x, 0.0]);

@@ -184,7 +184,7 @@ fn per_item_instances_count_against_the_run_limit_and_the_run_fails_when_it_is_s
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 3,
+            max_agent_runs: Some(3),
             ..Budget::default()
         })
         .unwrap();
@@ -210,8 +210,8 @@ fn many_instances_spend_the_budget_like_any_others() {
         .script("each", (0..4).map(|_| spent(2.0, 1000)).collect::<Vec<_>>());
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 100,
-            max_cost_per_task: 100.0,
+            max_agent_runs: Some(100),
+            max_cost_per_task: Some(100.0),
             ..Budget::default()
         })
         .unwrap();

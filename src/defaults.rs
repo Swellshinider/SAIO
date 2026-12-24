@@ -563,4 +563,30 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn seeded_agents_and_templates_are_unlimited() {
+        let agents: Vec<AgentProfile> = {
+            let store = crate::store::tests::memory();
+            seed(&store).unwrap();
+            store.agents().unwrap()
+        };
+        assert!(!agents.is_empty());
+        for limits in agents.iter().map(|a| &a.limits) {
+            assert_eq!(limits.max_turns, None);
+            assert_eq!(limits.max_runtime_seconds, None);
+            assert_eq!(limits.max_tool_calls, None);
+        }
+        for flow in [
+            template_plan_build_review(&agents),
+            template_conditional_routing(&agents),
+            template_autonomous_pr_ci(&agents),
+        ] {
+            assert_eq!(flow.settings.budget_usd, None);
+            for node in &flow.nodes {
+                assert_eq!(node.timeout_seconds, None);
+                assert_eq!(node.config.ci_timeout_minutes, None);
+            }
+        }
+    }
 }

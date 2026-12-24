@@ -73,7 +73,6 @@
   "agents.writable_roots": "Carpetas con escritura adicionales (Codex)",
   "agents.writable_roots_hint": "Una carpeta absoluta por línea, escrita con barras normales (/) y sin espacios.",
   "agents.max_questions": "Máximo de preguntas por paso",
-  "agents.unlimited": "Ilimitado",
   "agents.limits": "Límites",
   "agents.max_turns": "Máximo de turnos",
   "agents.max_runtime": "Tiempo máximo de ejecución (segundos)",

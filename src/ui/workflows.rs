@@ -4,19 +4,30 @@ mod canvas;
 mod catalog;
 #[cfg(test)]
 mod clarity_tests;
+mod clipboard;
 mod condition_inspector;
 mod data_picker;
 mod editor;
+mod execution_tab;
 mod flow_inspector;
 mod form;
 mod handoff;
 mod history;
 mod inputs;
+mod inspector_tabs;
+#[cfg(test)]
+mod inspector_tests;
 mod list;
 mod node_inspector;
 mod publish_panel;
 mod run_options;
+mod selection;
+#[cfg(test)]
+mod selection_tests;
 mod step_inspector;
+mod task_picker_inspector;
+#[cfg(test)]
+mod task_picker_tests;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -39,9 +50,10 @@ use crate::error::Error;
 use crate::flow::{self, FlowIssue, IssueCode, Severity};
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, ConditionMode, ConditionRule, ConflictPolicy, FailureAction, FlowInput, FlowMode,
-    FlowNode, FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge, SourceControlAction,
-    Spawn, SpawnPolicy, StartWhen, WorkflowDefinition, clamp_position,
+    AgentProfile, AutomationPhase, ConditionMode, ConditionRule, ConflictPolicy, FailureAction,
+    FlowInput, FlowMode, FlowNode, FlowSettings, MergeMethod, NodeConfig, NodeKind, ReworkEdge,
+    SourceControlAction, Spawn, SpawnPolicy, StartWhen, TaskPickerMode, WorkflowDefinition,
+    clamp_position,
 };
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -86,6 +98,10 @@ pub(super) struct StepInputs {
     pub(super) expiry: Entity<InputState>,
     pub(super) ci_poll_seconds: Entity<InputState>,
     pub(super) ci_timeout_minutes: Entity<InputState>,
+    picker_interval: Entity<InputState>,
+    /// The project the task picker criteria are read from and saved to.
+    picker_root: Option<std::path::PathBuf>,
+    picker_prompt: Entity<TextareaState>,
     pub(super) commands: Entity<TextareaState>,
     pub(super) options: Entity<TextareaState>,
     pub(super) criteria: Entity<TextareaState>,
@@ -103,12 +119,14 @@ pub(super) struct Editing {
     baseline: FlowInput,
     saved: Option<(u32, String)>,
     layout_saved: BTreeMap<String, [f32; 2]>,
-    pub(super) selected: Option<String>,
+    pub(super) selected: selection::Selection,
     pub(super) focus: Option<String>,
     pub(super) canvas: canvas::State,
     pub(super) confirm_leave: bool,
     warnings_open: bool,
-    pub(super) advanced_open: bool,
+    /// The chosen tabs, kept while the selection, the history or a name changes.
+    step_tab: inspector_tabs::StepTab,
+    flow_tab: inspector_tabs::FlowTab,
     split_state: Option<Entity<ResizableState>>,
     flow_inputs: Option<FlowInputs>,
     pub(super) step_inputs: Option<StepInputs>,
@@ -142,12 +160,13 @@ impl Editing {
             agents_gen: 0,
             checked: None,
             saved,
-            selected: None,
+            selected: Default::default(),
             focus: None,
             canvas: canvas::State::default(),
             confirm_leave: false,
             warnings_open: false,
-            advanced_open: false,
+            step_tab: Default::default(),
+            flow_tab: Default::default(),
             split_state: None,
             flow_inputs: None,
             step_inputs: None,
@@ -158,11 +177,12 @@ impl Editing {
         std::mem::swap(&mut self.history, &mut old.history);
         self.history.forget_revision();
         self.canvas.copy_camera_from(&old.canvas);
-        self.selected = old
-            .selected
-            .clone()
-            .filter(|id| self.form.nodes.iter().any(|n| n.node.id == *id));
+        self.selected = std::mem::take(&mut old.selected);
+        self.selected
+            .retain(|id| self.form.nodes.iter().any(|n| n.node.id == id));
         self.warnings_open = old.warnings_open;
+        self.step_tab = old.step_tab;
+        self.flow_tab = old.flow_tab;
     }
 
     fn blank() -> Self {
@@ -208,11 +228,20 @@ impl Editing {
 
     fn renamed(&mut self, old: &str, new: &str) {
         let new = new.trim().to_owned();
-        for slot in [
-            &mut self.selected,
-            &mut self.focus,
-            &mut self.canvas.connecting,
-        ] {
+        self.selected.rename(old, &new);
+        if let Some(canvas::geometry::DragMode::Node { grabbed, from, .. }) = &mut self.canvas.drag
+        {
+            let ids = from.iter_mut().map(|(id, _)| id).chain([grabbed]);
+            for id in ids.filter(|id| *id == old) {
+                id.clone_from(&new);
+            }
+        }
+        if let Some(canvas::geometry::DragMode::Marquee { base, .. }) = &mut self.canvas.drag
+            && base.remove(old)
+        {
+            base.insert(new.clone());
+        }
+        for slot in [&mut self.focus, &mut self.canvas.connecting] {
             if slot.as_deref() == Some(old) {
                 *slot = Some(new.clone());
             }
@@ -234,6 +263,10 @@ pub struct State {
     hovered_flow: Option<String>,
     /// The workflow (id, name) the delete confirmation asks about.
     pub(crate) confirm_delete: Option<(String, String)>,
+    /// A workflow waiting to replace the one the project's task picker runs.
+    confirm_picker: Option<String>,
+    /// The copied steps, pasted into any workflow opened afterwards.
+    clipboard: Option<clipboard::Clipboard>,
 }
 
 impl State {
@@ -278,7 +311,7 @@ impl State {
 
     /// Dismisses the delete modal, unsaved-changes modal, or step catalog picker on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.confirm_delete.take().is_some() {
+        if self.confirm_delete.take().is_some() || self.confirm_picker.take().is_some() {
             return true;
         }
         if let Some(ed) = self.editing.as_mut() {
@@ -296,6 +329,7 @@ impl State {
 
     pub(crate) fn picker_open(&self) -> bool {
         self.confirm_delete.is_none()
+            && self.confirm_picker.is_none()
             && self
                 .editing
                 .as_ref()

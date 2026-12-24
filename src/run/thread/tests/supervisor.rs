@@ -482,7 +482,7 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
 fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending() {
     let (dir, ws, profile_id) = setup_project("th-limits", true);
     let mut budget = ws.store.budget().unwrap();
-    budget.max_agent_runs = 1;
+    budget.max_agent_runs = Some(1);
     ws.store.save_budget(&budget).unwrap();
 
     let fake = scripted_in(&dir);
@@ -822,8 +822,8 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
 fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
     let (dir, ws, profile_id) = setup_project("th-pause-warn", true);
     let mut budget = ws.store.budget().unwrap();
-    budget.max_agent_runs = 10;
-    budget.max_total_tokens = 1_000;
+    budget.max_agent_runs = Some(10);
+    budget.max_total_tokens = Some(1_000);
     budget.warning_threshold_percent = 50;
     budget.on_threshold = BudgetAction::PauseForApproval;
     ws.store.save_budget(&budget).unwrap();

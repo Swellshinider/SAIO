@@ -438,7 +438,7 @@ fn render_permissions(agent: &AgentProfile, locale: Locale, cx: &App) -> Div {
         ],
         cx,
     );
-    let unlimited = || locale.text("agents.unlimited").to_owned();
+    let unlimited = || locale.text("common.no_limit").to_owned();
     let limit_text = |limit: Option<u32>| limit.map_or_else(unlimited, |value| value.to_string());
     let limits = &agent.limits;
     let limit_rows = theme::kv_grid(

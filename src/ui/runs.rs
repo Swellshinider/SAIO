@@ -6,7 +6,7 @@
 //! a second while a run is live, never every frame.
 
 mod attention;
-mod automation;
+pub(in crate::ui) mod automation;
 mod conflict;
 mod overview;
 mod panes;
