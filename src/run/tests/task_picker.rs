@@ -64,6 +64,57 @@ fn a_picker_start_needs_a_task_and_a_claim_needs_it_open() {
 }
 
 #[test]
+fn a_claim_leaves_a_queued_task_to_the_queue() {
+    let seed = seeded("picker-queued", one_agent);
+    let entry = seed
+        .ws
+        .store
+        .enqueue_run(RunQueueEntry {
+            id: String::new(),
+            seq: 0,
+            flow_id: seed.flow.clone(),
+            flow_version: 1,
+            task: QueuedTaskSource::Existing {
+                task_id: seed.task.clone(),
+            },
+            run_inputs: Default::default(),
+            trigger: Default::default(),
+            thread_target: None,
+            resume_run_id: None,
+            enqueued_at: String::new(),
+        })
+        .unwrap();
+
+    let fake = Scripted::shared();
+    let start = |task, from_queue_id| {
+        prepare_or_enqueue(
+            &seed.ws.store,
+            &seed.app_store,
+            fake.vcs(),
+            &crate::run::fake::ready_providers(),
+            &[],
+            &[],
+            StartRequest {
+                flow_id: seed.flow.clone(),
+                flow_version: None,
+                task,
+                thread_target: None,
+                queue_if_full: false,
+                from_queue_id,
+            },
+        )
+    };
+    let claim = start(RunTaskSource::Claim(seed.task.clone()), None);
+    assert_eq!(claim.unwrap_err().code(), "task_not_open");
+    assert_eq!(seed.ws.store.run_queue().unwrap().len(), 1);
+
+    // The queue's own start takes it.
+    let queued = start(RunTaskSource::Existing(seed.task.clone()), Some(entry.id));
+    assert!(matches!(queued, Ok(Admission::Started(..))));
+    assert!(seed.ws.store.run_queue().unwrap().is_empty());
+}
+
+#[test]
 fn a_picker_interval_defaults_to_a_minute_in_older_workflows() {
     let node = plain("pick", NodeKind::TaskPicker, &[]);
     assert_eq!(serde_json::to_value(node.kind).unwrap(), "task_picker");

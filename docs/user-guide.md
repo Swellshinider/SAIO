@@ -233,7 +233,7 @@ canvas:
   says in a line what it does. An **Agent** step takes its agent profile in the side panel's **Configure** tab.
   A step with several incoming connections waits for all of them, or, with **When to start** set
   to **The first one finishes**, starts on the first and cancels the agents that only served it.
-- **Side panel**: with a step selected, its kind, name and `⋯` menu (**Move up**, **Move down**,
+- **Side panel**: with a step selected, its kind, name and `⋯` menu (**Move earlier**, **Move later**,
   **Copy**, **Remove step**) stay above three tabs: **Configure** (what the step does), **Data**
   and **Execution** (how long it may run, what happens when it fails, what it waits for). With
   nothing selected, the tabs are **General**, **Limits**, **Rework** and **Versions**. A dot marks
@@ -293,10 +293,11 @@ the top of its **Runs** screen:
 
 To check every few seconds instead, add a **Task Picker** step at the start of the workflow, set
 its **Interval (seconds)**, save, and turn on **Active in this project** in the step's settings.
+Open tasks waiting in the run queue are left to the queue.
 With an AI choice, a check that finds open tasks calls the agent, which can cost much at a
-short interval. When the agent picks nothing, it is not called again while the open tasks, the
-picker instructions and the agent's model stay the same. After a failed call, an unusable answer
-or a refused start, it waits 30 minutes before sending the same input again. **Check now**, **Start** and the end
+short interval. After the agent picks nothing, a failed call, an unusable answer or a refused
+start, the same open tasks, picker instructions and agent model are sent again only after 30
+minutes, and a change to any of them is sent at the next check. **Check now**, **Start** and the end
 of a run the picker started ask again at once.
 
 When you reopen SAIO, automation stays paused until you click **Resume**. The sidebar displays a

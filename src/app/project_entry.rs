@@ -424,10 +424,13 @@ impl ProjectEntry {
         if let Some(runner) = &self.runner {
             for notice in runner.notices() {
                 changed = true;
+                // A refusal the picker repeats is not said again.
+                let mut said = false;
                 // Only a refused claim concerns the picker.
                 if let Notice::ClaimRefused(error) = &notice
                     && let Some(automation) = &self.automation
                 {
+                    said = error.code() != "task_not_open" && !automation.new_refusal(error.code());
                     automation.notify_start_refused(error.code().to_owned());
                 }
                 match notice {
@@ -482,8 +485,10 @@ impl ProjectEntry {
                         if error.code() == "task_not_open" {
                             continue;
                         }
-                        let text = ui::error_text(locale, &error);
-                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                        if !said {
+                            let text = ui::error_text(locale, &error);
+                            toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                        }
                         self.screens.runs.problem(error.code());
                         self.screens.runs.refused();
                         self.screens.threads.on_run_failed();

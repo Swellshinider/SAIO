@@ -174,8 +174,9 @@ fail-closed local boundaries:
 - **Boot-paused automation.** Opening a project whose saved `AutomationConfig` has `enabled = true`
   starts `AutomationHandle` in `Paused { reason: "reopened" }`. Automated runs never start on app
   launch until the operator clicks **Resume**.
-- **One claim per task.** A picker start checks that the task is still open in the transaction
-  that marks it in progress. A workflow with a Task Picker step refuses any start without a task.
+- **One claim per task.** A picker start checks that the task is still open and not in the run
+  queue, in the transaction that marks it in progress. The picker does not offer queued tasks. A
+  workflow with a Task Picker step refuses any start without a task.
 - **Read-only AI Task Picker.** `task_picker_profile` forces `AgentPermissions::read_only()` (no
   file writes, file deletion, shell, network or Git mutations) and `TaskPickReport.v1` output
   validation, while `task_picker_policy` strips all custom tools. Task data and optional picker

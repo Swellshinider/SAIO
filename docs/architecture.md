@@ -317,17 +317,20 @@ Each open project owns an `AutomationHandle` (`src/run/automation.rs`) backed by
   priority `Open` task (ties broken by creation time and id) with zero model calls. In
   `TaskPickerMode::Agent`, it runs a strictly read-only agent profile over `Backend::run_agent`
   against the versioned `TaskPickReport.v1` schema and validates that any returned `task_id` matches
-  an existing `Open` task before emitting `AutomationNotice::TriggerRun`.
+  an existing `Open` task before emitting `AutomationNotice::TriggerRun`. Neither mode offers a
+  task that is in the run queue. A call that starts no run, an answer of no task included, keeps
+  identical input from being sent again for 30 minutes.
 - **Interval.** When the version of the chosen workflow that the project runs has a Task Picker
   step, the step's seconds separate the checks; otherwise `interval_minutes` does, also when the
   app database cannot be read. Saving or deleting a workflow and activating a version reload the
   workers. An unchanged `none_ready` or `error` outcome is logged once, and `started` is logged
   when the run exists.
 - **Run coordination.** `ProjectEntry::tick` translates `AutomationNotice::TriggerRun` into a
-  `RunTaskSource::Claim` start, refused with `task_not_open` when the task is no longer open (the
-  worker then waits for its next check), and forwards run status updates (`notify_run_started`, `notify_run_status`,
+  `RunTaskSource::Claim` start, refused with `task_not_open` when the task is no longer open or is
+  queued (the worker then waits for its next check), and forwards run status updates (`notify_run_started`, `notify_run_status`,
   `notify_start_refused`) back to `AutomationHandle`. `AutomationNotice::Changed` refreshes the
-  Runs automation panel and Tasks screen without per-frame SQLite queries.
+  Runs automation panel and Tasks screen without per-frame SQLite queries. A refused claim raises
+  one toast per code until a run starts or the loop resumes.
 
 ## Providers
 

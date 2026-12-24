@@ -39,14 +39,14 @@ const DEFAULT_CHAIN_DELAY: Duration = Duration::from_secs(5);
 /// Maximum runtime for a single AI Task Picker invocation.
 const PICKER_TIMEOUT_SECONDS: u32 = 120;
 
-/// How long a call that started no run keeps identical input from being sent again. An answer
-/// of "none" keeps it for good.
+/// How long a call that started no run, an answer of "none" included, keeps identical input
+/// from being sent again.
 const PICKER_RETRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
 /// Input the client was already called with. Sending it again would be paid for again.
 struct Unpicked {
     input: String,
-    until: Option<Instant>,
+    until: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +66,9 @@ enum Cmd {
     /// The wait ran out.
     #[cfg(test)]
     Tick,
+    /// This much of the retry cooldown went by.
+    #[cfg(test)]
+    Elapse(Duration),
     RunStarted {
         run_id: String,
         task_id: String,
@@ -85,6 +88,8 @@ enum Cmd {
 struct SharedState {
     status: AutomationStatus,
     next_check_at: Option<Instant>,
+    /// The last refused claim the operator was told about.
+    last_refused: Option<String>,
 }
 
 struct TrackedRun {
@@ -177,6 +182,7 @@ impl AutomationHandle {
                 last_check_at: None,
             },
             next_check_at: None,
+            last_refused: None,
         }));
         let closing = Arc::new(AtomicBool::new(false));
         let picker_cancel = Arc::new(AtomicBool::new(false));
@@ -246,6 +252,11 @@ impl AutomationHandle {
         let _ = self.tx.send(Cmd::Tick);
     }
 
+    #[cfg(test)]
+    pub fn elapse(&self, time: Duration) {
+        let _ = self.tx.send(Cmd::Elapse(time));
+    }
+
     pub fn reload_config(&self) {
         let _ = self.tx.send(Cmd::ReloadConfig);
     }
@@ -260,6 +271,13 @@ impl AutomationHandle {
             status,
             task_id,
         });
+    }
+
+    /// Whether a refused claim is news: its code differs from the last one, or a run started
+    /// or the loop was resumed since. The loop retries every few seconds.
+    pub fn new_refusal(&self, code: &str) -> bool {
+        let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        guard.last_refused.replace(code.to_owned()).as_deref() != Some(code)
     }
 
     /// The claim of the picked task was refused.
@@ -391,6 +409,12 @@ impl AutomationWorker {
             Cmd::StartRefused { code } => self.handle_start_refused(code),
             #[cfg(test)]
             Cmd::Tick => self.run_check(),
+            #[cfg(test)]
+            Cmd::Elapse(time) => {
+                if let Some(unpicked) = &mut self.unpicked {
+                    unpicked.until -= time;
+                }
+            }
             Cmd::Shutdown => {}
         }
     }
@@ -412,6 +436,7 @@ impl AutomationWorker {
         self.paused_reason = None;
         self.unpicked = None;
         self.clear_error();
+        self.forget_refusal();
         if let Some(tracked) = &self.tracked {
             self.set_phase(
                 AutomationPhase::Running {
@@ -484,6 +509,7 @@ impl AutomationWorker {
     }
 
     fn handle_run_started(&mut self, run_id: String, task_id: String) {
+        self.forget_refusal();
         let bound_task = {
             let Some(tracked) = self.tracked.as_mut() else {
                 return;
@@ -676,7 +702,12 @@ impl AutomationWorker {
             return;
         }
 
-        let tasks = match self.store.tasks() {
+        let tasks = self.store.tasks().and_then(|mut tasks| {
+            let queued = self.store.queued_task_ids()?;
+            tasks.retain(|t| !queued.contains(&t.id));
+            Ok(tasks)
+        });
+        let tasks = match tasks {
             Ok(tasks) => tasks,
             Err(err) => {
                 self.fail_check(err.code(), None, None);
@@ -829,7 +860,7 @@ impl AutomationWorker {
         if self
             .unpicked
             .as_ref()
-            .is_some_and(|u| u.input == input && u.until.is_none_or(|until| Instant::now() < until))
+            .is_some_and(|u| u.input == input && Instant::now() < u.until)
         {
             self.finish_idle_or_wait();
             self.emit(AutomationNotice::Changed);
@@ -864,10 +895,10 @@ impl AutomationWorker {
         if self.closing.load(Ordering::SeqCst) || self.picker_cancel.load(Ordering::SeqCst) {
             return;
         }
-        // Until the run it picks ends, or the input changes.
+        // Until the run it picks ends, the input changes or the cooldown is over.
         self.unpicked = Some(Unpicked {
             input,
-            until: Some(Instant::now() + PICKER_RETRY_COOLDOWN),
+            until: Instant::now() + PICKER_RETRY_COOLDOWN,
         });
         let agent_result = match result {
             Ok(res) => res,
@@ -897,9 +928,6 @@ impl AutomationWorker {
         let picked_id = pick.task_id.trim();
 
         if picked_id.is_empty() {
-            if let Some(unpicked) = &mut self.unpicked {
-                unpicked.until = None;
-            }
             // The next wait is set first, so whoever reads the entry finds the worker settled.
             self.finish_idle_or_wait();
             self.log_entry(TaskPickerMode::Agent, None, None, &reason, "none_ready");
@@ -1026,6 +1054,11 @@ impl AutomationWorker {
         let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         guard.status.phase = phase;
         guard.next_check_at = next_check_at;
+    }
+
+    fn forget_refusal(&self) {
+        let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        guard.last_refused = None;
     }
 
     fn set_error(&self, code: &str) {

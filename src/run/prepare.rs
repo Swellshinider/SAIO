@@ -193,10 +193,12 @@ pub fn prepare_or_enqueue(
     store.atomic(|store| {
         // Checked in the transaction that marks the task in progress, so two starts cannot
         // claim it.
+        // A task in the queue is taken too.
         if let RunTaskSource::Claim(task_id) = &req.task
-            && !store
+            && (!store
                 .find::<Task>(store::TASK, task_id)?
                 .is_some_and(|t| t.status == TaskStatus::Open)
+                || store.queued_task_ids()?.contains(task_id))
         {
             return Err(Error::Validation("task_not_open"));
         }

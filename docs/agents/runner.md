@@ -32,8 +32,8 @@ checks:
   triggers start runs without a task, so enabling a trigger on such a workflow is refused with
   `task_required`, and an enabled trigger whose workflow gains the step starts nothing and reports
   nothing.
-- A start from the picker finds its task still open (`task_not_open`), checked in the
-  transaction that marks the task in progress.
+- A start from the picker finds its task still open and not in the run queue
+  (`task_not_open`), checked in the transaction that marks the task in progress.
 - Every agent node refers to an enabled profile whose provider is a native client. Any other
   provider identifier is refused with `provider_not_runnable`.
 - Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app

@@ -47,7 +47,8 @@ workflow engine. See
   push and pull requests only from Worktree conversations, at most 8 rework notes per run, a
   set budget limit above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
   No step, agent profile, flow or project has a time, cost, token, turn, tool call or agent run
-  limit unless the user sets one.
+  limit unless the user sets one, except that an HTTP request step has 30 seconds and an AI Task
+  Picker call at most 120 seconds.
 - Per-project task automation runs locally in the app process (`src/run/automation.rs`), selecting
   open tasks by priority or with a strictly read-only AI Task Picker and starting runs of a chosen
   workflow. A workflow may start with one **Task Picker** step, which sets the check interval in
