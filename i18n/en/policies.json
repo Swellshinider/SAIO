@@ -2,7 +2,7 @@
   "policies.unsaved": "Unsaved changes",
   "policies.revert": "Revert",
   "policies.budget.title": "Budget",
-  "policies.budget.hint": "Limits for each task. When usage reaches the warning threshold, SAIO takes the action chosen below.",
+  "policies.budget.hint": "Limits for each task. When usage reaches the warning threshold, SAIO takes the action chosen below. Leave a field empty for no limit.",
   "policies.max_cost": "Maximum cost per task (USD)",
   "policies.max_runs": "Maximum agent runs",
   "policies.max_tokens": "Maximum total tokens",

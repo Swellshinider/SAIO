@@ -174,7 +174,7 @@ opened. To have the commit message and the pull request written for you, write w
 click an example, and choose **Who writes the text** (without one, SAIO's own texts are used);
 the approval card shows the text before anything leaves your machine. SAIO runs Git itself. The step also lets you turn approvals off, set
 when they expire, choose a **Merge method**, and set how often and how long to wait for CI.
-**Force push** is under **Advanced**.
+**Force push** is in the step's **Execution** tab.
 To let an agent push by itself, set **Git push** to **Autonomous** in its profile.
 
 **Memory** lists what agents saved about the project in `.saio/memory/` and removes entries.
@@ -230,11 +230,16 @@ canvas:
   cards for tests, commands and external integrations). Edges inherit branch colors, and ways back to fix
   go over the top of nodes.
 - **Searchable step catalog**: click **Add step** to search and insert any step kind. Each one
-  says in a line what it does. An **Agent** step takes its agent profile in the side panel.
+  says in a line what it does. An **Agent** step takes its agent profile in the side panel's **Configure** tab.
   A step with several incoming connections waits for all of them, or, with **When to start** set
   to **The first one finishes**, starts on the first and cancels the agents that only served it.
-- **What a step gets and hands on**: selecting a step opens its panel, which starts with what the
-  step does, what it **Receives** (the task and the **Instructions for the agent**, what the
+- **Side panel**: with a step selected, its kind, name and `⋯` menu (**Move earlier**, **Move later**,
+  **Copy**, **Remove step**) stay above three tabs: **Configure** (what the step does), **Data**
+  and **Execution** (how long it may run, what happens when it fails, what it waits for). With
+  nothing selected, the tabs are **General**, **Limits**, **Rework** and **Versions**. A dot marks
+  a tab with a problem, clicking a problem opens its tab, and the information icon beside a label
+  explains the field.
+- **What a step gets and hands on**: the **Data** tab shows what it **Receives** (the task and the **Instructions for the agent**, what the
   steps before it hand on, the current item of a loop, what a way back to fix sends) and the data it
   **Hands on**. Canvas arrows carry short badges for the ways out of a step and for key handoffs
   (`Plan`, `1 per item`, `Branch`).
@@ -259,6 +264,13 @@ canvas:
   cover steps, connections, positions and settings, also after a save. In a text field, `Ctrl+Z`
   undoes the text. **Discard changes** goes back to the saved workflow.
 - **Keyboard navigation**: press `Tab` and `Shift+Tab` on the canvas to step through nodes.
+- **Several steps at once**: `Shift+click` or `Ctrl+click` (`Cmd+click`) picks cards one by one,
+  and `Shift+drag` on the background draws a box around them. Drag one to move them all, press
+  `Delete` to remove them or `Escape` to let them go.
+- **Copy and paste**: `Ctrl+C` and `Ctrl+V` (`Cmd+C` and `Cmd+V`) on the canvas copy the selected
+  steps, also into another workflow. Copies keep the connections between them, not the ones to
+  steps left out. They land beside the originals, or in the middle of the canvas when that spot is
+  out of view. The canvas has the keyboard as soon as the workflow is on screen.
 
 Any valid workflow can run in any open project.
 
@@ -269,15 +281,24 @@ the top of its **Runs** screen:
 
 1. Expand **Task automation** and choose a **Workflow** (for example, one created from the
    **Build, open and merge a pull request** template).
-2. Set the **Interval (minutes)** between idle checks and choose a **Task picker**:
+2. Set the **Interval (minutes)** between idle checks and choose **How to choose the task**:
    - **Highest priority (automatic)** picks the highest-priority Open task (oldest first) using zero
      tokens.
-   - **AI Task Picker (agent)** runs a read-only agent profile with optional **Picker instructions**
+   - **Chosen by an AI agent** runs a read-only agent profile with optional **Picker instructions**
      to select the best Open task to run next.
 3. Choose whether to check immediately after a run succeeds, mark the task **Done** on success, and
    pause if a run fails or waits for approval, then click **Save settings**.
 4. Click **Start** to begin the loop, **Check now** to run a check immediately, or **Pause** to
    stop scheduling further tasks.
+
+To check every few seconds instead, add a **Task Picker** step at the start of the workflow, set
+its **Interval (seconds)**, save, and turn on **Active in this project** in the step's settings.
+Open tasks waiting in the run queue are left to the queue.
+With an AI choice, a check that finds open tasks calls the agent, which can cost much at a
+short interval. After the agent picks nothing, a failed call, an unusable answer or a refused
+start, the same open tasks, picker instructions and agent model are sent again only after 30
+minutes, and a change to any of them is sent at the next check. **Check now**, **Start** and the end
+of a run the picker started ask again at once.
 
 When you reopen SAIO, automation stays paused until you click **Resume**. The sidebar displays a
 subtle status dot on projects with active or paused automation.
@@ -330,7 +351,11 @@ refreshes the clients you asked before. An API key has no such limits.
 | `Enter` | Send (configurable in Settings → Conversations) |
 | `Ctrl+Enter` / `Cmd+Enter` | Add a line (configurable in Settings → Conversations) |
 | `Shift+Enter` | Add a line |
-| `Esc` | Close the open panel or dialog |
+| `Ctrl+C` / `Ctrl+V` (`Cmd+C` / `Cmd+V`) | Copy and paste the selected steps on the workflow canvas |
+| `Shift+Click` / `Ctrl+Click` (`Cmd+Click`) | Add a workflow step to the selection or take it out |
+| `Shift+Drag` | Select the workflow steps in a box |
+| `Delete` / `Backspace` | Remove the selected workflow steps |
+| `Esc` | Close the open panel or dialog, or clear the canvas selection |
 
 ## Going further
 

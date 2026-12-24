@@ -27,6 +27,13 @@ the run's transaction opens, so the order of the codes below is not the order of
 checks:
 
 - The workflow has no validation errors (`flow::validate`).
+- A workflow with a Task Picker step has a task (`task_required`). This is checked for every
+  start, triggered and queued ones included, before anything is created or queued. Project
+  triggers start runs without a task, so enabling a trigger on such a workflow is refused with
+  `task_required`, and an enabled trigger whose workflow gains the step starts nothing and reports
+  nothing.
+- A start from the picker finds its task still open and not in the run queue
+  (`task_not_open`), checked in the transaction that marks the task in progress.
 - Every agent node refers to an enabled profile whose provider is a native client. Any other
   provider identifier is refused with `provider_not_runnable`.
 - Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app
@@ -94,6 +101,7 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Kind | Behavior |
 | --- | --- |
 | Agent | Runs the profile's client in a worktree and validates its report. |
+| TaskPicker | Succeeds at once without a job: the run already carries its task. A workflow has at most one, nothing leads into it (no dependency, condition branch, loop or way back), and its `interval_seconds` is from 10 to 86400 (60 unless set). |
 | HumanApproval | Waits for the operator, with the optional expiry in hours (`expiry_hours`). |
 | TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](agent-execution.md#denied-commands). |
 | Join | Succeeds when all dependencies have. The editor does not offer it, and saved workflows that have it run: any step with several incoming connections waits for all of them, unless it [starts on the first](#starting-on-the-first). |
@@ -161,7 +169,7 @@ succeeds. The default, `all`, waits for every one.
 - A node uses the shortest configured timeout from its `timeout_seconds` and the profile's
   `max_runtime_seconds` when it has a profile. An agent continuation subtracts the instance's
   runtime already used. With both values unset, the job runs without an execution deadline.
-  The project runtime budget still applies. A timeout stops the process tree and counts as a
+  The project runtime budget, when set, still applies. A timeout stops the process tree and counts as a
   failure. If a job is still running 5 seconds after its timeout, the engine tells it to stop
   and records a `timeout`. Cancel stops jobs with or without an execution deadline. The engine
   gives up on a job that takes more than 5 seconds to stop. During that grace period the job
@@ -309,8 +317,11 @@ instances.
 The project budget applies to the whole run. Every cost, token and run event is checked
 against it:
 
+- The project's cost, agent run, token and runtime limits and a flow's `budget_usd` are unset by
+  default, and an unset limit stops
+  nothing and raises no warning.
 - The cost limit is the lower of the project's `max_cost_per_task` and the flow's own
-  `budget_usd`. Every budget limit and a flow's `budget_usd` must be above zero
+  `budget_usd`, or the one that is set. A limit that is set must be above zero
   (`budget_invalid`, or a flow validation error), because zero would block every agent. Runtime counts only the time something is running, so waiting for the
   operator is free.
 - At `warning_threshold_percent` of any limit the run applies `on_threshold`: `warn` records
@@ -445,7 +456,8 @@ after. A node that starts again starts without them.
     so it acts without asking; **merge** (`merge_pr`), so a `full` step also merges its pull request,
     with the **merge method** (`merge_method`: `merge`, the default, `squash` or `rebase`);
     **wait for CI** (`wait_for_ci`), polling `gh pr checks` every `ci_poll_seconds` (default 30,
-    max 3600) up to `ci_timeout_minutes` (default 30, max 1440); **update base branch**
+    max 3600) up to `ci_timeout_minutes` (max 1440; unset, the wait lasts until the checks finish or the
+    run is cancelled, and a flow document without the key waits 30); **update base branch**
     (`update_base_branch`), fast-forwarding the local `base_branch` from the remote after a
     merge when it is clean and not diverged; **force push** (`force_push`); and the expiry of
     its approvals (`expiry_hours`).
@@ -641,7 +653,8 @@ so a new project needs nothing more.
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `tool_git_forbidden`, `tool_command_invalid`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
 `gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
-`merge_conflict`, `conflict_unresolved`, `conflict_no_agent`, `budget_exceeded`, `approval_decided` and `approval_expired`.
+`merge_conflict`, `conflict_unresolved`, `conflict_no_agent`, `budget_exceeded`, `approval_decided`, `approval_expired`,
+`task_required` and `task_not_open`.
 
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,

@@ -147,7 +147,10 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
             vec![("field", "max_concurrency".into())],
         );
     }
-    if !settings.budget_usd.is_finite() || settings.budget_usd <= 0.0 {
+    if settings
+        .budget_usd
+        .is_some_and(|usd| !usd.is_finite() || usd <= 0.0)
+    {
         add(
             IssueCode::InvalidSettings,
             Severity::Error,
@@ -157,6 +160,14 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     }
     if nodes.is_empty() {
         return sorted(issues, &[]);
+    }
+    for (node_id, field) in task_picker::problems(flow) {
+        add(
+            IssueCode::InvalidNodeConfig,
+            Severity::Error,
+            Some(node_id),
+            vec![("field", field.to_owned())],
+        );
     }
 
     let order: HashMap<&str, usize> = nodes
@@ -814,6 +825,7 @@ fn sorted(mut issues: Vec<FlowIssue>, ids: &[&str]) -> Vec<FlowIssue> {
 
 #[cfg(test)]
 mod publish_tests;
+mod task_picker;
 
 #[cfg(test)]
 mod tests {
@@ -1048,7 +1060,7 @@ mod tests {
         assert!(validate(&f, &[]).is_empty(), "no upper bound of their own");
         f.settings.max_rework_loops = 0;
         f.settings.max_concurrency = 0;
-        f.settings.budget_usd = 0.0;
+        f.settings.budget_usd = Some(0.0);
         let issues = validate(&f, &[]);
         assert_eq!(
             issues

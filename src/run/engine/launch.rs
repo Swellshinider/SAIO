@@ -74,7 +74,7 @@ pub(in crate::run) enum Launch {
     CiWait {
         branch: String,
         poll_seconds: u32,
-        timeout_seconds: u64,
+        timeout_seconds: Option<u64>,
     },
     Merge {
         branch: String,
@@ -441,21 +441,22 @@ pub(in crate::run) fn execute(
                     .elapsed()
                     .as_secs()
                     .max(backend.seconds().saturating_sub(start_clock));
-                if elapsed >= timeout_seconds {
+                if timeout_seconds.is_some_and(|max| elapsed >= max) {
                     return Err("ci_timeout");
                 }
                 if poll_seconds == 0 {
                     thread::yield_now();
                     continue;
                 }
-                let remaining = timeout_seconds.saturating_sub(elapsed);
+                let remaining = timeout_seconds.map_or(u64::MAX, |max| max.saturating_sub(elapsed));
                 let wait = Duration::from_secs(u64::from(poll_seconds).min(remaining));
                 let wake = Instant::now() + wait;
                 while Instant::now() < wake {
                     if stopped() {
                         return Err("cancelled");
                     }
-                    if backend.seconds().saturating_sub(start_clock) >= timeout_seconds {
+                    let waited = backend.seconds().saturating_sub(start_clock);
+                    if timeout_seconds.is_some_and(|max| waited >= max) {
                         return Err("ci_timeout");
                     }
                     let slice = wake
@@ -486,7 +487,7 @@ pub(in crate::run) fn execute(
             if stopped() {
                 return Outcome::Action(Err((effect_id, "cancelled")));
             }
-            match backend.execute_action(&job) {
+            match backend.execute_action(&job, cancel) {
                 Ok(res) => Outcome::Action(Ok((effect_id, res))),
                 Err(code) => Outcome::Action(Err((effect_id, code))),
             }

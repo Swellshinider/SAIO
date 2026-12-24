@@ -43,8 +43,9 @@ impl Backend for RootedFake {
     fn execute_action(
         &self,
         job: &nodes::ActionJob,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<nodes::ActionResult, Failure> {
-        self.inner.execute_action(job)
+        self.inner.execute_action(job, cancel)
     }
 
     fn seconds(&self) -> u64 {

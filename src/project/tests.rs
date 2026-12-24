@@ -194,7 +194,7 @@ fn source_project(dir: &Scratch) -> Workspace {
     let store = &source.store;
     store
         .save_budget(&Budget {
-            max_cost_per_task: 42.0,
+            max_cost_per_task: Some(42.0),
             ..Budget::default()
         })
         .unwrap();
@@ -226,7 +226,7 @@ fn copy_takes_settings_by_value_and_leaves_everything_else() {
     let source = source_project(&a); // still open: its lock is held and the database is in use
     let dest = create(&b.0, copy_all(&a)).unwrap();
 
-    assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
+    assert_eq!(dest.store.budget().unwrap().max_cost_per_task, Some(42.0));
     assert_eq!(
         dest.store.tool_policy().unwrap().network_mode,
         NetworkMode::Restricted
@@ -241,11 +241,11 @@ fn copy_takes_settings_by_value_and_leaves_everything_else() {
     // The copy is independent of its source.
     dest.store
         .save_budget(&Budget {
-            max_cost_per_task: 99.0,
+            max_cost_per_task: Some(99.0),
             ..Budget::default()
         })
         .unwrap();
-    assert_eq!(source.store.budget().unwrap().max_cost_per_task, 42.0);
+    assert_eq!(source.store.budget().unwrap().max_cost_per_task, Some(42.0));
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn copying_part_of_the_settings_leaves_the_rest_default() {
         clear_denied_paths: false,
     };
     let dest = create(&b.0, request).unwrap();
-    assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
+    assert_eq!(dest.store.budget().unwrap().max_cost_per_task, Some(42.0));
     assert_eq!(dest.store.tool_policy().unwrap(), ToolPolicy::default());
 }
 
@@ -408,7 +408,7 @@ fn a_failed_creation_removes_only_what_it_created() {
     let _source = source_project(&a);
     // A budget the destination rejects makes the copy fail after its database exists.
     let bad = Budget {
-        max_agent_runs: 0,
+        max_agent_runs: Some(0),
         ..Budget::default()
     };
     rusqlite::Connection::open(db_path(&a.0))

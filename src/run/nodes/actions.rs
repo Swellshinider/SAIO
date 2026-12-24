@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +22,6 @@ use crate::secrets::{OsSecrets, SecretBackend};
 const MAX_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DISCORD_CHARS: usize = 2000;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_ACTION_TIMEOUT_SECS: u32 = 120;
 
 const SAFE_OS_ENV: &[&str] = &[
     "HOME",
@@ -54,6 +54,7 @@ fn run_hardened(
     timeout_seconds: Option<u32>,
     merge_stderr: bool,
     missing_code: &'static str,
+    cancel: &AtomicBool,
 ) -> Result<(Option<i32>, String), &'static str> {
     let path_os = std::env::var_os("PATH").ok_or(missing_code)?;
     let root_key = process::normal(project_root);
@@ -73,12 +74,7 @@ fn run_hardened(
     let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = captured.clone();
-    let stop = || None;
-    let timeout = Duration::from_secs(
-        timeout_seconds
-            .unwrap_or(DEFAULT_ACTION_TIMEOUT_SECS)
-            .clamp(1, 3600) as u64,
-    );
+    let stop = || cancel.load(Ordering::SeqCst).then_some("cancelled");
     let ran = process::run(
         &process::Spec {
             program: &found.path,
@@ -87,7 +83,7 @@ fn run_hardened(
             env: &env,
             input: None,
             merge_stderr,
-            timeout: Some(timeout),
+            timeout: timeout_seconds.map(|seconds| Duration::from_secs(seconds.into())),
             drain: None,
             stop: &stop,
         },
@@ -237,6 +233,7 @@ pub fn join_destination_url(base_url: &str, rel_path: &str) -> Result<String, &'
 pub fn execute_real_action(
     job: &ActionJob,
     secrets: &dyn SecretBackend,
+    cancel: &AtomicBool,
 ) -> Result<ActionResult, &'static str> {
     match job {
         ActionJob::Command {
@@ -266,6 +263,7 @@ pub fn execute_real_action(
                 *timeout_seconds,
                 true,
                 "command_missing",
+                cancel,
             )?;
             let redactor = default_redactor();
             let stdout = redactor.text(&raw_out);
@@ -539,6 +537,7 @@ pub fn execute_real_action(
                         *timeout_seconds,
                         false,
                         "git_missing",
+                        cancel,
                     )?;
                     if code != Some(0) {
                         return Err("git_failed");
@@ -606,6 +605,7 @@ pub fn execute_real_action(
                 *timeout_seconds,
                 false,
                 "gh_missing",
+                cancel,
             )?;
             if code != Some(0) {
                 return Err("pr_failed");
@@ -621,6 +621,7 @@ pub fn execute_real_action(
                     *timeout_seconds,
                     false,
                     "gh_missing",
+                    cancel,
                 )?;
                 if fc != Some(0) {
                     return Err("pr_failed");
@@ -740,6 +741,9 @@ pub fn execute_real_action(
 }
 
 /// Convenience wrapper using the OS secret store.
-pub fn execute_action_os(job: &ActionJob) -> Result<ActionResult, &'static str> {
-    execute_real_action(job, &OsSecrets)
+pub fn execute_action_os(
+    job: &ActionJob,
+    cancel: &AtomicBool,
+) -> Result<ActionResult, &'static str> {
+    execute_real_action(job, &OsSecrets, cancel)
 }

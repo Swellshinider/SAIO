@@ -1,5 +1,6 @@
-//! The side inspector and its workflow settings.
+//! The side inspector, and its tabs while no step is selected.
 
+use super::inspector_tabs::{FlowTab, StepTab, Target};
 use super::*;
 use crate::theme::px;
 
@@ -19,18 +20,76 @@ pub(super) fn render_inspector(
         .as_ref()
         .and_then(|id| ed.form.nodes.iter().position(|n| n.node.id == *id));
 
-    let content: AnyElement = match selected_pos {
+    let count = ed.selected.len();
+    match selected_pos {
+        _ if count > 1 => selection::render_selection_panel(app.locale, count, cx),
         Some(pos) => render_step_inspector(app, ed, pos, issues, agents, cx),
         None => render_flow_inspector(app, ed, issues, cx),
-    };
+    }
+}
 
+/// The validation of the workflow, above its tabs: capped so it never pushes them off screen.
+fn render_validation(
+    ed: &Editing,
+    issues: &[FlowIssue],
+    loc: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let s = theme::surfaces(cx);
+    if issues.is_empty() {
+        return h_flex().child(theme::badge(
+            Tone::Success,
+            loc.text("workflows.no_issues").to_owned(),
+            cx,
+        ));
+    }
+    // Warnings alone stay folded; errors are always listed.
+    let errors = flow::has_errors(issues);
+    let open = errors || ed.warnings_open;
+    let count = issues.len().to_string();
+    let title = if errors {
+        loc.format("workflows.canvas.issues", &[("count", &count)])
+    } else {
+        loc.format("workflows.validation_warnings", &[("count", &count)])
+    };
     v_flex()
-        .size_full()
-        .overflow_y_scrollbar()
-        .pr(px(4.0))
-        .gap(px(12.0))
-        .child(content)
-        .into_any_element()
+        .w_full()
+        .gap(px(6.0))
+        .child(
+            h_flex()
+                .id("wf-warnings-toggle")
+                .items_center()
+                .gap(px(6.0))
+                .when(!errors, |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                ed.warnings_open = !ed.warnings_open;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            Icon::new(if open {
+                                theme::icon::CHEVRON_DOWN
+                            } else {
+                                theme::icon::CHEVRON_RIGHT
+                            })
+                            .xsmall()
+                            .text_color(s.muted),
+                        )
+                })
+                .child(theme::subheading(title, cx)),
+        )
+        .when(open, |col| {
+            col.child(
+                div()
+                    .id("wf-issues")
+                    .w_full()
+                    .max_h(px(150.0))
+                    .overflow_y_scroll()
+                    .child(render_issue_list(issues, loc, cx)),
+            )
+        })
 }
 
 fn render_flow_inspector(
@@ -41,59 +100,19 @@ fn render_flow_inspector(
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
-
-    // 1. Validation block.
-    let validation_el: AnyElement = if issues.is_empty() {
-        theme::badge(
-            Tone::Success,
-            loc.text("workflows.no_issues").to_owned(),
-            cx,
-        )
-        .into_any_element()
-    } else if flow::has_errors(issues) {
-        theme::section(
-            loc.text("workflows.validation").to_owned(),
-            None,
-            render_issue_list(issues, loc, cx),
-            cx,
-        )
-        .into_any_element()
+    let versions = render_versions_section(app, ed, loc, cx);
+    let mut tabs = vec![FlowTab::General, FlowTab::Limits, FlowTab::Rework];
+    if versions.is_some() {
+        tabs.push(FlowTab::Versions);
+    }
+    let tab = if tabs.contains(&ed.flow_tab) {
+        ed.flow_tab
     } else {
-        let count = issues.len().to_string();
-        let title = loc.format("workflows.validation_warnings", &[("count", &count)]);
-        let open = ed.warnings_open;
-        theme::card(cx)
-            .w_full()
-            .gap(px(8.0))
-            .child(
-                h_flex()
-                    .id("wf-warnings-toggle")
-                    .cursor_pointer()
-                    .items_center()
-                    .gap(px(6.0))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                            ed.warnings_open = !ed.warnings_open;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        Icon::new(if open {
-                            theme::icon::CHEVRON_DOWN
-                        } else {
-                            theme::icon::CHEVRON_RIGHT
-                        })
-                        .xsmall()
-                        .text_color(s.muted),
-                    )
-                    .child(theme::subheading(title, cx)),
-            )
-            .when(open, |card| card.child(render_issue_list(issues, loc, cx)))
-            .into_any_element()
+        FlowTab::General
     };
 
     // 2. General (name & description) + Settings.
-    let general_and_settings = ed.flow_inputs.as_ref().map(|fi| {
+    let general_and_limits = ed.flow_inputs.as_ref().map(|fi| {
         let mode = ed.form.settings.mode;
         let def_fail = ed.form.settings.default_on_failure;
         // The selected project's limit (or default), which a run applies on top of the flow's.
@@ -172,67 +191,61 @@ fn render_flow_inspector(
                 menu
             });
 
-        v_flex()
-            .w_full()
-            .gap(px(12.0))
-            .child(theme::section(
-                "",
-                None,
-                v_flex()
-                    .w_full()
-                    .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.name").to_owned(),
-                        None,
-                        Input::new(&fi.name).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.description").to_owned(),
-                        None,
-                        Textarea::new(&fi.description).h(px(64.0)),
-                        cx,
-                    )),
-                cx,
-            ))
-            .child(theme::section(
-                loc.text("workflows.settings").to_owned(),
-                None,
-                v_flex()
-                    .w_full()
-                    .gap(px(10.0))
-                    .child(widgets::field(
-                        loc.text("workflows.max_concurrency").to_owned(),
-                        Some(loc.format("workflows.cap_hint", &[("cap", &cap)]).into()),
-                        NumberInput::new(&fi.max_concurrency).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.max_loops").to_owned(),
-                        Some(loc.text("workflows.max_loops_hint").to_owned().into()),
-                        NumberInput::new(&fi.max_loops).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.budget").to_owned(),
-                        Some(loc.text("workflows.budget_hint").to_owned().into()),
-                        NumberInput::new(&fi.budget_usd).small(),
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.mode").to_owned(),
-                        None,
-                        mode_select,
-                        cx,
-                    ))
-                    .child(widgets::field(
-                        loc.text("workflows.default_failure").to_owned(),
-                        Some(loc.text("workflows.default_failure_hint").to_owned().into()),
-                        fail_select,
-                        cx,
-                    )),
-                cx,
-            ))
+        if tab == FlowTab::General {
+            v_flex()
+                .w_full()
+                .gap(px(12.0))
+                .child(widgets::field(
+                    loc.text("workflows.name").to_owned(),
+                    None,
+                    Input::new(&fi.name).small(),
+                    cx,
+                ))
+                .child(widgets::field(
+                    loc.text("workflows.description").to_owned(),
+                    None,
+                    Textarea::new(&fi.description).h(px(64.0)),
+                    cx,
+                ))
+                .child(widgets::field(
+                    loc.text("workflows.mode").to_owned(),
+                    None,
+                    mode_select,
+                    cx,
+                ))
+        } else {
+            v_flex()
+                .w_full()
+                .gap(px(12.0))
+                .child(inspector_tabs::field(
+                    "wf-budget",
+                    loc.text("workflows.budget"),
+                    Some(loc.text("workflows.budget_hint").to_owned()),
+                    NumberInput::new(&fi.budget_usd).small(),
+                    cx,
+                ))
+                .child(inspector_tabs::field(
+                    "wf-concurrency",
+                    loc.text("workflows.max_concurrency"),
+                    Some(loc.format("workflows.cap_hint", &[("cap", &cap)])),
+                    NumberInput::new(&fi.max_concurrency).small(),
+                    cx,
+                ))
+                .child(inspector_tabs::field(
+                    "wf-max-loops",
+                    loc.text("workflows.max_loops"),
+                    Some(loc.text("workflows.max_loops_hint").to_owned()),
+                    NumberInput::new(&fi.max_loops).small(),
+                    cx,
+                ))
+                .child(inspector_tabs::field(
+                    "wf-default-failure",
+                    loc.text("workflows.default_failure"),
+                    Some(loc.text("workflows.default_failure_hint").to_owned()),
+                    fail_select,
+                    cx,
+                ))
+        }
     });
 
     // 3. Rework loops (flow-level rework edges + Condition branch rework loops).
@@ -275,7 +288,8 @@ fn render_flow_inspector(
                     .gap(px(8.0))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                            ed.selected = Some(cond_id.clone());
+                            ed.selected.only(Some(cond_id.clone()));
+                            ed.step_tab = StepTab::Configure;
                             ed.focus = Some(cond_id.clone());
                             ed.canvas.edge = None;
                             ed.step_inputs = None;
@@ -304,7 +318,7 @@ fn render_flow_inspector(
             let cur_from = edge.from.clone();
 
             let h_to = cx.entity().clone();
-            let ids_to = ids.clone();
+            let ids_to = ed.form.targets();
             let cur_to = edge.to.clone();
 
             rework_body = rework_body.child(
@@ -474,21 +488,36 @@ fn render_flow_inspector(
             })),
     );
 
-    let versions_section = render_versions_section(app, ed, loc, cx);
-
-    v_flex()
+    let marks: Vec<(&'static str, Option<Tone>)> = tabs
+        .iter()
+        .map(|t| {
+            let here = issues.iter().filter(|i| {
+                let node = i
+                    .node_id
+                    .as_deref()
+                    .and_then(|id| ed.form.nodes.iter().find(|n| n.node.id == id));
+                inspector_tabs::issue_target(i, node.map(|n| &n.node)) == Target::Flow(*t)
+            });
+            (t.key(), inspector_tabs::marker(here))
+        })
+        .collect();
+    let selected = tabs.iter().position(|t| *t == tab).unwrap_or_default();
+    let header = v_flex()
         .w_full()
-        .gap(px(12.0))
-        .child(validation_el)
-        .when_some(general_and_settings, |col, el| col.child(el))
-        .when_some(versions_section, |col, el| col.child(el))
-        .child(theme::section(
-            loc.text("workflows.rework").to_owned(),
-            None,
-            rework_body,
-            cx,
-        ))
-        .into_any_element()
+        .child(render_validation(ed, issues, loc, cx));
+    let tab_bar = inspector_tabs::tab_bar(
+        loc,
+        &marks,
+        selected,
+        move |ed, at| ed.flow_tab = tabs[at],
+        cx,
+    );
+    let body = match tab {
+        FlowTab::General | FlowTab::Limits => v_flex().w_full().children(general_and_limits),
+        FlowTab::Rework => rework_body,
+        FlowTab::Versions => v_flex().w_full().children(versions),
+    };
+    inspector_tabs::frame(header, tab_bar, format!("wf-flow-body-{}", tab.key()), body)
 }
 
 fn render_versions_section(
@@ -635,12 +664,7 @@ fn render_versions_section(
         );
     }
 
-    Some(theme::section(
-        loc.text("workflows.versions.title").to_owned(),
-        None,
-        body,
-        cx,
-    ))
+    Some(body)
 }
 
 fn activate_project_version(app: &mut SaioApp, flow_id: &str, version: u32) {
@@ -651,23 +675,32 @@ fn activate_project_version(app: &mut SaioApp, flow_id: &str, version: u32) {
         );
         return;
     };
-    let Some(entry) = app.current() else {
+    let Some(index) = app.current_index() else {
         return;
     };
+    let entry = &mut app.projects[index];
     let Mode::Project(ws) = &entry.mode else {
         return;
     };
+    // The active version may carry another task picker interval, or none.
+    entry.screens.runs.automation.mark_stale();
+    let automation = entry.automation.as_ref();
     match ws
         .store
         .activate_workflow_version(app_store, flow_id, version)
     {
-        Ok(_) => app.toasts.push(
-            app.locale.format(
-                "workflows.versions.activated",
-                &[("version", &version.to_string())],
-            ),
-            Tone::Success,
-        ),
+        Ok(_) => {
+            if let Some(automation) = automation {
+                automation.reload_config();
+            }
+            app.toasts.push(
+                app.locale.format(
+                    "workflows.versions.activated",
+                    &[("version", &version.to_string())],
+                ),
+                Tone::Success,
+            )
+        }
         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
     }
 }
@@ -711,26 +744,13 @@ fn render_issue_list(issues: &[FlowIssue], loc: Locale, cx: &mut Context<SaioApp
             Some(id) => format!("{id}: {text}"),
             None => text,
         };
-        if let Some(node_id) = &issue.node_id {
-            let nid = node_id.clone();
-            col = col.child(
-                div()
-                    .id(("wf-issue-go", idx))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                            ed.selected = Some(nid.clone());
-                            ed.focus = Some(nid.clone());
-                            ed.canvas.edge = None;
-                            ed.step_inputs = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(theme::notice(tone, shown, cx)),
-            );
-        } else {
-            col = col.child(theme::notice(tone, shown, cx));
-        }
+        col = col.child(issue_link(
+            ("wf-issue-go", idx),
+            tone,
+            shown,
+            issue.clone(),
+            cx,
+        ));
     }
     col
 }

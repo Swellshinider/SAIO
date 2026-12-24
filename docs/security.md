@@ -54,8 +54,8 @@ The processes SAIO can start are:
 - the runner's `git` and `gh`, listed under [Git and gh](security/git.md#git-and-gh);
 - hardened `Command` and `GitHub` workflow nodes started through `src/run/process.rs` with PATH
   filtering excluding the project folder, an allowlisted environment, `GIT_TERMINAL_PROMPT=0`
-  and `core.hooksPath` neutralization for `git`/`gh`, command denylist checks, and a bounded
-  timeout;
+  and `core.hooksPath` neutralization for `git`/`gh`, command denylist checks, and the step's
+  timeout when one is set (none by default); cancelling the run stops them;
 - OS secret store commands (`security -i` / `find-generic-password` / `delete-generic-password`
   on macOS and `secret-tool` on Linux) for per-project secrets;
 - the native clients of runs and [conversations](security/sessions.md#client-adapters), test
@@ -174,6 +174,9 @@ fail-closed local boundaries:
 - **Boot-paused automation.** Opening a project whose saved `AutomationConfig` has `enabled = true`
   starts `AutomationHandle` in `Paused { reason: "reopened" }`. Automated runs never start on app
   launch until the operator clicks **Resume**.
+- **One claim per task.** A picker start checks that the task is still open and not in the run
+  queue, in the transaction that marks it in progress. The picker does not offer queued tasks. A
+  workflow with a Task Picker step refuses any start without a task.
 - **Read-only AI Task Picker.** `task_picker_profile` forces `AgentPermissions::read_only()` (no
   file writes, file deletion, shell, network or Git mutations) and `TaskPickReport.v1` output
   validation, while `task_picker_policy` strips all custom tools. Task data and optional picker

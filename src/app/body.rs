@@ -512,6 +512,9 @@ impl Render for SaioApp {
                             }
                         }
                         cx.notify();
+                    } else {
+                        // The canvas clears its selection with Escape.
+                        cx.propagate();
                     }
                 } else if !modal_shown && app.palette.open {
                     app.close_palette(window, cx);

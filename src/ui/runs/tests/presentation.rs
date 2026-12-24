@@ -451,14 +451,25 @@ fn a_long_description_is_cleaned_and_cut_with_a_note() {
 }
 
 #[test]
+fn an_unlimited_run_says_what_was_spent_without_a_limit() {
+    let s = seed("runs-approval-unlimited");
+    let mut run = s.ws.store.run("run-seed2").unwrap();
+    run.budget.max_cost_per_task = None;
+    run.flow.settings.budget_usd = None;
+    let ap = make_approval(&run.id, ApprovalAction::Budget, "gate");
+    let view = build_approval_subject(Locale::English, &run, &ap);
+    assert_eq!(
+        view.budget_used,
+        Some(format!("Cost so far: {}", money(run.totals.cost_usd)))
+    );
+}
+
+#[test]
 fn what_else_waits_for_an_approval_shows_what_it_asks_and_what_was_spent() {
     let s = seed("runs-approval-subjects");
-    let run = s.ws.store.run("run-seed2").unwrap();
-    let spent = format!(
-        "Cost so far: {} of {}",
-        money(run.totals.cost_usd),
-        money(cost_limit(&run))
-    );
+    let mut run = s.ws.store.run("run-seed2").unwrap();
+    run.budget.max_cost_per_task = Some(10.0);
+    let spent = format!("Cost so far: {} of $10.00", money(run.totals.cost_usd));
     for (action, node) in [
         (ApprovalAction::OpenPullRequest, "gate"),
         (ApprovalAction::Push, "gate"),

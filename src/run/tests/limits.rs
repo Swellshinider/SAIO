@@ -74,6 +74,39 @@ fn cancel_stops_an_unlimited_step() {
 }
 
 #[test]
+fn an_unlimited_run_is_not_stopped_by_what_it_uses() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![spent(1e9, 1_000_000_000)]);
+    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &["a"])], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_cost_limit_on_one_side_only_still_applies() {
+    for (project, flow) in [(None, Some(5.0)), (Some(5.0), None)] {
+        let mut rig = Rig::new();
+        rig.store()
+            .save_budget(&Budget {
+                max_cost_per_task: project,
+                ..Budget::default()
+            })
+            .unwrap();
+        let p = worker(rig.store());
+        rig.fake.script("a", vec![spent(6.0, 1)]);
+        let settings = FlowSettings {
+            budget_usd: flow,
+            ..FlowSettings::default()
+        };
+        let nodes = vec![agent("a", &p, &[]), agent("b", &p, &["a"])];
+        let id = rig.start_with(nodes, vec![], settings);
+        let run = rig.run(&id);
+        assert_eq!(run.cause.as_deref(), Some("budget_exceeded"));
+        assert_eq!(rig.fake.launched(), vec!["a"]);
+    }
+}
+
+#[test]
 fn either_finite_timeout_can_bound_the_step() {
     for (node_limit, profile_limit, effective) in [
         (None, Some(60), Some(60)),

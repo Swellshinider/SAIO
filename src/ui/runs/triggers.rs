@@ -520,7 +520,7 @@ pub(super) fn render_triggers_strip(
                                 ..ProjectTrigger::default()
                             };
                             if let Mode::Project(ws) = &app.projects[i].mode {
-                                match ws.store.save_trigger(&trig) {
+                                match ws.store.save_usable_trigger(app.app_store.as_ref(), &trig) {
                                     Ok(_) => {
                                         app.projects[i].screens.runs.triggers.create_open = false;
                                         app.projects[i].screens.runs.triggers.inputs = None;
@@ -586,7 +586,15 @@ pub(super) fn render_triggers_strip(
                                             list.into_iter().find(|t| t.id == tid)
                                     {
                                         item.enabled = next_enabled;
-                                        let _ = ws.store.save_trigger(&item);
+                                        if let Err(e) = ws
+                                            .store
+                                            .save_usable_trigger(app.app_store.as_ref(), &item)
+                                        {
+                                            app.toasts.push(
+                                                super::super::error_text(app.locale, &e),
+                                                Tone::Danger,
+                                            );
+                                        }
                                         cx.notify();
                                     }
                                 })),

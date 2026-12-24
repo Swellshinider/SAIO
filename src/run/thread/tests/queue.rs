@@ -337,7 +337,7 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
         )
         .unwrap();
     // Allow 3 turns initially so we can test Stop, Fail, and BudgetExceeded in sequence.
-    thread.budget.max_turns = 3;
+    thread.budget.max_turns = Some(3);
     ws.store.save_thread(&thread).unwrap();
 
     // 1. Stop pauses the queue without dispatching.

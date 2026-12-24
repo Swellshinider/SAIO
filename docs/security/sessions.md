@@ -117,7 +117,7 @@ wrapper. Reused live sessions receive only that message.
 
 A thread starts with the project's run budget as its allowance
 (`ThreadBudget::from_project_budget`): cost, turns (the project's `max_agent_runs`), tokens and
-active runtime. Admitted operator turns count as turns. Observed tokens, USD and active time are
+active runtime. A dimension the project leaves unset is unlimited for the thread too. Admitted operator turns count as turns. Observed tokens, USD and active time are
 charged, including usage reported before a stop or a failure, and time waiting on an operator
 approval is not counted. Cumulative counters are normalized only where their meaning is
 verified (see [Verified clients](verified-clients.md#verified-clients)), and unavailable cost is shown apart from

@@ -187,14 +187,21 @@ fn stored_numeric_agent_limits_and_node_timeouts_round_trip() {
         "max_questions": 3
     });
     let loaded: AgentLimits = from_value(limits.clone()).unwrap();
-    assert_eq!(loaded, AgentLimits::default());
+    assert_eq!(
+        loaded,
+        AgentLimits {
+            max_turns: Some(150),
+            max_runtime_seconds: Some(1800),
+            max_tool_calls: Some(200),
+            ..AgentLimits::default()
+        }
+    );
     assert_eq!(to_value(loaded).unwrap(), limits);
     limits.as_object_mut().unwrap().remove("max_questions");
     let loaded: AgentLimits = from_value(limits).unwrap();
     assert_eq!(loaded.max_questions, Some(3));
 
     let node = FlowNode::new("step", NodeKind::Agent);
-    assert_eq!(node.timeout_seconds, Some(1800));
     let mut stored = to_value(&node).unwrap();
     for value in [Some(1800), Some(0), None] {
         stored["timeout_seconds"] = json!(value);
@@ -202,6 +209,77 @@ fn stored_numeric_agent_limits_and_node_timeouts_round_trip() {
         assert_eq!(loaded.timeout_seconds, value);
         assert_eq!(to_value(loaded).unwrap(), stored);
     }
+}
+
+#[test]
+fn nothing_is_limited_by_default() {
+    let limits = AgentLimits::default();
+    assert_eq!(
+        (
+            limits.max_turns,
+            limits.max_runtime_seconds,
+            limits.max_tool_calls
+        ),
+        (None, None, None)
+    );
+    let budget = Budget::default();
+    assert_eq!(
+        (
+            budget.max_cost_per_task,
+            budget.max_agent_runs,
+            budget.max_total_tokens,
+            budget.max_runtime_minutes
+        ),
+        (None, None, None, None)
+    );
+    let node = FlowNode::new("step", NodeKind::Agent);
+    assert_eq!(node.timeout_seconds, None);
+    assert_eq!(node.config.ci_timeout_minutes, None);
+    assert_eq!(FlowSettings::default().budget_usd, None);
+    memory().save_budget(&budget).unwrap();
+
+    let thread = ThreadBudget::default();
+    let usage = ThreadUsage {
+        turns: u32::MAX,
+        total_tokens: u64::MAX,
+        runtime_seconds: u64::MAX,
+        cost_usd: Some(f64::MAX),
+        ..ThreadUsage::default()
+    };
+    assert_eq!(thread.hard_exceeded(&usage), None);
+    assert_eq!(thread.warning_dimension(&usage), None);
+    let mut extended = thread.clone();
+    extended.extend(BudgetDimension::Turns, 5, &usage);
+    assert_eq!(extended.max_turns, None);
+}
+
+#[test]
+fn stored_numeric_budgets_load_unchanged_and_no_ci_timeout_means_thirty_minutes() {
+    use serde_json::{from_value, json, to_value};
+
+    let mut budget = to_value(Budget::default()).unwrap();
+    budget["max_cost_per_task"] = json!(10.0);
+    budget["max_agent_runs"] = json!(10);
+    budget["max_total_tokens"] = json!(500_000);
+    budget["max_runtime_minutes"] = json!(60);
+    let loaded: Budget = from_value(budget.clone()).unwrap();
+    assert_eq!(loaded.max_cost_per_task, Some(10.0));
+    assert_eq!(loaded.max_agent_runs, Some(10));
+    assert_eq!(loaded.max_total_tokens, Some(500_000));
+    assert_eq!(loaded.max_runtime_minutes, Some(60));
+    assert_eq!(to_value(loaded).unwrap(), budget);
+
+    let mut settings = to_value(FlowSettings::default()).unwrap();
+    settings["budget_usd"] = json!(25.0);
+    let loaded: FlowSettings = from_value(settings).unwrap();
+    assert_eq!(loaded.budget_usd, Some(25.0));
+
+    let mut config = to_value(NodeConfig::default()).unwrap();
+    let loaded: NodeConfig = from_value(config.clone()).unwrap();
+    assert_eq!(loaded.ci_timeout_minutes, None, "an explicit null stays");
+    config.as_object_mut().unwrap().remove("ci_timeout_minutes");
+    let loaded: NodeConfig = from_value(config).unwrap();
+    assert_eq!(loaded.ci_timeout_minutes, Some(30));
 }
 
 #[test]
@@ -409,11 +487,11 @@ fn settings_default_then_validate() {
     assert_eq!(store.tool_policy().unwrap(), ToolPolicy::default());
 
     let mut budget = Budget {
-        max_cost_per_task: 25.0,
+        max_cost_per_task: Some(25.0),
         ..Budget::default()
     };
     store.save_budget(&budget).unwrap();
-    assert_eq!(store.budget().unwrap().max_cost_per_task, 25.0);
+    assert_eq!(store.budget().unwrap().max_cost_per_task, Some(25.0));
     for bad in [
         Budget {
             warning_threshold_percent: 101,

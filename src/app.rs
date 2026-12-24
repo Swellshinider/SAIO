@@ -139,6 +139,7 @@ pub type BackendFactory = Arc<dyn Fn(&Path) -> Arc<dyn Backend> + Send + Sync>;
 
 /// Periodic poll intervals while work is active or shutting down. Zero polling when idle.
 const LIVE_POLL: Duration = Duration::from_millis(500);
+const COUNTDOWN_POLL: Duration = Duration::from_secs(1);
 const FAST_POLL: Duration = Duration::from_millis(100);
 
 /// Open sidebar default and bounds, plus icon rail width when folded.

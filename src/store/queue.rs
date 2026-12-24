@@ -1,5 +1,7 @@
 //! Persistent FIFO queue for workflow run requests waiting on project or workflow limits.
 
+use std::collections::HashSet;
+
 use super::*;
 
 impl Store {
@@ -28,6 +30,15 @@ impl Store {
         }
         self.put(RUN_QUEUE, &entry.id, &entry)?;
         Ok(entry)
+    }
+
+    /// Tasks a queued start already holds. They stay `Open` until it is admitted.
+    pub fn queued_task_ids(&self) -> Result<HashSet<String>> {
+        let tasks = self.run_queue()?.into_iter().filter_map(|e| match e.task {
+            QueuedTaskSource::Existing { task_id } => Some(task_id),
+            QueuedTaskSource::None => None,
+        });
+        Ok(tasks.collect())
     }
 
     pub fn remove_queued_run(&self, queue_id: &str) -> Result<()> {

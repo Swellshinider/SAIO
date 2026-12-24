@@ -153,7 +153,7 @@ fn a_failed_resolver_leaves_the_conflict_open_even_with_retries() {
 fn with_no_agent_runs_left_the_conflict_waits_for_the_operator() {
     let mut rig = Rig::new();
     let mut policy = rig.store().budget().unwrap();
-    policy.max_agent_runs = 2;
+    policy.max_agent_runs = Some(2);
     policy.warning_threshold_percent = 100;
     policy.on_threshold = BudgetAction::Warn;
     rig.store().save_budget(&policy).unwrap();

@@ -14,6 +14,29 @@ use crate::model::BudgetAction;
 use crate::theme::{self, Tone};
 use crate::ui::{Ctx, widgets};
 
+fn show<T: ToString>(limit: Option<T>) -> String {
+    limit.map(|value| value.to_string()).unwrap_or_default()
+}
+
+fn show_usd(limit: Option<f64>) -> String {
+    show(limit.map(|usd| format!("{usd:.2}")))
+}
+
+/// Says on each optional budget limit that empty means no limit.
+pub(super) fn sync_placeholders(app: &SaioApp, index: usize, window: &mut Window, cx: &mut App) {
+    let Some(inputs) = &app.projects[index].screens.policies.budget_inputs else {
+        return;
+    };
+    for input in [
+        &inputs.max_cost,
+        &inputs.max_runs,
+        &inputs.max_tokens,
+        &inputs.max_minutes,
+    ] {
+        widgets::placeholder(input, app.locale.text("common.no_limit"), window, cx);
+    }
+}
+
 pub(super) fn ensure_budget_inputs(
     app: &mut SaioApp,
     index: usize,
@@ -29,14 +52,13 @@ pub(super) fn ensure_budget_inputs(
     let b = edit.draft.clone();
     let root = app.projects[index].root.clone();
 
-    let max_cost = cx
-        .new(|cx| InputState::new(window, cx).default_value(format!("{:.2}", b.max_cost_per_task)));
-    let max_runs =
-        cx.new(|cx| InputState::new(window, cx).default_value(b.max_agent_runs.to_string()));
+    let max_cost =
+        cx.new(|cx| InputState::new(window, cx).default_value(show_usd(b.max_cost_per_task)));
+    let max_runs = cx.new(|cx| InputState::new(window, cx).default_value(show(b.max_agent_runs)));
     let max_tokens =
-        cx.new(|cx| InputState::new(window, cx).default_value(b.max_total_tokens.to_string()));
+        cx.new(|cx| InputState::new(window, cx).default_value(show(b.max_total_tokens)));
     let max_minutes =
-        cx.new(|cx| InputState::new(window, cx).default_value(b.max_runtime_minutes.to_string()));
+        cx.new(|cx| InputState::new(window, cx).default_value(show(b.max_runtime_minutes)));
     let threshold = cx.new(|cx| {
         InputState::new(window, cx).default_value(b.warning_threshold_percent.to_string())
     });
@@ -48,61 +70,74 @@ pub(super) fn ensure_budget_inputs(
         cx.new(|cx| InputState::new(window, cx).default_value(b.max_plan_items.to_string()));
 
     let mut subs = Vec::new();
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_cost,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(edit) = &mut app.projects[i].screens.policies.budget else {
-                    return;
-                };
-                match ev {
-                    InputEvent::Change => {
-                        if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
-                            && v.is_finite()
-                        {
-                            edit.draft.max_cost_per_task = v;
-                            cx.notify();
-                        }
+    // A limit that an empty field turns off. Stepping up from empty starts at `$start`.
+    macro_rules! bind_limit {
+        ($input:expr, $field:ident, $ty:ty, $start:expr, $show:expr, $step:expr) => {{
+            let r = root.to_path_buf();
+            subs.push(cx.subscribe_in(
+                &$input,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    if !matches!(ev, InputEvent::Change | InputEvent::Blur) {
+                        return;
                     }
-                    InputEvent::Blur => {
-                        let raw = inp.read(cx).value().to_string();
-                        if let Ok(v) = raw.trim().parse::<f64>()
-                            && v.is_finite()
-                        {
-                            edit.draft.max_cost_per_task = v;
-                        } else {
-                            let canonical = format!("{:.2}", edit.draft.max_cost_per_task);
-                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                        }
+                    let Some(i) = app.entry_index(&r) else {
+                        return;
+                    };
+                    let Some(edit) = &mut app.projects[i].screens.policies.budget else {
+                        return;
+                    };
+                    let raw = inp.read(cx).value();
+                    let raw = raw.trim();
+                    // `parse::<f64>` accepts "inf" and "nan".
+                    let typed = raw
+                        .parse::<$ty>()
+                        .ok()
+                        .filter(|_| raw.chars().all(|c| c.is_ascii_digit() || c == '.'));
+                    if raw.is_empty() {
+                        edit.draft.$field = None;
+                    } else if typed.is_some() {
+                        edit.draft.$field = typed;
+                    } else if matches!(ev, InputEvent::Blur) {
+                        let canonical = ($show)(edit.draft.$field);
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                    }
+                    cx.notify();
+                },
+            ));
+            let r = root.to_path_buf();
+            subs.push(cx.subscribe_in(
+                &$input,
+                window,
+                move |app, inp, ev: &NumberInputEvent, window, cx| {
+                    let NumberInputEvent::Step(action) = *ev;
+                    if let Some(i) = app.entry_index(&r)
+                        && let Some(edit) = &mut app.projects[i].screens.policies.budget
+                    {
+                        let next = edit
+                            .draft
+                            .$field
+                            .map_or($start, |value| ($step)(value, action));
+                        edit.draft.$field = Some(next);
+                        inp.update(cx, |s, cx| s.set_value(($show)(Some(next)), window, cx));
                         cx.notify();
                     }
-                    _ => {}
-                }
-            },
-        ));
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_cost,
-            window,
-            move |app, inp, ev: &NumberInputEvent, window, cx| {
-                let NumberInputEvent::Step(action) = *ev;
-                if let Some(i) = app.entry_index(&r)
-                    && let Some(edit) = &mut app.projects[i].screens.policies.budget
-                {
-                    let next =
-                        widgets::step_f64(edit.draft.max_cost_per_task, action, 1.0, 0.01..=1e9);
-                    edit.draft.max_cost_per_task = next;
-                    inp.update(cx, |s, cx| s.set_value(format!("{next:.2}"), window, cx));
-                    cx.notify();
-                }
-            },
-        ));
+                },
+            ));
+        }};
     }
+    bind_limit!(max_cost, max_cost_per_task, f64, 10.0, show_usd, |v, a| {
+        widgets::step_f64(v, a, 1.0, 0.01..=1e9)
+    });
+    bind_limit!(max_runs, max_agent_runs, u32, 10, show, |v, a| {
+        widgets::step_u32(v, a, 1, 1..=u32::MAX)
+    });
+    bind_limit!(max_tokens, max_total_tokens, u64, 500_000, show, |v, a| {
+        widgets::step_u64(v, a, 10_000, 1..=1_000_000_000_000)
+    });
+    bind_limit!(max_minutes, max_runtime_minutes, u32, 60, show, |v, a| {
+        widgets::step_u32(v, a, 5, 1..=u32::MAX)
+    });
     macro_rules! bind_u32 {
         ($input:expr, $field:ident, $step:expr, $range:expr) => {{
             let r = root.to_path_buf();
@@ -155,68 +190,10 @@ pub(super) fn ensure_budget_inputs(
             ));
         }};
     }
-    bind_u32!(max_runs, max_agent_runs, 1, 1..=u32::MAX);
-    bind_u32!(max_minutes, max_runtime_minutes, 5, 1..=u32::MAX);
     bind_u32!(threshold, warning_threshold_percent, 5, 1..=100);
     bind_u32!(max_concurrency, max_concurrency, 1, 1..=64);
     bind_u32!(max_concurrent_runs, max_concurrent_runs, 1, 1..=16);
     bind_u32!(max_plan_items, max_plan_items, 1, 1..=256);
-
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_tokens,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(edit) = &mut app.projects[i].screens.policies.budget else {
-                    return;
-                };
-                match ev {
-                    InputEvent::Change => {
-                        if let Ok(v) = inp.read(cx).value().trim().parse::<u64>() {
-                            edit.draft.max_total_tokens = v;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Blur => {
-                        let raw = inp.read(cx).value().to_string();
-                        if let Ok(v) = raw.trim().parse::<u64>() {
-                            edit.draft.max_total_tokens = v;
-                        } else {
-                            let canonical = edit.draft.max_total_tokens.to_string();
-                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                        }
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            },
-        ));
-        let r = root;
-        subs.push(cx.subscribe_in(
-            &max_tokens,
-            window,
-            move |app, inp, ev: &NumberInputEvent, window, cx| {
-                let NumberInputEvent::Step(action) = *ev;
-                if let Some(i) = app.entry_index(&r)
-                    && let Some(edit) = &mut app.projects[i].screens.policies.budget
-                {
-                    let next = widgets::step_u64(
-                        edit.draft.max_total_tokens,
-                        action,
-                        10_000,
-                        1..=1_000_000_000_000,
-                    );
-                    edit.draft.max_total_tokens = next;
-                    inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
-                    cx.notify();
-                }
-            },
-        ));
-    }
 
     app.projects[index].screens.policies.budget_inputs = Some(BudgetInputs {
         max_cost,

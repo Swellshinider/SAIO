@@ -37,6 +37,7 @@ pub(super) fn shape_of(kind: NodeKind) -> NodeShape {
         NodeKind::File => NodeShape::Document,
         NodeKind::Transform => NodeShape::Parallelogram,
         NodeKind::TestPipeline
+        | NodeKind::TaskPicker
         | NodeKind::Command
         | NodeKind::SourceControl
         | NodeKind::GitHub
@@ -57,6 +58,7 @@ pub(super) fn node_size(kind: NodeKind) -> Pt {
         NodeKind::File => Pt::new(212.0, 90.0),
         NodeKind::Transform => Pt::new(220.0, 90.0),
         NodeKind::TestPipeline
+        | NodeKind::TaskPicker
         | NodeKind::Command
         | NodeKind::SourceControl
         | NodeKind::GitHub
@@ -389,6 +391,13 @@ pub(super) fn kind_accent(kind: NodeKind, dark: bool) -> Hsla {
                 0x2563EB
             }
         }
+        NodeKind::TaskPicker => {
+            if dark {
+                0xF472B6
+            } else {
+                0xDB2777
+            }
+        }
         NodeKind::DiscordWebhook => {
             if dark {
                 0x818CF8
@@ -440,6 +449,7 @@ pub(super) fn node_icon(
         NodeKind::GitHub => theme::icon::GIT_BRANCH,
         NodeKind::HttpRequest => gpui_kit::assets::IconName::Globe,
         NodeKind::DiscordWebhook => theme::icon::WEBHOOK,
+        NodeKind::TaskPicker => gpui_kit::assets::IconName::Inbox,
     }
 }
 

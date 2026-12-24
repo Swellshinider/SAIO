@@ -18,37 +18,65 @@ pub(super) fn render_thread_overview(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
+    // Without a limit a meter shows its usage alone, with no share of anything.
+    let budget = &thread.budget;
+    let of = |used: String, limit: Option<String>| match limit {
+        Some(limit) => format!("{used} / {limit}"),
+        None => used,
+    };
+    let share = |used: f64, limit: Option<f64>| limit.map(|limit| ratio_pct(used, limit));
     let cost_display = match thread.usage.cost_usd {
-        Some(usd) => format!(
-            "{} / {}",
+        Some(usd) => of(
             runs::format_money(usd),
-            runs::format_money(thread.budget.max_cost_usd)
+            budget.max_cost_usd.map(runs::format_money),
         ),
         None => locale.text("threads.usage.cost_unavailable").to_owned(),
     };
-    let cost_pct = thread
-        .usage
-        .cost_usd
-        .map_or(0.0, |c| ratio_pct(c, thread.budget.max_cost_usd));
-    let turns_pct = ratio_pct(
+    let cost_pct = share(thread.usage.cost_usd.unwrap_or(0.0), budget.max_cost_usd);
+    let turns_display = of(
+        thread.usage.turns.to_string(),
+        budget.max_turns.map(|max| max.to_string()),
+    );
+    let turns_pct = share(
         f64::from(thread.usage.turns),
-        f64::from(thread.budget.max_turns),
+        budget.max_turns.map(f64::from),
     );
-    let tokens_pct = ratio_pct(
+    let tokens_display = of(
+        thread.usage.total_tokens.to_string(),
+        budget.max_total_tokens.map(|max| max.to_string()),
+    );
+    let tokens_pct = share(
         thread.usage.total_tokens as f64,
-        thread.budget.max_total_tokens as f64,
+        budget.max_total_tokens.map(|max| max as f64),
     );
-    let max_secs = u64::from(thread.budget.max_runtime_minutes).saturating_mul(60);
-    let time_pct = ratio_pct(thread.usage.runtime_seconds as f64, max_secs as f64);
+    let time_display = of(
+        format!("{}s", thread.usage.runtime_seconds),
+        budget.max_runtime_minutes.map(|max| format!("{max}m")),
+    );
+    let time_pct = share(
+        thread.usage.runtime_seconds as f64,
+        budget.max_runtime_minutes.map(|max| f64::from(max) * 60.0),
+    );
 
     let r_ext = root.to_path_buf();
     let tid = thread.id.clone();
-    let extend_dim = thread
-        .budget
+    // None when no dimension has a limit, so there is nothing to extend.
+    let extend_dim = budget
         .exhausted
-        .or_else(|| thread.budget.hard_exceeded(&thread.usage))
-        .unwrap_or(BudgetDimension::Turns);
-    let delta = default_extend_delta(extend_dim);
+        .or_else(|| budget.hard_exceeded(&thread.usage))
+        .or_else(|| {
+            [
+                (budget.max_turns.is_some(), BudgetDimension::Turns),
+                (budget.max_cost_usd.is_some(), BudgetDimension::Cost),
+                (budget.max_total_tokens.is_some(), BudgetDimension::Tokens),
+                (
+                    budget.max_runtime_minutes.is_some(),
+                    BudgetDimension::Runtime,
+                ),
+            ]
+            .into_iter()
+            .find_map(|(limited, dim)| limited.then_some(dim))
+        });
     let resolved_skills = profile
         .map(|p| crate::skills::resolve_skills(all_skills, p, Some(&thread.skill_overrides)));
     let skills_card = resolved_skills.map(|resolved| {
@@ -318,7 +346,8 @@ pub(super) fn render_thread_overview(
                                 .text_color(s.text)
                                 .child(locale.text("threads.inspector.budget").to_owned()),
                         )
-                        .when(!thread.archived, |row| {
+                        .when_some(extend_dim.filter(|_| !thread.archived), |row, dimension| {
+                            let delta = default_extend_delta(dimension);
                             row.child(
                                 Button::new("inspector-extend-budget")
                                     .ghost()
@@ -330,7 +359,7 @@ pub(super) fn render_thread_overview(
                                         {
                                             sup.send(ThreadCommand::ExtendBudget {
                                                 thread_id: tid.clone(),
-                                                dimension: extend_dim,
+                                                dimension,
                                                 delta,
                                             });
                                             app.schedule_poll_if_needed(cx);
@@ -350,27 +379,21 @@ pub(super) fn render_thread_overview(
                 .child(budget_meter(
                     "turns",
                     locale.text("threads.budget.dim.turns"),
-                    &format!("{} / {}", thread.usage.turns, thread.budget.max_turns),
+                    &turns_display,
                     turns_pct,
                     cx,
                 ))
                 .child(budget_meter(
                     "tokens",
                     locale.text("threads.budget.dim.tokens"),
-                    &format!(
-                        "{} / {}",
-                        thread.usage.total_tokens, thread.budget.max_total_tokens
-                    ),
+                    &tokens_display,
                     tokens_pct,
                     cx,
                 ))
                 .child(budget_meter(
                     "runtime",
                     locale.text("threads.budget.dim.runtime"),
-                    &format!(
-                        "{}s / {}m",
-                        thread.usage.runtime_seconds, thread.budget.max_runtime_minutes
-                    ),
+                    &time_display,
                     time_pct,
                     cx,
                 )),
@@ -397,7 +420,13 @@ fn meta_row(label: &str, value: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn budget_meter(id: &'static str, label: &str, value: &str, pct: f32, cx: &App) -> AnyElement {
+fn budget_meter(
+    id: &'static str,
+    label: &str,
+    value: &str,
+    pct: Option<f32>,
+    cx: &App,
+) -> AnyElement {
     let s = theme::surfaces(cx);
     v_flex()
         .w_full()
@@ -415,7 +444,9 @@ fn budget_meter(id: &'static str, label: &str, value: &str, pct: f32, cx: &App) 
                 )
                 .child(div().text_xs().text_color(s.muted).child(value.to_owned())),
         )
-        .child(Progress::new(SharedString::from(format!("thread-budget-{id}"))).value(pct))
+        .when_some(pct, |meter, pct| {
+            meter.child(Progress::new(SharedString::from(format!("thread-budget-{id}"))).value(pct))
+        })
         .into_any_element()
 }
 

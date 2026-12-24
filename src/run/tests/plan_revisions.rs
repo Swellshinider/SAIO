@@ -189,7 +189,7 @@ fn plan_revisions_keep_feedback_through_planner_failure_retry_and_bound_history(
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 50,
+            max_agent_runs: Some(50),
             ..Budget::default()
         })
         .unwrap();

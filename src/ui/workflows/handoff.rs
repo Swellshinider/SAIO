@@ -214,6 +214,9 @@ fn upstream_input_line(
             )
         }
         NodeKind::Join => loc.format("workflows.handoff.from_join", &[("from", &dep.id)]),
+        NodeKind::TaskPicker => {
+            loc.format("workflows.handoff.from_task_picker", &[("from", &dep.id)])
+        }
         NodeKind::SourceControl => {
             let feeds_ci_condition = receiver.kind == NodeKind::Condition
                 && receiver.config.condition.mode == ConditionMode::Rule
@@ -364,6 +367,9 @@ pub(super) fn describe_step(
         }
         NodeKind::TestPipeline => loc.text("workflows.handoff.produces_tests").to_owned(),
         NodeKind::Join => loc.text("workflows.handoff.produces_join").to_owned(),
+        NodeKind::TaskPicker => loc
+            .text("workflows.handoff.produces_task_picker")
+            .to_owned(),
         NodeKind::HumanApproval => loc.text("workflows.handoff.produces_approval").to_owned(),
         NodeKind::OrchestratorDecision => {
             loc.text("workflows.handoff.produces_decision").to_owned()

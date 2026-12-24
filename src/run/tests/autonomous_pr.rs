@@ -245,7 +245,7 @@ fn ci_wait_times_out_and_can_be_cancelled() {
     sc.config.merge_pr = true;
     sc.config.skip_approval = true;
     sc.config.ci_poll_seconds = 1;
-    sc.config.ci_timeout_minutes = 1;
+    sc.config.ci_timeout_minutes = Some(1);
 
     rig.fake.vcs.pushed.store(true, Ordering::SeqCst);
     rig.fake.vcs.pull_request.store(true, Ordering::SeqCst);
@@ -265,6 +265,26 @@ fn ci_wait_times_out_and_can_be_cancelled() {
     rig.pump();
     assert_eq!(rig.node(&id, "ship").status, NodeStatus::Blocked);
     assert_eq!(rig.node(&id, "ship").failure.as_deref(), Some("ci_timeout"));
+
+    // Without a timeout the wait goes on however long the checks stay pending.
+    let mut rig3 = Rig::new();
+    let w3 = writer(rig3.store());
+    sc.config.ci_timeout_minutes = None;
+    rig3.fake.vcs.pushed.store(true, Ordering::SeqCst);
+    rig3.fake.vcs.pull_request.store(true, Ordering::SeqCst);
+    *rig3.fake.vcs.pr_checks_results.lock().unwrap() = VecDeque::from(vec![
+        Ok(PrChecksStatus::Pending),
+        Ok(PrChecksStatus::Passed),
+    ]);
+    let nodes = vec![agent("work", &w3, &[]), published(), sc.clone()];
+    let id3 = rig3.prepare(nodes, vec![], automatic());
+    rig3.engine
+        .handle(Msg::Command(Command::Begin(id3.clone())));
+    rig3.until(|r| !r.fake.vcs.pr_checks_calls.lock().unwrap().is_empty());
+    rig3.fake.clock.fetch_add(100 * 60 * 60, Ordering::SeqCst);
+    rig3.pump();
+    assert_eq!(rig3.node(&id3, "ship").failure, None);
+    assert_eq!(rig3.node(&id3, "ship").status, NodeStatus::Succeeded);
 
     // Cancel while CiWait is polling stops immediately.
     let mut rig2 = Rig::new();

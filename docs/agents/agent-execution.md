@@ -129,7 +129,7 @@ no tool SAIO does not know, or the client is stopped with `client_mismatch`.
 
 ## Limits and cost
 
-- **Limits.** `timeout_seconds` is enforced by the backend, and a stop or a timeout ends the
+- **Limits.** Each is optional and unset by default. `timeout_seconds` is enforced by the backend, and a stop or a timeout ends the
   client and everything it started. `max_turns` and `max_tool_calls` are counted from the
   event stream, and a client that goes over is stopped with `limit_exceeded`. Claude Code
   writes one `assistant` line per content block, all with the id of their message, so a
@@ -304,7 +304,8 @@ fails (the rest are counted in `not_run`).
   a name with a path separator). On Windows a `.exe` wins over a `.cmd` shim such as `npm`,
   and a shim only gets plain arguments (the same characters as above, so no quoted space).
 - The node's `timeout_seconds` covers all the commands. A timeout or a stop ends the command
-  and what it started (`timeout`, `cancelled`).
+  and what it started (`timeout`, `cancelled`). Without a timeout the commands run until they
+  end or are stopped.
 - Each command's result keeps the last 4 KiB of its output (standard error included),
   redacted, and its text redacted and cut at 200 characters, in the `TestReport.v1` stored on
   the node (at most 64 KiB, outputs dropped if it would be more).

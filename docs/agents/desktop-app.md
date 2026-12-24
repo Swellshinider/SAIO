@@ -232,7 +232,7 @@ Leave **Maximum turns**, **Maximum runtime (seconds)**, **Maximum tool calls** o
 questions per step** empty to make that limit unlimited. Enter `0` for **Maximum questions per
 step** to disable questions. The turn, runtime and tool call limits require positive numbers
 when set. **Maximum parallel instances** always requires a positive number. The first stepper
-click on an empty limit fills in the default.
+click on an empty limit fills in a starting value.
 
 ### Workflows
 
@@ -260,6 +260,7 @@ Lucide icon and semantic color accent:
 - **Split plan** (`DynamicFanout`) and **Loop** steps are hexagons (teal / fuchsia).
 - **Integration** steps, and the **Join** steps of saved workflows, are compact stadium pills
   (sky / slate).
+- **Task Picker** steps are pink technical cards with no input dot.
 - **File** steps are emerald document shapes with a folded top-right corner.
 - **Transform** steps are teal parallelograms.
 - **Run tests**, **Command**, **Source control**, **GitHub**, **HTTP request** and
@@ -285,35 +286,77 @@ step has no profile until one is chosen in its form. The undo and redo buttons, 
 `Ctrl+Y` or `Ctrl+Shift+Z` go through the last 100 changes of steps, connections, positions and
 settings, where a drag or a burst of typing is one change; a save keeps them, and a focused text
 field undoes its own text instead. `Tab` and
-`Shift+Tab` cycle selection across nodes. Auto layout centers each stage column horizontally and
+`Shift+Tab` cycle selection across nodes.
+
+`Shift+click` or `Ctrl+click` (`Cmd+click`) adds a card to the selection or takes it out, and
+`Shift+drag` on the background draws a box that adds every card it touches; a plain drag on the
+background pans. Dragging a selected card moves the whole group, `Delete` or `Backspace` removes
+it, and `Escape` clears the selection. While more than one card is selected, the side panel shows
+their number with **Copy** and **Delete**, and a card's right-click menu acts on the group.
+`Ctrl+C` and `Ctrl+V` (`Cmd+C` and `Cmd+V`) on the canvas, **Copy** in a card's menu and **Paste**
+in the canvas menu copy steps into this or another workflow, as they were when copied; a focused
+text field copies and pastes its own text instead. Pasted steps are selected and take names of
+their own, such as `plan-2`. Connections, ways back to fix, loop and condition targets and
+references between them follow those names. Dependencies on steps that were not copied are
+dropped and targets pointing at them are left empty, while text that reads such a step keeps its
+name as written. In a run, a step that does not exist reads as empty, and a loop that repeats steps
+stops when its list reads one. A group move, a group delete
+and a paste are one undo step each. A keyboard paste lands 32 units beside the copied positions,
+further with each paste; when the copies would not fit in view there, the copies land centred on the
+canvas, stepping past earlier ones. The canvas takes the keyboard when the editor appears, on
+opening a workflow or returning to the screen, unless a text field holds it.
+
+Auto layout centers each stage column horizontally and
 vertically using each node's shape dimensions. The canvas pans, zooms (Ctrl+scroll) and fits the
 view. Cycle arrows paint red, and the node starting the cycle receives a red border. Flow-level
 ways back to fix and ancestor-targeting **Condition (IF)** branches paint as top-anchored dashed arcs
 with loop badges.
 
-Clicking a node opens its form in the side panel; with nothing selected, the panel shows
-validation issues (clickable to focus the affected node), workflow name and description, limits
-and behavior, and the ways back to fix (including read-only click-to-select summaries of those
-configured on **Condition (IF)** branches). Each step form opens with a card that says what the
-kind of step does, what this one **Receives** (the task prompt for steps that run an agent,
-upstream outputs, the item of the loop that repeats it, instructions when configured, incoming
-feedback to fix and worktree isolation) and what it **Hands on**, with a chip for each output and
-its type. Fields that accept `{{step.field}}` have an **Insert data** button
-(`src/ui/workflows/data_picker.rs`) that lists the outputs of the upstream steps by name. Fields
-where a run refuses [untrusted values](../security.md) list only trusted ones. Below the card come
-the controls of the step's kind:
+The side panel (`src/ui/workflows/inspector_tabs.rs`) keeps a header and a tab bar in place and
+scrolls only the body of the open tab. The chosen tab stays across selections, undo, redo and
+renames; a step without it shows **Configure**. A dot on a tab marks an error or warning about a
+field there, and clicking an issue selects its step and opens that tab, or the workflow tab that
+holds the field. A field's explanation is behind the information icon beside its label, shown on
+hover or press (`Enter` and `Space` too). Warnings, errors, the reasons a control is disabled, and
+what a step sends out of the machine or overwrites stay in view.
 
-- **Agent** steps configure the agent profile, **Execution** mode (**Single agent (1)**,
+With nothing selected, the validation issues (warnings alone folded, the list capped in height)
+are above the tabs **General** (name, description, mode), **Limits** (**Budget (USD)**, maximum
+concurrency, maximum ways back, default on failure), **Rework** (the ways back to fix, including
+click-to-select summaries of those configured on **Condition (IF)** branches) and, for a saved
+workflow, **Versions**.
+
+With one step selected, the header has the way back to the workflow, the step's kind (which
+changes it), its name, and a `⋯` menu with **Move earlier**, **Move later**, **Copy** and **Remove
+step**. Its tabs are:
+
+- **Configure**: the fields of the kind, listed below. A kind without any says what it does.
+- **Data**: what the step **Receives** (the task prompt for steps that run an agent, upstream
+  outputs, the item of the loop that repeats it, instructions when configured, incoming feedback
+  to fix and worktree isolation), what it **Hands on**, with a chip for each output and its type,
+  what a person can answer to a **Human approval**, and **Created files** for a **File** step and
+  for an agent of a project without Git, or when already set.
+- **Execution**: **Timeout (seconds)**, **On failure** and **Retries** for steps that run work
+  (**Command** and **GitHub** steps have the timeout only),
+  **Force push**, **Ask for approval before this step** with its expiry, **If two agents changed
+  the same lines**, **When to start** and the **Waits for** checkboxes. A **Task Picker** has no
+  Execution tab.
+
+Fields that accept `{{step.field}}` have an **Insert data** button
+(`src/ui/workflows/data_picker.rs`) that lists the outputs of the upstream steps by name. Fields
+where a run refuses [untrusted values](../security.md) list only trusted ones. The **Configure**
+fields by kind:
+
+- **Agent** steps configure the agent profile, **Instances** (**Single agent (1)**,
   **Parallel — one per plan item** or **Multiple fixed instances**; **Orchestrator decides** and
   **Conditional** only after an **Orchestrator decision** step or when already set), revealing **Min instances**, **Max instances** and **Concurrency cap** only
   when multiple or dynamic instances apply, and **Instructions for the agent** (direct development
   instructions supporting `{{step.field}}`, placed safely before earlier reports and the
   output schema whether or not a planner precedes the step). **Parallel — one per plan item**
   requires an upstream **Split plan** step (`per_item_without_fanout`), and connecting a split
-  plan to an agent that runs once selects it. **Created files** shows only for a project without
-  Git, or when already set.
-- A step with two or more connections that can start it has **When to start** (**All of them
-  finish** or **The first one finishes**); the canvas marks the second. Integration steps and source
+  plan to an agent that runs once selects it.
+- In **Execution**, a step with two or more connections that can start it has **When to start**
+  (**All of them finish** or **The first one finishes**); the canvas marks the second. Integration steps and source
   control steps that commit have **If two agents changed the same lines** (**Ask me**, **An agent
   resolves and I review** or **An agent resolves and it goes on**, with the agent that resolves).
 - **Condition (IF)** steps choose who answers. **A rule** asks one of the questions **Did the
@@ -323,21 +366,28 @@ the controls of the step's kind:
   profile with **Routing criteria**. **Ways out** edits each branch (**Name on the canvas**, **Go
   to**, and **Max times** for ancestor targets). Selecting a target keeps forward dependencies and
   ancestor ways back synchronized automatically.
+- **Task Picker** steps choose the **Interval (seconds)**,
+  and under **In this project** the settings of the project's task automation, which are saved at
+  once and take no part in the workflow's undo or unsaved changes: **Active in this project**,
+  **How to choose the task** with its agent and instructions, **Mark task Done when run succeeds**,
+  **Pause if a run fails or waits for approval**, and, while active, the status with its countdown
+  or pause reason and **Resume**. The switch turns on only for a saved workflow without errors
+  whose active version in the project has the step, and says why otherwise. When the automation
+  runs another workflow, a dialog asks before replacing it.
 - **Loop** steps choose the list (**Repeat for each item of**), the **First step to repeat** and
   the **Most items accepted**.
 - **GitHub** steps show only the fields their operation uses.
 - **Split plan** (`DynamicFanout`), **Human approval**, **Integration**, **Join**, **Run
-  tests** and **Source control** steps display only their own settings. **Human approval** also
-  says what approving, requesting changes, rejecting and expiring do to the run.
-- Secondary controls (**Timeout (seconds)**, **On failure**, **Retries**, **Ask for approval
-  before this step** and **Waits for** checkboxes) sit inside a collapsible **Advanced** section.
+  tests** and **Source control** steps display only their own settings. **Human approval** sets
+  when it expires.
 
-A step's form also moves it earlier or later in the list: the position on the canvas does not
+**Move earlier** and **Move later** change the order of the list: the position on the canvas does not
 matter to a run, but the order does, since the earlier of several ready steps starts first when
 the agent limit is reached.
 
-Leave **Timeout (seconds)** empty to give the step no timeout of its own. The first stepper
-click on an empty field sets it to 1800 seconds. The
+**Timeout (seconds)**, **CI timeout (minutes)** and the flow's **Budget (USD)** start empty,
+which means no limit. The first stepper click on an empty field sets 1800 seconds, 30 minutes
+or 10 dollars. The
 [runner](runner.md#scheduling) also applies the agent profile's runtime limit when set.
 
 A source control step's form (`src/ui/workflows/publish_panel.rs`) says that the work is always
@@ -347,7 +397,7 @@ pull request** and **Update the local base branch**. They map onto `sc_action`, 
 push, updating the base branch needs the merge, and CI and the merge need a pull request of this
 step or of an earlier one. A step whose work an earlier step publishes commits nothing when only
 CI or the merge is ticked. **Merge method** shows with the merge, **CI poll interval (seconds)**
-and **CI timeout (minutes)** with the CI wait, and **Force push** is under **Advanced**. A step
+and **CI timeout (minutes)** with the CI wait, and **Force push** is in the **Execution** tab. A step
 that commits takes optional instructions, with clickable examples, and then **Who writes the
 text**. Every step that sends something offers **Ask for approval before** it and **Expires after
 (hours, 0 = never)**.
@@ -372,7 +422,7 @@ Settings. Entry text is shown as plain text.
 ### Limits and tools
 
 The budget (with **Max concurrent agents**, 1 to 64, default 8, and **Max plan items**, 1 to
-256, default 16), the tool policy (network mode, allowed hosts, denied paths and commands,
+256, default 16; an empty cost, run, token or runtime maximum is no limit), the tool policy (network mode, allowed hosts, denied paths and commands,
 escalation), a **Clients** group (**Codex features to keep on** and **Extra environment
 variables for clients**, one name per line), a **Git** group (**Remote**, default `origin`,
 **Run repository Git hooks** and **Sign commits**, both off by default) and the project's
@@ -399,7 +449,7 @@ or Approve therefore shows at once, even when no run is live and no frame was co
 `Runner::start(task, workflow)` returns at once. A worker thread opens its own `Store`
 connection, calls `prepare` with the real `Vcs` (which may wait on Git for up to a minute)
 and, on success, sends `Command::Begin` and a `Notice::Changed`. A refusal arrives as a
-`Notice::Failed` carrying its code. While a start prepares, `Runner::starting()` is true,
+`Notice::Failed` carrying its code, or a `Notice::ClaimRefused` for a picker's claim. While a start prepares, `Runner::starting()` is true,
 the screens show it and a second start is refused with `run_active`. A run that `prepare`
 made is `queued` and already counts as active, so the project stays busy between the worker
 and the engine. A start that panics reports `invalid_state` and clears its flag, and one that
@@ -425,8 +475,9 @@ use.
   **Resume**, **Pause**, **Check now**) and an expand/collapse toggle. When paused (including on
   project reopen, run failure, cancellation or pending approval), a warning banner explains why
   alongside any recorded error. Expanding the card configures the target **Workflow**, **Interval
-  (minutes)** (1 to 1440), **Task picker** mode (**Highest priority (automatic)** or **AI Task
-  Picker (agent)** with an enabled **Picker agent** and optional **Picker instructions**),
+  (minutes)** (1 to 1440; a workflow with a **Task Picker** step shows the step's seconds instead),
+  **How to choose the task** (**Highest priority (automatic)** or **Chosen
+  by an AI agent** with an enabled **Picker agent** and optional **Picker instructions**),
   checkboxes for **Check immediately after a run succeeds**, **Mark task Done when run succeeds**
   and **Pause if a run fails or waits for approval**, **Save settings**, and a **Recent activity**
   list showing up to 8 recent checks. Configuration and logs are cached in UI state and refreshed
@@ -503,9 +554,9 @@ use.
     description is cut at 2000 characters with a note, and the text scrolls inside the card
     (at most 320 points high) so the buttons stay in view.
   - *Totals.* Cost, tokens, agent runs and runtime against the run's limits (the cost limit is
-    the lower of the project's and the flow's). The cost of a single step is not stored, so
+    the lower of the project's and the flow's; a total without a limit shows its usage alone). The cost of a single step is not stored, so
     only the run's total is shown. A note says when an agent uses a client that does not
-    report its cost, which is then limited by runs and runtime only.
+    report its cost, whose spending a cost limit cannot count.
   - *Steps.* A list with each step, its kind, status, retries used (and allowed, when the
     failure action is retry), finished and total instances, the failure code and the actions.
     Choosing a step shows its log. Without a choice the log is that of the step that is running,

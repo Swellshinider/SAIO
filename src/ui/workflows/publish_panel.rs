@@ -215,12 +215,26 @@ pub(super) fn render_publish(
                 cx.notify();
             }),
         );
+        // What sends work out of the machine stays in view; the rest is behind the icon.
+        let hint_key = format!("workflows.sc.{key}_hint");
+        let hint = loc.text(&hint_key);
+        let visible = matches!(choice, Choice::Push | Choice::Merge);
         col = col.child(
             v_flex()
                 .w_full()
                 .gap(px(2.0))
-                .child(marked(format!("wf-sc-{key}"), check))
-                .child(note(loc.text(&format!("workflows.sc.{key}_hint")), cx)),
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().min_w_0().child(marked(format!("wf-sc-{key}"), check)))
+                        .when(!visible, |row| {
+                            let id = format!("wf-sc-{key}");
+                            row.child(inspector_tabs::info_tip(id, hint.to_owned()))
+                        }),
+                )
+                .when(visible, |col| col.child(note(hint, cx))),
         );
     }
     if earlier_pr && !boxes.push && (boxes.ci || boxes.merge) {
@@ -258,9 +272,10 @@ pub(super) fn render_publish(
                 }
                 menu
             });
-        col = col.child(widgets::field(
-            loc.text("workflows.merge_method").to_owned(),
-            Some(loc.text("workflows.merge_method_hint").to_owned().into()),
+        col = col.child(inspector_tabs::field(
+            "wf-merge-method",
+            loc.text("workflows.merge_method"),
+            Some(loc.text("workflows.merge_method_hint").to_owned()),
             method,
             cx,
         ));
@@ -395,9 +410,10 @@ fn render_instructions(
         },
         cx,
     );
-    col.child(widgets::field(
-        loc.text("workflows.sc.writer").to_owned(),
-        Some(loc.text("workflows.sc.writer_hint").to_owned().into()),
+    col.child(inspector_tabs::field(
+        "wf-sc-writer",
+        loc.text("workflows.sc.writer"),
+        Some(loc.text("workflows.sc.writer_hint").to_owned()),
         picker,
         cx,
     ))

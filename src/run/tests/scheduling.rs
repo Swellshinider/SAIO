@@ -461,7 +461,7 @@ fn rework_notes_are_bounded_in_count_and_in_size() {
     };
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 100,
+            max_agent_runs: Some(100),
             ..Budget::default()
         })
         .unwrap();
@@ -651,9 +651,20 @@ fn a_blocked_test_pipeline_keeps_its_report_and_a_retry_starts_without_it() {
 #[test]
 fn an_agent_is_told_what_the_run_may_still_spend() {
     let mut rig = Rig::new();
+    rig.store()
+        .save_budget(&Budget {
+            max_cost_per_task: Some(10.0),
+            ..Budget::default()
+        })
+        .unwrap();
     let p = worker(rig.store());
     rig.fake.script("a", vec![spent(4.0, 10)]);
-    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &["a"])], vec![]);
+    let settings = FlowSettings {
+        budget_usd: Some(25.0),
+        ..FlowSettings::default()
+    };
+    let nodes = vec![agent("a", &p, &[]), agent("b", &p, &["a"])];
+    let id = rig.start_with(nodes, vec![], settings);
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     let briefed = rig.fake.briefed.lock().unwrap().clone();
     let left = |node: &str| briefed.iter().find(|b| b.0 == node).unwrap().2.unwrap();

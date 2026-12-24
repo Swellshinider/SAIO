@@ -108,7 +108,7 @@ fn choice_flow(rig: &Rig) -> Vec<FlowNode> {
 fn roomy(rig: &Rig) {
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 100,
+            max_agent_runs: Some(100),
             ..Budget::default()
         })
         .unwrap();

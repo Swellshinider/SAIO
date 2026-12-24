@@ -24,12 +24,14 @@ pub enum NodeKind {
     Integration,
     SourceControl,
     DynamicFanout,
+    /// Feeds the workflow with the task the project's picker automation chose.
+    TaskPicker,
     /// Kept for saved workflows and stored runs; the editor does not offer it.
     Join,
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 16] = [
+    pub const ALL: [NodeKind; 17] = [
         Self::Agent,
         Self::HumanApproval,
         Self::TestPipeline,
@@ -45,6 +47,7 @@ impl NodeKind {
         Self::Integration,
         Self::SourceControl,
         Self::DynamicFanout,
+        Self::TaskPicker,
         Self::Join,
     ];
 
@@ -65,6 +68,7 @@ impl NodeKind {
             Self::Integration => "integration",
             Self::SourceControl => "source_control",
             Self::DynamicFanout => "dynamic_fanout",
+            Self::TaskPicker => "task_picker",
             Self::Join => "join",
         }
     }
@@ -233,12 +237,20 @@ pub struct OnFailure {
     pub max_retries: u32,
 }
 
+/// Bounds of the seconds between two automated starts: a schedule trigger and a task picker step.
+pub const INTERVAL_SECONDS: std::ops::RangeInclusive<u32> = 10..=86_400;
+
+fn default_picker_interval() -> u32 {
+    60
+}
+
 fn default_ci_poll_seconds() -> u32 {
     30
 }
 
-fn default_ci_timeout_minutes() -> u32 {
-    30
+/// What a document without the key waits, unlike `NodeConfig::default()`.
+fn default_ci_timeout_minutes() -> Option<u32> {
+    Some(30)
 }
 
 /// Which stage of remote publishing a `SourceControl` step performs.
@@ -312,9 +324,9 @@ pub struct NodeConfig {
     /// Seconds between `gh pr checks` polls while waiting for CI.
     #[serde(default = "default_ci_poll_seconds")]
     pub ci_poll_seconds: u32,
-    /// Maximum minutes to wait for CI checks before timing out.
+    /// Maximum minutes to wait for CI checks before timing out. None: no limit.
     #[serde(default = "default_ci_timeout_minutes")]
-    pub ci_timeout_minutes: u32,
+    pub ci_timeout_minutes: Option<u32>,
     /// Fast-forward the local base branch from the remote after merging the pull request.
     #[serde(default)]
     pub update_base_branch: bool,
@@ -347,6 +359,9 @@ pub struct NodeConfig {
     /// The agent that resolves them. None: the one whose branch conflicted.
     #[serde(default)]
     pub conflict_profile_id: Option<String>,
+    /// Seconds a task picker step waits between checks for an open task.
+    #[serde(default = "default_picker_interval")]
+    pub interval_seconds: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -416,7 +431,7 @@ impl Default for NodeConfig {
             sc_action: SourceControlAction::default(),
             wait_for_ci: false,
             ci_poll_seconds: default_ci_poll_seconds(),
-            ci_timeout_minutes: default_ci_timeout_minutes(),
+            ci_timeout_minutes: None,
             update_base_branch: false,
             condition: ConditionConfig::default(),
             file_output: FileOutputPolicy::default(),
@@ -430,6 +445,7 @@ impl Default for NodeConfig {
             discord: DiscordNodeConfig::default(),
             on_conflict: ConflictPolicy::default(),
             conflict_profile_id: None,
+            interval_seconds: default_picker_interval(),
         }
     }
 }
@@ -479,6 +495,7 @@ pub struct FlowNode {
 }
 
 impl FlowNode {
+    /// Where the stepper starts from an empty timeout.
     pub const DEFAULT_TIMEOUT_SECONDS: u32 = 1800;
 
     pub fn new(id: impl Into<String>, kind: NodeKind) -> Self {
@@ -488,7 +505,7 @@ impl FlowNode {
             profile_id: None,
             depends_on: Vec::new(),
             spawn: Spawn::default(),
-            timeout_seconds: Some(Self::DEFAULT_TIMEOUT_SECONDS),
+            timeout_seconds: None,
             on_failure: OnFailure {
                 action: FailureAction::Block,
                 max_retries: 0,
@@ -522,7 +539,8 @@ pub struct ReworkEdge {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FlowSettings {
     pub max_concurrency: u32,
-    pub budget_usd: f64,
+    /// None: no limit of its own.
+    pub budget_usd: Option<f64>,
     /// 1 to 10.
     pub max_rework_loops: u32,
     pub mode: FlowMode,
@@ -533,7 +551,7 @@ impl Default for FlowSettings {
     fn default() -> Self {
         Self {
             max_concurrency: 6,
-            budget_usd: 25.0,
+            budget_usd: None,
             max_rework_loops: 3,
             mode: FlowMode::Recommended,
             default_on_failure: FailureAction::Block,
@@ -665,6 +683,15 @@ pub fn clamp_position(at: [f32; 2]) -> Option<[f32; 2]> {
 }
 
 /// What the operator edits on a flow: everything but identity and history.
+impl WorkflowDefinition {
+    /// The check interval of the task picker step, when the workflow has one.
+    pub fn picker_seconds(&self) -> Option<u32> {
+        let picker = self.nodes.iter().find(|n| n.kind == NodeKind::TaskPicker)?;
+        let (min, max) = INTERVAL_SECONDS.into_inner();
+        Some(picker.config.interval_seconds.clamp(min, max))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowInput {
     pub name: String,

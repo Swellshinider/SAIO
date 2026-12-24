@@ -307,11 +307,18 @@ fn durations_money_and_times_read_well() {
 fn the_cost_limit_is_the_lower_of_the_project_and_the_flow() {
     let s = seed("runs-limit");
     let mut run = s.ws.store.run("run-seed0").unwrap();
-    run.budget.max_cost_per_task = 10.0;
-    run.flow.settings.budget_usd = 25.0;
-    assert_eq!(cost_limit(&run), 10.0);
-    run.flow.settings.budget_usd = 4.0;
-    assert_eq!(cost_limit(&run), 4.0);
+    run.budget.max_cost_per_task = Some(10.0);
+    run.flow.settings.budget_usd = Some(25.0);
+    assert_eq!(run.cost_limit(), Some(10.0));
+    run.flow.settings.budget_usd = Some(4.0);
+    assert_eq!(run.cost_limit(), Some(4.0));
+    run.budget.max_cost_per_task = Some(5.0);
+    run.flow.settings.budget_usd = None;
+    assert_eq!(run.cost_limit(), Some(5.0));
+    run.budget.max_cost_per_task = None;
+    assert_eq!(run.cost_limit(), None);
+    run.flow.settings.budget_usd = Some(5.0);
+    assert_eq!(run.cost_limit(), Some(5.0));
     assert!(!run.cost_unreported());
     run.profiles[0].model_policy.provider = "codex".into();
     assert!(run.cost_unreported());

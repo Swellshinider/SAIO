@@ -171,8 +171,10 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
     // Multi-dimension budget exhaustion: extending one dimension keeps BudgetExceeded
     // pointing at the remaining exhausted dimension until all exceeded limits are extended.
     let mut over = recovered;
-    over.usage.turns = over.budget.max_turns;
-    over.usage.total_tokens = over.budget.max_total_tokens;
+    over.budget.max_turns = Some(10);
+    over.budget.max_total_tokens = Some(1_000);
+    over.usage.turns = 10;
+    over.usage.total_tokens = 1_000;
     over.budget.exhausted = Some(BudgetDimension::Turns);
     over.status = ThreadStatus::BudgetExceeded;
     store.save_thread(&over).unwrap();
@@ -182,7 +184,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
     assert_eq!(still_over.status, ThreadStatus::BudgetExceeded);
     assert_eq!(still_over.budget.exhausted, Some(BudgetDimension::Tokens));
     assert_eq!(still_over.usage.turns, over.usage.turns);
-    assert_eq!(still_over.budget.max_turns, over.budget.max_turns + 5);
+    assert_eq!(still_over.budget.max_turns, Some(15));
 
     let extended = store
         .extend_thread_budget(&over.id, BudgetDimension::Tokens, 100_000)

@@ -58,7 +58,9 @@ pub(super) fn over(status: RunStatus) -> bool {
 /// Who a node's transitions are recorded as: the runner for its own steps.
 pub(super) fn node_actor(run: &Run, i: usize) -> Actor {
     match run.flow_node(&run.nodes[i].node_id).map(|n| n.kind) {
-        Some(NodeKind::Integration | NodeKind::SourceControl) => Actor::System,
+        Some(NodeKind::Integration | NodeKind::SourceControl | NodeKind::TaskPicker) => {
+            Actor::System
+        }
         _ => Actor::Agent,
     }
 }
@@ -346,14 +348,10 @@ pub(super) fn condition_rework_feedback(run: &Run, node: &FlowNode) -> String {
     }
 }
 
-/// What the run may still spend, when it is above nothing: the cap of a client
-/// that can limit its own cost.
+/// What the run may still spend, when it has a limit and is under it: the cap of a
+/// client that can limit its own cost.
 pub(super) fn budget_left(run: &Run) -> Option<f64> {
-    let limit = run
-        .budget
-        .max_cost_per_task
-        .min(run.flow.settings.budget_usd);
-    let left = limit - run.totals.cost_usd;
+    let left = run.cost_limit()? - run.totals.cost_usd;
     (left.is_finite() && left > 0.0).then_some(left)
 }
 

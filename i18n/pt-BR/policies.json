@@ -2,7 +2,7 @@
   "policies.unsaved": "Alterações não salvas",
   "policies.revert": "Reverter",
   "policies.budget.title": "Orçamento",
-  "policies.budget.hint": "Limites para cada tarefa. Quando o uso atinge o limite de alerta, o SAIO executa a ação escolhida abaixo.",
+  "policies.budget.hint": "Limites para cada tarefa. Quando o uso atinge o limite de alerta, o SAIO executa a ação escolhida abaixo. Deixe um campo vazio para não limitar.",
   "policies.max_cost": "Custo máximo por tarefa (USD)",
   "policies.max_runs": "Máximo de execuções de agente",
   "policies.max_tokens": "Máximo total de tokens",

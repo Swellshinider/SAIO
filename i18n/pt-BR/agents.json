@@ -73,7 +73,6 @@
   "agents.writable_roots": "Pastas graváveis extras (Codex)",
   "agents.writable_roots_hint": "Uma pasta absoluta por linha, escrita com barras normais (/) e sem espaços.",
   "agents.max_questions": "Máximo de perguntas por etapa",
-  "agents.unlimited": "Ilimitado",
   "agents.limits": "Limites",
   "agents.max_turns": "Máximo de turnos",
   "agents.max_runtime": "Tempo máximo de execução (segundos)",

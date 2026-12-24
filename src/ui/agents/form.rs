@@ -80,13 +80,13 @@ fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<S
     };
     let parse_required = |raw: &str| raw.parse::<u32>().ok();
     macro_rules! bind_lim {
-        (optional $inp:ident, $field:ident, $step:expr, $range:expr) => {
-            bind_lim!(@bind $inp, $field, $step, $range, parse_optional, identity, Some)
+        (optional $inp:ident, $field:ident, $start:expr, $step:expr, $range:expr) => {
+            bind_lim!(@bind $inp, $field, $start, $step, $range, parse_optional, identity, Some)
         };
         (required $inp:ident, $field:ident, $step:expr, $range:expr) => {
-            bind_lim!(@bind $inp, $field, $step, $range, parse_required, Some, identity)
+            bind_lim!(@bind $inp, $field, 1, $step, $range, parse_required, Some, identity)
         };
-        (@bind $inp:ident, $field:ident, $step:expr, $range:expr, $parse:expr, $view:expr, $wrap:expr) => {{
+        (@bind $inp:ident, $field:ident, $start:expr, $step:expr, $range:expr, $parse:expr, $view:expr, $wrap:expr) => {{
             subs.push(cx.subscribe_in(
                 &$inp,
                 window,
@@ -110,10 +110,8 @@ fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<S
                 |app, inp, ev: &NumberInputEvent, window, cx| {
                     let NumberInputEvent::Step(action) = *ev;
                     let cur: Option<u32> = ($view)(app.agents_ui.form.limits.$field);
-                    let next = cur.map_or_else(
-                        || ($view)(AgentLimits::default().$field).unwrap_or(1),
-                        |value| widgets::step_u32(value, action, $step, $range),
-                    );
+                    let next =
+                        cur.map_or($start, |value| widgets::step_u32(value, action, $step, $range));
                     app.agents_ui.form.limits.$field = ($wrap)(next);
                     inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
                     cx.notify();
@@ -121,11 +119,11 @@ fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<S
             ));
         }};
     }
-    bind_lim!(optional max_turns, max_turns, 5, 1..=1_000_000);
-    bind_lim!(optional max_runtime, max_runtime_seconds, 60, 1..=1_000_000);
-    bind_lim!(optional max_tool_calls, max_tool_calls, 10, 1..=1_000_000);
+    bind_lim!(optional max_turns, max_turns, 150, 5, 1..=1_000_000);
+    bind_lim!(optional max_runtime, max_runtime_seconds, 1800, 60, 1..=1_000_000);
+    bind_lim!(optional max_tool_calls, max_tool_calls, 200, 10, 1..=1_000_000);
     bind_lim!(required max_instances, max_instances, 1, 1..=1_000_000);
-    bind_lim!(optional max_questions, max_questions, 1, 1..=20);
+    bind_lim!(optional max_questions, max_questions, 3, 1, 1..=20);
 
     app.agents_ui.inputs = Some(FormInputs {
         name,
@@ -154,6 +152,16 @@ pub(super) fn render_form(
     let providers = app.providers().unwrap_or_default();
     let configured_roles = app.roles().unwrap_or_default();
     ensure_form_inputs(app, window, cx);
+    if let Some(inputs) = &app.agents_ui.inputs {
+        for input in [
+            &inputs.max_turns,
+            &inputs.max_runtime,
+            &inputs.max_tool_calls,
+            &inputs.max_questions,
+        ] {
+            widgets::placeholder(input, app.locale.text("common.no_limit"), window, cx);
+        }
+    }
 
     let Some(inputs) = &app.agents_ui.inputs else {
         return div().into_any_element();

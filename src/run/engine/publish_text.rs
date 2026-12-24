@@ -243,7 +243,7 @@ impl Engine {
     fn launch_writer(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
         if self.run_agent_jobs(&run.id) >= concurrency_limit(run)
             || self.agent_jobs() >= run.budget.max_concurrency.max(1) as usize
-            || run.totals.agent_runs >= run.budget.max_agent_runs
+            || run.agent_runs_exhausted()
         {
             return Ok(false);
         }

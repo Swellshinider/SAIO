@@ -153,7 +153,7 @@ fn spending_the_budget_stops_the_run() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_cost_per_task: 5.0,
+            max_cost_per_task: Some(5.0),
             ..Budget::default()
         })
         .unwrap();
@@ -175,7 +175,7 @@ fn what_a_failed_attempt_spent_counts_and_a_retry_can_cross_the_limit() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_cost_per_task: 10.0,
+            max_cost_per_task: Some(10.0),
             ..Budget::default()
         })
         .unwrap();
@@ -236,7 +236,7 @@ fn the_flow_budget_can_only_tighten_the_project_budget() {
     rig.fake.script("a", vec![spent(1.5, 0)]);
     let nodes = chain(&rig);
     let settings = FlowSettings {
-        budget_usd: 1.0,
+        budget_usd: Some(1.0),
         ..FlowSettings::default()
     };
     let id = rig.start_with(nodes, vec![], settings);
@@ -260,7 +260,7 @@ fn the_number_of_agent_runs_is_a_hard_limit_at_launch() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_agent_runs: 1,
+            max_agent_runs: Some(1),
             ..Budget::default()
         })
         .unwrap();
@@ -282,7 +282,7 @@ fn the_threshold_warns_once_and_the_run_continues() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_total_tokens: 100,
+            max_total_tokens: Some(100),
             ..Budget::default()
         })
         .unwrap();
@@ -301,7 +301,7 @@ fn the_threshold_warns_once_and_the_run_continues() {
 #[test]
 fn the_threshold_can_hold_the_run_for_the_operator() {
     let budget = Budget {
-        max_total_tokens: 100,
+        max_total_tokens: Some(100),
         on_threshold: BudgetAction::PauseForApproval,
         ..Budget::default()
     };
@@ -338,7 +338,7 @@ fn the_threshold_can_stop_the_run() {
     let mut rig = Rig::new();
     rig.store()
         .save_budget(&Budget {
-            max_total_tokens: 100,
+            max_total_tokens: Some(100),
             on_threshold: BudgetAction::Stop,
             ..Budget::default()
         })
@@ -352,6 +352,12 @@ fn the_threshold_can_stop_the_run() {
 #[test]
 fn running_out_of_time_stops_the_agents() {
     let mut rig = Rig::new();
+    rig.store()
+        .save_budget(&Budget {
+            max_runtime_minutes: Some(60),
+            ..Budget::default()
+        })
+        .unwrap();
     let p = worker(rig.store());
     rig.fake.script("a", vec![Step::Hang]);
     let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
@@ -359,10 +365,7 @@ fn running_out_of_time_stops_the_agents() {
     assert_eq!(rig.engine.in_flight(), 1);
 
     rig.until(|rig| rig.fake.started() == 1);
-    rig.fake.clock.store(
-        Budget::default().max_runtime_minutes as u64 * 60,
-        Ordering::SeqCst,
-    );
+    rig.fake.clock.store(60 * 60, Ordering::SeqCst);
     rig.engine.handle(Msg::Tick);
     let run = rig.run(&id);
     assert_eq!(run.status, RunStatus::Failed);

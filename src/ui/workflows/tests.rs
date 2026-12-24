@@ -1,3 +1,4 @@
+use super::inspector_tabs::StepTab;
 use super::*;
 use crate::project::{
     self,
@@ -21,6 +22,18 @@ fn flow_input(name: &str, agent_id: &str) -> FlowInput {
 
 fn sample() -> FlowForm {
     FlowForm::from_input(&flow_input("Build", "a1"))
+}
+
+/// Opens a tab of the selected step and draws it.
+fn show(cx: &mut gpui_kit::VisualTestContext, app: &Entity<SaioApp>, tab: StepTab) {
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.workflows_ui.editing.as_mut().unwrap().step_tab = tab;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[test]
@@ -592,7 +605,7 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                ed.selected = Some("review_check".into());
+                ed.selected.only(Some("review_check".into()));
                 ed.step_inputs = None;
             }
             cx.notify();
@@ -601,19 +614,20 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        visual_cx.debug_bounds("wf-step-handoff").is_some(),
-        "step communication card renders for Condition"
-    );
-    assert!(
         visual_cx.debug_bounds("wf-cond-mode").is_some(),
         "Condition mode control renders"
+    );
+    show(visual_cx, &app, StepTab::Data);
+    assert!(
+        visual_cx.debug_bounds("wf-step-handoff").is_some(),
+        "step communication card renders for Condition"
     );
 
     // 3. Select Split plan (DynamicFanout) step -> explanation renders cleanly.
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                ed.selected = Some("split_plan".into());
+                ed.selected.only(Some("split_plan".into()));
                 ed.step_inputs = None;
             }
             cx.notify();
@@ -626,13 +640,15 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
         "Split plan explanation renders"
     );
 
+    show(visual_cx, &app, StepTab::Configure);
+
     // 4. Open Conditional routing (Agent A / Agent B) template and select its AI router Condition.
     let routing = crate::defaults::template_conditional_routing(&agents);
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.workflows_ui.open_template(routing);
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                ed.selected = Some("route".into());
+                ed.selected.only(Some("route".into()));
                 ed.step_inputs = None;
             }
             cx.notify();
@@ -657,7 +673,10 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
     }
     let ids = form.ids();
     visual_cx.update(|_, cx| {
-        app.update(cx, |app, _| app.workflows_ui.open_template(form.to_input()));
+        app.update(cx, |app, _| {
+            app.workflows_ui.open_template(form.to_input());
+            app.workflows_ui.editing.as_mut().unwrap().step_tab = StepTab::Data;
+        });
     });
     for locale in Locale::ALL {
         for id in &ids {
@@ -665,7 +684,7 @@ fn workflow_editor_renders_condition_split_plan_templates_and_no_side_steps_list
                 app.update(cx, |app, cx| {
                     app.locale = locale;
                     let ed = app.workflows_ui.editing.as_mut().unwrap();
-                    ed.selected = Some(id.clone());
+                    ed.selected.only(Some(id.clone()));
                     ed.step_inputs = None;
                     cx.notify();
                 });
@@ -708,14 +727,14 @@ fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() 
     {
         let n = form.nodes.iter_mut().find(|n| n.node.id == sc_id).unwrap();
         n.node.config.ci_poll_seconds = 45;
-        n.node.config.ci_timeout_minutes = 60;
+        n.node.config.ci_timeout_minutes = Some(60);
     }
     let out = form.to_input();
     let saved = out.nodes.iter().find(|n| n.id == sc_id).unwrap();
     assert_eq!(saved.config.sc_action, SourceControlAction::WaitCiAndMerge);
     assert!(saved.config.wait_for_ci);
     assert_eq!(saved.config.ci_poll_seconds, 45);
-    assert_eq!(saved.config.ci_timeout_minutes, 60);
+    assert_eq!(saved.config.ci_timeout_minutes, Some(60));
     assert!(saved.config.update_base_branch);
 
     check(&mut form, Choice::Pr, true);
@@ -743,10 +762,8 @@ fn source_control_action_switching_and_to_input_preserve_ci_and_sync_settings() 
         saved_join.config.ci_poll_seconds,
         NodeConfig::default().ci_poll_seconds
     );
-    assert_eq!(
-        saved_join.config.ci_timeout_minutes,
-        NodeConfig::default().ci_timeout_minutes
-    );
+    // Kept as stored: only the CI wait reads it.
+    assert_eq!(saved_join.config.ci_timeout_minutes, Some(60));
 }
 
 #[gpui_kit::test]
@@ -819,7 +836,7 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
             app.global_view = crate::app::GlobalView::Workflows;
             app.workflows_ui.open_template(tpl);
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                ed.selected = Some("open_pr".into());
+                ed.selected.only(Some("open_pr".into()));
                 ed.step_inputs = None;
             }
             cx.notify();
@@ -831,14 +848,17 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
     assert!(visual_cx.debug_bounds("wf-sc-pr").is_some());
     assert!(visual_cx.debug_bounds("wf-step-ci-poll").is_none());
     assert!(visual_cx.debug_bounds("wf-step-merge-method").is_none());
-    // Force push is under Advanced.
+    // Force push is in the Execution tab.
     assert!(visual_cx.debug_bounds("wf-step-force-push").is_none());
+    show(visual_cx, &app, StepTab::Execution);
+    assert!(visual_cx.debug_bounds("wf-step-force-push").is_some());
+    show(visual_cx, &app, StepTab::Configure);
 
     // Switch selection to `ci_merge` (`WaitCiAndMerge` with `wait_for_ci = true`).
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                ed.selected = Some("ci_merge".into());
+                ed.selected.only(Some("ci_merge".into()));
                 ed.step_inputs = None;
             }
             cx.notify();
@@ -852,6 +872,8 @@ fn workflow_editor_renders_autonomous_pr_ci_template_and_split_source_control_in
     assert!(visual_cx.debug_bounds("wf-sc-update_base").is_some());
     // It commits nothing, so it asks neither for text nor about conflicts.
     assert!(visual_cx.debug_bounds("wf-sc-instructions").is_none());
+    show(visual_cx, &app, StepTab::Execution);
+    assert!(visual_cx.debug_bounds("wf-step-execution").is_some());
     assert!(visual_cx.debug_bounds("wf-conflict-ask").is_none());
 }
 
@@ -954,7 +976,7 @@ fn escape_dismisses_step_picker_clears_query_and_restores_canvas_focus(cx: &mut 
     let before = steps(visual_cx);
     app.update(visual_cx, |app, _| {
         let ed = app.workflows_ui.editing.as_mut().unwrap();
-        ed.selected = Some(ed.form.nodes[0].node.id.clone());
+        ed.selected.only(Some(ed.form.nodes[0].node.id.clone()));
     });
     visual_cx.simulate_keystrokes("delete");
     assert_eq!(steps(visual_cx), before - 1);

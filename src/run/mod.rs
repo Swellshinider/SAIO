@@ -446,8 +446,9 @@ pub trait Backend: Send + Sync {
     fn execute_action(
         &self,
         job: &nodes::ActionJob,
+        cancel: &AtomicBool,
     ) -> std::result::Result<nodes::ActionResult, Failure> {
-        nodes::execute_action_os(job)
+        nodes::execute_action_os(job, cancel)
     }
     /// A clock that only moves forward, for the runtime budget.
     fn seconds(&self) -> u64 {
@@ -555,12 +556,20 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum RunTaskSource {
     Existing(String),
+    /// A task the picker chose: admitted only while it is still open.
+    Claim(String),
     Create(TaskInput),
     /// Ad-hoc or triggered execution without creating or linking a task.
     None {
         inputs: std::collections::BTreeMap<String, serde_json::Value>,
         trigger: RunTriggerMeta,
     },
+}
+
+impl From<&String> for RunTaskSource {
+    fn from(task_id: &String) -> Self {
+        Self::Existing(task_id.clone())
+    }
 }
 
 /// Optional thread that owns an embedded `ThreadItemKind::RunCard` for a newly started run.
@@ -587,6 +596,8 @@ pub enum Notice {
     /// The persistent run queue changed (enqueued, cancelled, drained or paused).
     QueueChanged,
     Failed(Error),
+    /// A `RunTaskSource::Claim` start was refused, so the picker's task has no run.
+    ClaimRefused(Error),
 }
 
 pub enum Msg {
@@ -789,14 +800,15 @@ impl Runner {
         let _ = self.tx.send(msg);
     }
 
-    /// Starts a run of `flow_id` on `task_id` without blocking the caller: `prepare`
+    /// Starts a run of `flow_id` on `task` without blocking the caller: `prepare`
     /// waits on Git, so it runs on its own thread with its own connection. A run it
-    /// makes is begun, and a refusal arrives as `Notice::Failed` with the code. Only one
+    /// makes is begun, and a refusal arrives as `Notice::Failed` with the code
+    /// (`Notice::ClaimRefused` for a `RunTaskSource::Claim`). Only one
     /// start prepares at a time, and a second is refused with `run_active`. A start that
     /// panics reports `invalid_state`, and one that finishes while the runner is being
     /// dropped leaves its run `interrupted` instead of beginning it.
-    pub fn start(&self, task_id: &str, flow_id: &str) -> Result<()> {
-        self.start_for_thread(RunTaskSource::Existing(task_id.to_owned()), flow_id, None)
+    pub fn start(&self, task: impl Into<RunTaskSource>, flow_id: &str) -> Result<()> {
+        self.start_for_thread(task.into(), flow_id, None)
     }
 
     /// Starts a run of `flow_id` on `task`, optionally linking and embedding a
@@ -820,6 +832,7 @@ impl Runner {
             return Err(Error::Validation("run_active"));
         }
         let guard = Starting(self.starting.clone());
+        let claim = matches!(task, RunTaskSource::Claim(_));
         let (database, app_db) = (self.database.clone(), self.app_db.clone());
         let backend = self.backend.clone();
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
@@ -875,7 +888,11 @@ impl Runner {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    let _ = notices.send(Notice::Failed(error));
+                    let _ = notices.send(if claim {
+                        Notice::ClaimRefused(error)
+                    } else {
+                        Notice::Failed(error)
+                    });
                 }
             }
         });
@@ -896,6 +913,12 @@ impl Runner {
         let backend = self.backend.clone();
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
         let closing = self.closing.clone();
+        // A workflow with a task picker step takes no taskless run: a trigger on one reports
+        // nothing, or it would at every firing.
+        let triggered = matches!(
+            &req.task,
+            RunTaskSource::None { trigger, .. } if trigger.kind != RunTriggerKind::Manual
+        );
         let handle = std::thread::spawn(move || {
             struct Dec(Arc<AtomicUsize>);
             impl Drop for Dec {
@@ -951,6 +974,7 @@ impl Runner {
                     let _ = notices.send(Notice::QueueChanged);
                 }
                 Ok(None) => {}
+                Err(error) if triggered && error.code() == "task_required" => {}
                 Err(error) => {
                     let _ = notices.send(Notice::Failed(error));
                 }
@@ -963,6 +987,21 @@ impl Runner {
         reqs.retain(|h| !h.is_finished());
         reqs.push(handle);
         Ok(())
+    }
+
+    /// Starts what a project trigger fired, queued when the project is busy.
+    pub fn start_trigger(&self, fired: triggers::FiredTrigger) -> Result<()> {
+        self.start_request(StartRequest {
+            flow_id: fired.flow_id,
+            flow_version: None,
+            task: RunTaskSource::None {
+                inputs: fired.inputs,
+                trigger: fired.meta,
+            },
+            thread_target: None,
+            queue_if_full: true,
+            from_queue_id: None,
+        })
     }
 
     /// A start is still preparing its run, so the run is not in the store yet.

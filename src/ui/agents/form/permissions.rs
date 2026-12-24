@@ -291,7 +291,6 @@ pub(super) fn render_permissions(
 }
 
 fn render_limits(locale: Locale, inputs: &FormInputs, wide: bool, cx: &App) -> Div {
-    let unlimited = locale.text("agents.unlimited").to_owned();
     v_flex()
         .w_full()
         .gap(px(12.0))
@@ -302,17 +301,13 @@ fn render_limits(locale: Locale, inputs: &FormInputs, wide: bool, cx: &App) -> D
             widgets::field(
                 locale.text("agents.max_turns").to_owned(),
                 None,
-                NumberInput::new(&inputs.max_turns)
-                    .placeholder(unlimited.clone())
-                    .small(),
+                NumberInput::new(&inputs.max_turns).small(),
                 cx,
             ),
             widgets::field(
                 locale.text("agents.max_runtime").to_owned(),
                 None,
-                NumberInput::new(&inputs.max_runtime)
-                    .placeholder(unlimited.clone())
-                    .small(),
+                NumberInput::new(&inputs.max_runtime).small(),
                 cx,
             ),
         ))
@@ -321,9 +316,7 @@ fn render_limits(locale: Locale, inputs: &FormInputs, wide: bool, cx: &App) -> D
             widgets::field(
                 locale.text("agents.max_tool_calls").to_owned(),
                 None,
-                NumberInput::new(&inputs.max_tool_calls)
-                    .placeholder(unlimited.clone())
-                    .small(),
+                NumberInput::new(&inputs.max_tool_calls).small(),
                 cx,
             ),
             widgets::field(
@@ -336,9 +329,7 @@ fn render_limits(locale: Locale, inputs: &FormInputs, wide: bool, cx: &App) -> D
         .child(widgets::field(
             locale.text("agents.max_questions").to_owned(),
             None,
-            NumberInput::new(&inputs.max_questions)
-                .placeholder(unlimited)
-                .small(),
+            NumberInput::new(&inputs.max_questions).small(),
             cx,
         ))
 }

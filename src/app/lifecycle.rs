@@ -246,7 +246,7 @@ impl SaioApp {
         self.quit != Quit::Idle || self.project_close.is_some()
     }
 
-    pub(super) fn modal_active(&self) -> bool {
+    pub(crate) fn modal_active(&self) -> bool {
         self.close_guard_active() || self.modal_focus.is_some()
     }
 

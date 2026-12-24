@@ -11,7 +11,7 @@ pub(super) struct NodeRenderCtx<'a> {
     pub(super) zoom: f32,
     pub(super) pan: Pt,
     pub(super) dark: bool,
-    pub(super) selected_id: Option<&'a str>,
+    pub(super) selected: &'a std::collections::BTreeSet<String>,
     pub(super) hovered_id: Option<&'a str>,
     pub(super) connecting: Option<&'a str>,
     pub(super) connecting_port: Port,
@@ -60,7 +60,7 @@ pub(super) fn render_nodes(
         let w = rect.width() * zoom;
         let h = rect.height() * zoom;
         let (in_l, in_r, in_t, in_b) = shapes::content_insets(meta.kind);
-        let is_selected = ctx.selected_id == Some(meta.id.as_str());
+        let is_selected = ctx.selected.contains(&meta.id);
         let is_hovered = ctx.hovered_id == Some(meta.id.as_str());
         let is_snap = ctx.snap_target == Some(meta.id.as_str());
         let is_connecting_from = ctx.connecting == Some(meta.id.as_str());
@@ -367,6 +367,8 @@ pub(super) fn render_nodes(
         let hit_rect = rect;
         let app_ctx = cx.entity().clone();
         let remove_label = loc.text("workflows.remove_step").to_owned();
+        let copy_label = loc.text("common.copy").to_owned();
+        let delete_label = loc.text("common.delete").to_owned();
         let fh_card = ctx.focus_handle.clone();
 
         let card_el = div()
@@ -395,31 +397,45 @@ pub(super) fn render_nodes(
                     cx.stop_propagation();
                     window.focus(&fh_card, cx);
                     super::picker::set_picker_open(ed, false, window, cx);
-                    let pos = ed.form.layout.get(&id_card).copied().unwrap_or([0.0, 0.0]);
-                    ed.selected = Some(id_card.clone());
-                    ed.canvas.edge = None;
-                    ed.canvas.drag = Some(DragMode::Node {
-                        id: id_card.clone(),
-                        offset: Pt::new(scene_pt.x - pos[0], scene_pt.y - pos[1]),
-                    });
+                    let toggle =
+                        ev.modifiers.shift || ev.modifiers.control || ev.modifiers.platform;
+                    ed.press_step(&id_card, scene_pt, toggle);
                     cx.notify();
                 }),
             )
-            .context_menu(move |menu, _, _| {
-                let h = app_ctx.clone();
-                let id = id_ctx.clone();
+            .context_menu(move |menu, _, cx| {
+                let (h, copy) = (app_ctx.clone(), app_ctx.clone());
+                let (id, copy_id) = (id_ctx.clone(), id_ctx.clone());
+                let selection = app_ctx.read(cx).workflows_ui.editing.as_ref();
+                let group =
+                    selection.is_some_and(|ed| ed.selected.len() > 1 && ed.selected.contains(&id));
                 menu.item(
-                    PopupMenuItem::new(remove_label.clone())
-                        .icon(theme::icon::TRASH)
-                        .danger()
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
-                                    remove_step_from_ed(ed, &id);
-                                    cx.notify();
-                                }
+                    PopupMenuItem::new(copy_label.clone())
+                        .icon(theme::icon::COPY)
+                        .on_click(move |_, window, cx| {
+                            copy.update(cx, |app, cx| {
+                                app.workflows_ui.copy_steps(Some(&copy_id));
+                                app.workflows_ui.focus_canvas(window, cx);
+                                cx.notify();
                             });
                         }),
+                )
+                .item(
+                    PopupMenuItem::new(if group {
+                        delete_label.clone()
+                    } else {
+                        remove_label.clone()
+                    })
+                    .icon(theme::icon::TRASH)
+                    .danger()
+                    .on_click(move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                                ed.remove_from_menu(&id);
+                                cx.notify();
+                            }
+                        });
+                    }),
                 )
             })
             .child(inner)
@@ -442,23 +458,25 @@ pub(super) fn render_nodes(
                 )
             })
             // Left input port aligned to the shape's actual edge.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(in_x - port_r))
-                    .top(px(in_y - port_r))
-                    .size(px(port_r * 2.0))
-                    .rounded_full()
-                    .bg(if is_snap { accent } else { s.surface })
-                    .border_2()
-                    .border_color(if is_snap {
-                        s.accent_text
-                    } else if is_hovered || is_selected {
-                        accent
-                    } else {
-                        s.secondary
-                    }),
-            )
+            .when(meta.kind != NodeKind::TaskPicker, |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .left(px(in_x - port_r))
+                        .top(px(in_y - port_r))
+                        .size(px(port_r * 2.0))
+                        .rounded_full()
+                        .bg(if is_snap { accent } else { s.surface })
+                        .border_2()
+                        .border_color(if is_snap {
+                            s.accent_text
+                        } else if is_hovered || is_selected {
+                            accent
+                        } else {
+                            s.secondary
+                        }),
+                )
+            })
             .children(meta.ports.iter().enumerate().map(|(n, out)| {
                 let from_here = is_connecting_from && ctx.connecting_port == out.port;
                 let at = exit_point(meta.kind, rect, out.below);

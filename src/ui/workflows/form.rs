@@ -169,11 +169,9 @@ impl FlowForm {
                     } else {
                         NodeConfig::default().ci_poll_seconds
                     },
-                    ci_timeout_minutes: if publishes {
-                        node.config.ci_timeout_minutes
-                    } else {
-                        NodeConfig::default().ci_timeout_minutes
-                    },
+                    // Kept for every kind: earlier records hold 30 where the default is none,
+                    // and replacing it would make saving an unchanged workflow a new version.
+                    ci_timeout_minutes: node.config.ci_timeout_minutes,
                     update_base_branch: publishes && node.config.update_base_branch,
                     file_output: node.config.file_output,
                     prompt_template: node.config.prompt_template.clone(),
@@ -193,6 +191,11 @@ impl FlowForm {
                         Default::default()
                     },
                     conflict_profile_id: node.config.conflict_profile_id.clone(),
+                    interval_seconds: if node.kind == NodeKind::TaskPicker {
+                        node.config.interval_seconds
+                    } else {
+                        NodeConfig::default().interval_seconds
+                    },
                     expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
@@ -270,12 +273,7 @@ impl FlowForm {
             }
         };
         for form in &mut self.nodes {
-            form.node.depends_on.iter_mut().for_each(swap);
-            for branch in &mut form.node.config.condition.branches {
-                swap(&mut branch.target);
-            }
-            swap(&mut form.node.config.loop_cfg.target_node);
-            rename_in_config(&mut form.node.config, &old, new_id);
+            rename_refs(&mut form.node, &old, new_id);
         }
         for edge in &mut self.edges {
             swap(&mut edge.from);
@@ -316,8 +314,46 @@ impl FlowForm {
         true
     }
 
+    /// The task picker step starts the workflow: nothing leads into it.
+    pub(super) fn is_picker(&self, id: &str) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.node.id == id && n.node.kind == NodeKind::TaskPicker)
+    }
+
+    /// The steps an arrow may lead to.
+    pub(super) fn targets(&self) -> Vec<String> {
+        let mut ids = self.ids();
+        ids.retain(|id| !self.is_picker(id));
+        ids
+    }
+
+    /// Drops what a step turned into a task picker may no longer have: ways into it and settings
+    /// the inspector no longer shows.
+    pub(super) fn make_picker(&mut self, id: &str) {
+        for form in &mut self.nodes {
+            let node = &mut form.node;
+            if node.id == id {
+                node.depends_on.clear();
+                node.approval_required = false;
+                node.timeout_seconds = None;
+                node.config.prompt_template.clear();
+            }
+            for branch in &mut node.config.condition.branches {
+                if branch.target == id {
+                    branch.target.clear();
+                }
+            }
+            if node.config.loop_cfg.target_node == id {
+                node.config.loop_cfg.target_node.clear();
+            }
+        }
+        self.edges.retain(|edge| edge.to != id);
+    }
+
     pub(super) fn connect(&mut self, from: &str, to: &str) -> bool {
         if from == to
+            || self.is_picker(to)
             || !self.nodes.iter().any(|n| n.node.id == from)
             || !self.nodes.iter().any(|n| n.node.id == to)
         {
@@ -349,7 +385,7 @@ impl FlowForm {
     /// Connects the `port` of the step `from` to the step `to`.
     pub(super) fn connect_port(&mut self, from: &str, port: Port, to: &str) -> bool {
         let known = |id: &str| self.nodes.iter().any(|n| n.node.id == id);
-        if from == to || !known(from) || !known(to) {
+        if from == to || self.is_picker(to) || !known(from) || !known(to) {
             return false;
         }
         match port {
@@ -381,6 +417,9 @@ impl FlowForm {
 
     /// Makes `to` the first step the loop `id` repeats, in place of the one before it.
     fn set_loop_target(&mut self, id: &str, to: &str) -> bool {
+        if self.is_picker(to) {
+            return false;
+        }
         let Some(target) = self.loop_target(id) else {
             return false;
         };
@@ -575,6 +614,9 @@ impl FlowForm {
         branch_idx: usize,
         new_target: String,
     ) -> bool {
+        if self.is_picker(&new_target) {
+            return false;
+        }
         let ancestors = handoff::form_ancestors(self, cond_id);
         let Some(pos) = self
             .nodes
@@ -834,7 +876,12 @@ impl FlowForm {
     }
 
     pub(super) fn add_edge(&mut self) {
-        if let (Some(first), Some(last)) = (self.nodes.first(), self.nodes.last()) {
+        let mut steps = self
+            .nodes
+            .iter()
+            .filter(|n| n.node.kind != NodeKind::TaskPicker);
+        // A way back needs two steps: one leading to itself is an error.
+        if let (Some(first), Some(last)) = (steps.next(), steps.next_back()) {
             self.edges.push(ReworkEdge {
                 from: last.node.id.clone(),
                 to: first.node.id.clone(),
@@ -868,8 +915,21 @@ pub(super) fn default_condition_config(loc: Option<Locale>) -> ConditionConfig {
     }
 }
 
+/// Makes `node` point at the step `new` wherever it pointed at the step `old`.
+pub(super) fn rename_refs(node: &mut FlowNode, old: &str, new: &str) {
+    let targets = node.config.condition.branches.iter_mut();
+    for id in (node.depends_on.iter_mut())
+        .chain(targets.map(|b| &mut b.target))
+        .chain([&mut node.config.loop_cfg.target_node])
+        .filter(|id| *id == old)
+    {
+        new.clone_into(id);
+    }
+    rename_in_config(&mut node.config, old, new);
+}
+
 /// Every text of a step's configuration that may read the data of another step.
-fn rename_in_config(config: &mut NodeConfig, old: &str, new: &str) {
+pub(super) fn rename_in_config(config: &mut NodeConfig, old: &str, new: &str) {
     let templates = [
         &mut config.prompt_template,
         &mut config.file.path,
