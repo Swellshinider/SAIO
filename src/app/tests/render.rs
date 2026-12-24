@@ -433,7 +433,7 @@ fn titlebar_controls_handle_clicks_and_restore_shortcut_focus(cx: &mut TestAppCo
     visual_cx.run_until_parked();
     assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
 
-    // TitleBar fleet status pill must jump directly to Runs when attention is pending.
+    // TitleBar fleet status pill must jump directly to the run when attention is pending.
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.projects[0].tab = Tab::Tasks;

@@ -454,13 +454,11 @@ mod tests {
                     app.update(cx, |app, cx| {
                         app.set_theme(preference, Some(window), cx);
                         app.locale = locale;
-                        app.projects[0].tab = crate::app::Tab::Runs;
-                        let runs = &mut app.projects[0].screens.runs;
-                        runs.selected = Some(run.id.clone());
-                        runs.node = Some("a".into());
-                        runs.tab = Tab::Agent;
-                        runs.folds.clear();
-                        runs.stale = true;
+                        app.inspector_open = false;
+                        app.projects[0].screens.runs.folds.clear();
+                        app.open_run(app.projects[0].root.clone(), run.id.clone(), cx);
+                        app.projects[0].screens.runs.pick_step("a");
+                        app.projects[0].screens.threads.open_activity(&run.id);
                         cx.notify();
                     });
                 });

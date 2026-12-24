@@ -172,8 +172,14 @@ mod runner_tests {
         runner
             .notices()
             .filter_map(|n| match n {
-                Notice::Failed(error) | Notice::ClaimRefused(error) => Some(error.code()),
-                Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
+                Notice::Failed(error)
+                | Notice::BackgroundFailed(error)
+                | Notice::ClaimRefused(error) => Some(error.code()),
+                Notice::Changed(_)
+                | Notice::Started(_)
+                | Notice::ThreadRunStarted { .. }
+                | Notice::StartQueued
+                | Notice::QueueChanged => None,
             })
             .collect()
     }

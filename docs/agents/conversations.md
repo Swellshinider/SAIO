@@ -4,9 +4,9 @@ The main view is a multi-turn conversation with a native agent. A project can ha
 threads (shown as conversations), with or without tasks. The operator follows streaming
 messages, tool activity, changes and usage in the thread, and approves individual effects there.
 
-A workflow runs on the workflow engine as an orchestrated [run](runner.md). Runs started from a
-thread are also available in Runs, with the same approvals and questions in both views, and the
-next chat turn sees a bounded, redacted summary of their results.
+A workflow runs on the workflow engine as an orchestrated [run](runner.md). Every run is
+[followed and controlled in a conversation](desktop-app.md#following-a-run), and the next chat
+turn sees a bounded, redacted summary of its results.
 
 The [interactive sessions](../security/sessions.md#interactive-sessions) rules cover client
 verification and live permissions.
@@ -57,14 +57,13 @@ Opening a thread shows:
   and fenced code blocks with Copy, and no HTML, images or clickable links, see [safe
   Markdown](../security.md#safe-markdown) — plus plain-text tool calls, file diffs, one-time
   inline approvals with policy denial reasons, inline plan approval cards, live embedded workflow
-  run cards synced with Runs for status, approvals, agent questions, cancel and resume, errors,
-  turn usage and budget-limit extension).
+  [run cards](desktop-app.md#following-a-run) for status, approvals, agent questions, run
+  actions and errors, turn usage and budget-limit extension).
 
 A run card of a succeeded run shows the result below its steps: each agent step's summary, or a
 review's verdict and findings, as plain text. The card marks truncated results. A turn stopped
 before the client reported any usage reads "usage not reported": what it spent is unknown and not
-counted against the budget. A run card offers no approval of a conflict resolution: it opens the
-run, which shows what the agent changed.
+counted against the budget.
 
 Consecutive reasoning and tool calls within a turn share one expandable activity line between
 messages. It shows **Thinking…** while active, then counts of reads, searches, edits, commands
@@ -81,7 +80,8 @@ Opening a thread with an active turn shows its latest output. New output is foll
 stream is scrolled to the end; scrolling up keeps the reading position.
 
 A collapsible right-hand Inspector shows conversation metadata, any linked task with a jump to
-Tasks, and budget meters.
+Tasks, and budget meters. A conversation with a run card also has a
+[**Run** tab](desktop-app.md#following-a-run).
 
 ## Composer
 
@@ -156,6 +156,8 @@ refuses with `base_branch_unknown`.
 The Inspector shows its branch, base commit and folder. The workspace tooltip explains that
 uncommitted changes in the project are not included.
 
+The conversation made for a run of a project without Git is always `Local`.
+
 A `Local` thread works in the project checkout itself and has no branch of its own. One
 `Local` turn runs at a time per project, because they share the checkout.
 
@@ -222,7 +224,8 @@ delete its branch: left unchecked, the worktree is committed to the branch like 
 the branch stays; checked, the folder is removed without saving and the branch is deleted with
 `git branch -D`, losing any unmerged work. If Git cannot save or remove the worktree
 (`commit_failed`, `worktree_busy`) or delete the branch, the conversation is kept. An active
-conversation refuses with `thread_active`.
+conversation refuses with `thread_active`. When a run shown in the conversation has not finished,
+the dialog says that deleting does not stop it.
 
 ## Run results in chat
 
@@ -257,8 +260,7 @@ it is delimited as untrusted data.
 - Push and Open pull request are separate jobs bound to the thread, branch and head, run at the
   operator's click. A head that moves before the remote call withdraws the job. Each checks for
   an existing effect, push is never forced, and neither job blocks the supervisor or UI thread.
-- The same run appears in the thread and in Runs. Approvals and answers in either view
-  update that run and appear in both views.
+- A run card reads the stored run, so it shows the same state as the Automations list.
 - The turn after a hosted run carries its bounded, redacted results as untrusted data, within
   the [limits](../security/sessions.md#run-results-in-chat), only for runs finished since the
   last turn (or the newest ones in a new session), and each run in progress adds one status

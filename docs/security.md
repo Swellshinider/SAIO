@@ -81,7 +81,7 @@ listed here or in a table linked here.
 ## Safe Markdown
 
 Agent messages and expanded reasoning summaries in conversations (`ThreadItemKind::AgentMessage`,
-`ThreadItemKind::Reasoning`) and in the Runs Agent view (`Entry::Text`, `Entry::Thinking`), the
+`ThreadItemKind::Reasoning`) and in a run card's activity (`Entry::Text`, `Entry::Thinking`), the
 Skills preview and release notes render through SAIO's own Markdown parser and GPUI renderer,
 `src/ui/markdown.rs`. A general Markdown widget with HTML, image or link handlers could open
 URLs, read local paths or run HTML from untrusted text, so the renderer enforces these rules by

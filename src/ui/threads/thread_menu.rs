@@ -32,6 +32,10 @@ fn ask_delete(app: &mut SaioApp, root: &Path, thread_id: &str, cx: &mut Context<
         thread_id: thread.id.clone(),
         title: display_title(thread, locale),
         branch: thread.worktree_branch.clone(),
+        live_run: state
+            .cached_runs
+            .values()
+            .any(|(run, _)| runs::can_cancel(run)),
     });
     state.confirm_archive = false;
     state.delete_branch = false;
@@ -55,6 +59,7 @@ pub(crate) fn render_confirm(
     render_delete_confirm(app, index, cx)
         .or_else(|| render_archive_confirm(app, index, cx))
         .or_else(|| run_card::render_confirm(app, index, cx))
+        .or_else(|| runs::render_conflict_confirm(app, index, cx))
         .or_else(|| changes::render_confirm(app, index, cx))
 }
 
@@ -89,7 +94,14 @@ fn render_delete_confirm(
     let ask = Confirm {
         id: "thread-delete",
         title: locale.text("threads.delete").to_owned(),
-        prompt: locale.text("threads.delete.prompt").to_owned(),
+        prompt: match target.live_run {
+            false => locale.text("threads.delete.prompt").to_owned(),
+            true => format!(
+                "{} {}",
+                locale.text("threads.delete.prompt"),
+                locale.text("threads.delete.live_run")
+            ),
+        },
         subject: Some(target.title.clone()),
         extra,
         back: locale.text("common.cancel").to_owned(),

@@ -1,4 +1,4 @@
-//! The revision form for workflow gates, in Runs and in conversation run cards.
+//! The revision form for workflow gates, in conversation run cards.
 
 use crate::theme::px;
 use std::collections::HashMap;
@@ -429,40 +429,6 @@ mod tests {
                         visual_cx.debug_bounds("plan-request-changes").is_some(),
                         "embedded Run exposes revision on pending and rejected gates"
                     );
-                    for inspector_open in [false, true] {
-                        for center_tab in 0..4 {
-                            visual_cx.update(|_, cx| {
-                                app.update(cx, |app, cx| {
-                                    app.inspector_open = inspector_open;
-                                    app.projects[0].tab = crate::app::Tab::Runs;
-                                    app.projects[0].screens.runs.select_run(run.id.clone());
-                                    app.projects[0]
-                                        .screens
-                                        .runs
-                                        .set_center_tab_for_test(center_tab);
-                                    cx.notify();
-                                })
-                            });
-                            visual_cx.run_until_parked();
-                            visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-                            assert!(
-                                visual_cx.debug_bounds("plan-request-changes").is_some(),
-                                "every Runs view exposes revision on pending and rejected gates"
-                            );
-                            if blocked {
-                                assert!(visual_cx.debug_bounds("rejected-gate-retry").is_some());
-                            }
-                            if inspector_open || center_tab == 1 {
-                                assert!(visual_cx.debug_bounds("runs-gate-hint").is_some());
-                            }
-                        }
-                    }
-                    visual_cx.update(|_, cx| {
-                        app.update(cx, |app, _| {
-                            app.inspector_open = false;
-                            app.projects[0].tab = crate::app::Tab::Threads;
-                        })
-                    });
                 }
             }
         }
@@ -496,6 +462,18 @@ mod tests {
                 assert!(state.drafts.is_empty(), "a moved gate clears the old draft");
             })
         });
+
+        // The step's activity says where the decision is taken, while there is one to take.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.open_run(app.projects[0].root.clone(), run.id.clone(), cx);
+                app.projects[0].screens.runs.pick_step("gate");
+                app.projects[0].screens.threads.open_activity(&run.id);
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual_cx.debug_bounds("runs-gate-hint").is_some());
 
         // A cancelled run, with a rejected gate and a rejected step that is not a gate.
         let mut ended = run.clone();
@@ -552,18 +530,6 @@ mod tests {
             shown.is_some_and(|b| b.size.height > px(30.0)),
             "the card shows what the run answered"
         );
-        visual_cx.update(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.projects[0].tab = crate::app::Tab::Runs;
-                let runs = &mut app.projects[0].screens.runs;
-                runs.select_run(run.id.clone());
-                runs.select_node_for_test("gate");
-                runs.set_center_tab_for_test(1);
-                cx.notify();
-            })
-        });
-        visual_cx.run_until_parked();
-        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
             visual_cx.debug_bounds("runs-gate-hint").is_none(),
             "an ended run has no actions to point at"

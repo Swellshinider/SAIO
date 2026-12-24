@@ -1,4 +1,4 @@
-//! What the Runs card and the task picker step share: the pick menus and saving one setting.
+//! What the settings form and the task picker step share: the pick menus and saving one setting.
 
 use super::*;
 
@@ -17,7 +17,7 @@ impl UiState {
     }
 }
 
-/// Applies one change to the stored settings and tells the worker. The Runs card's unsaved edits
+/// Applies one change to the stored settings and tells the worker. The settings form's unsaved edits
 /// stay unsaved.
 pub(in crate::ui) fn update_config(
     app: &mut SaioApp,

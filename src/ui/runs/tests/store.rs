@@ -1,4 +1,4 @@
-//! The store the screen reads, stale lists and flags, damaged records and many runs.
+//! The store the screens read, stale lists and refused starts.
 
 use super::*;
 
@@ -88,40 +88,58 @@ fn a_project_with_an_unreadable_run_still_interrupts_the_others_when_it_opens() 
 // ---- Stale lists -------------------------------------------------------------------
 
 #[test]
-fn the_start_form_is_read_again_when_the_screen_is_entered() {
+fn the_start_form_is_read_again_after_a_change() {
     let s = seeded("runs-entered", one_agent);
-    let store = &s.ws.store;
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-    step(&mut state, &mut cx);
-    assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
+    let load = || start_dialog::load_options(&s.ws.store, Some(&s.app_store)).unwrap();
+    let mut state = State {
+        start: Some(load()),
+        ..State::default()
+    };
+    state.entered();
+    assert!(state.start.is_none());
 
-    let app_store = &s.app_store;
-    let flow = app_store.flow(&s.flow).unwrap();
+    let flow = s.app_store.flow(&s.flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
     fan.depends_on = vec!["a".into()];
     input.nodes.push(fan);
-    app_store.save_flow(&s.flow, input).unwrap();
-    step(&mut state, &mut cx);
-    assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
-    state.entered();
-    step(&mut state, &mut cx);
-    let data = state.data.as_ref().unwrap();
-    assert_eq!((data.flows.len(), data.hidden_flows), (0, 1));
+    s.app_store.save_flow(&s.flow, input).unwrap();
+    let options = load();
+    assert_eq!((options.flows.len(), options.hidden), (0, 1));
+}
 
-    let mut input = FlowInput::from_definition(&app_store.flow(&s.flow).unwrap());
-    input.nodes.pop();
-    app_store.save_flow(&s.flow, input).unwrap();
-    let extra = store
-        .create_task(crate::store::tests::task_input("Second"))
+#[test]
+fn a_read_that_fails_is_said_once_and_tried_again_later() {
+    let s = seed("runs-unreadable");
+    // An event that is not UTF-8 fails the whole read, unlike one that is merely damaged.
+    let db = rusqlite::Connection::open(crate::project::db_path(&s.dir.0)).unwrap();
+    // {"run_id":"run-seed1","x":"?"} with a byte that is no character.
+    db.execute_batch(
+        "INSERT INTO docs (kind, id, data) VALUES ('run_event', 'alien', CAST(
+         X'7B2272756E5F6964223A2272756E2D7365656431222C2278223A22FF227D' AS TEXT))",
+    )
+    .unwrap();
+    let mut state = State {
+        selected: Some("run-seed1".into()),
+        ..State::default()
+    };
+    let mut toasts = Toasts::default();
+    for _ in 0..30 {
+        state.stale = true;
+        let mut cx = ctx_of(&s, &mut toasts);
+        step(&mut state, &mut cx);
+    }
+    assert_eq!(toasts.len(), 1, "once, not once per frame");
+    assert!(state.data.is_none() && state.problem_text(Locale::English).is_some());
+
+    db.execute_batch("DELETE FROM docs WHERE id = 'alien'")
         .unwrap();
-    state.entered();
+    let mut cx = ctx_of(&s, &mut toasts);
     step(&mut state, &mut cx);
-    let data = state.data.as_ref().unwrap();
-    assert_eq!((data.flows.len(), data.hidden_flows), (1, 0));
-    assert!(data.tasks.iter().any(|t| t.id == extra.id));
+    assert!(state.data.is_none(), "not read again at once");
+    state.stale = true;
+    step(&mut state, &mut cx);
+    assert!(state.data.is_some() && !state.failed);
 }
 
 #[test]
@@ -143,7 +161,7 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
         root: &s.dir.0,
         runner: Some(&runner),
     };
-    step(&mut state, &mut cx);
+    pick_first(&mut state, &cx);
     assert_eq!(check_start(store, app_store, &s.task, &s.flow), None);
 
     let flow = app_store.flow(&s.flow).unwrap();
@@ -153,8 +171,12 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     assert!(!runner.starting(), "nothing was started");
     assert!(!fake.git.entered.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(cx.toasts.len(), 1);
-    step(&mut state, &mut cx);
-    assert!(state.data.as_ref().unwrap().flows.is_empty());
+    assert!(
+        start_dialog::load_options(store, Some(app_store))
+            .unwrap()
+            .flows
+            .is_empty()
+    );
 
     app_store.put(FLOW, &s.flow, &flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
@@ -195,177 +217,6 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
             assert_ne!(locale.text(key), key, "{key} in {}", locale.code());
         }
     }
-}
-
-// ---- Stale flags ---------------------------------------------------------------------
-
-#[test]
-fn a_pending_cancel_and_a_chosen_log_do_not_go_with_the_selection() {
-    let mut state = State {
-        confirm_cancel: true,
-        log_file: Some(LogFile {
-            round: 1,
-            instance: 2,
-        }),
-        selected: Some("run-a".into()),
-        node: Some("a".into()),
-        ..State::default()
-    };
-    state.changed("run-b");
-    assert!(state.confirm_cancel && state.log_file.is_some());
-    assert_eq!(state.selected.as_deref(), Some("run-a"));
-
-    state.follow_next();
-    state.changed("run-b");
-    assert_eq!(state.selected.as_deref(), Some("run-b"));
-    assert!(!state.confirm_cancel);
-    assert!(state.log_file.is_none() && state.node.is_none());
-}
-
-#[test]
-fn a_refused_start_does_not_leave_the_next_change_to_take_the_selection() {
-    let mut state = State {
-        selected: Some("run-a".into()),
-        ..State::default()
-    };
-    state.follow_next();
-    state.refused();
-    state.changed("run-unrelated");
-    assert_eq!(state.selected.as_deref(), Some("run-a"));
-}
-
-#[test]
-fn a_cancel_asked_for_one_run_is_not_asked_of_the_run_that_takes_its_place() {
-    let s = seed("runs-cancel-flag");
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-    state.selected = Some("run-seed1".into());
-    step(&mut state, &mut cx);
-    apply(&mut state, &mut cx, Act::AskCancel);
-    state.changed("run-seed1");
-    step(&mut state, &mut cx);
-    assert!(state.confirm_cancel);
-    s.ws.store.remove(RUN, "run-seed1").unwrap();
-    state.stale = true;
-    step(&mut state, &mut cx);
-    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed6"));
-    assert!(!state.confirm_cancel);
-}
-
-// ---- Damaged records -------------------------------------------------------------------
-
-#[test]
-fn a_damaged_run_record_is_left_out_and_said_once_not_every_frame() {
-    let s = seed("runs-damaged");
-    let store = &s.ws.store;
-    store.put_raw(RUN, "broken", "{ not json");
-    store
-        .put(
-            RUN,
-            "newer",
-            &serde_json::json!({"id": "newer", "status": "paused"}),
-        )
-        .unwrap();
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    for locale in Locale::ALL {
-        for _ in 0..10 {
-            state.stale = true;
-            let mut cx = ctx_of(&s, &mut toasts);
-            cx.locale = locale;
-            step(&mut state, &mut cx);
-        }
-    }
-    assert!(
-        toasts.is_empty(),
-        "no toast for a record that is only left out"
-    );
-    let data = state.data.as_ref().unwrap();
-    assert_eq!(data.skipped, 2);
-    assert_eq!(data.runs.len(), RUN_STATUSES.len());
-    for locale in Locale::ALL {
-        assert_ne!(locale.text("runs.skipped"), "runs.skipped");
-    }
-}
-
-#[test]
-fn a_read_that_fails_is_said_once_and_tried_again_later() {
-    let s = seed("runs-unreadable");
-    let store = &s.ws.store;
-    for id in ["run-seed0", "run-seed1", "run-seed2"] {
-        let mut run = store.run(id).unwrap();
-        run.status = RunStatus::Succeeded;
-        store.save_run(&run).unwrap();
-    }
-    store
-        .put(RUN, "alien", &serde_json::json!({"status": "running"}))
-        .unwrap();
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    for _ in 0..30 {
-        state.stale = true;
-        let mut cx = ctx_of(&s, &mut toasts);
-        step(&mut state, &mut cx);
-    }
-    assert_eq!(toasts.len(), 1, "once, not once per frame");
-    assert!(state.data.is_none() && state.has_problem("storage"));
-
-    store.remove(RUN, "alien").unwrap();
-    let mut cx = ctx_of(&s, &mut toasts);
-    step(&mut state, &mut cx);
-    assert!(state.data.is_none(), "not read again at once");
-    state.stale = true;
-    step(&mut state, &mut cx);
-    assert!(state.data.is_some() && !state.failed);
-}
-
-// ---- Many runs --------------------------------------------------------------------------
-
-#[test]
-fn hundreds_of_runs_read_only_the_newest_and_show_older_ones_on_request() {
-    let s = seed("runs-many");
-    let store = &s.ws.store;
-    let template = store.run("run-seed4").unwrap();
-    store.put_raw(RUN, "broken", "{ not json");
-    for i in 0..410 {
-        let mut run = template.clone();
-        run.id = format!("run-many{i:03}");
-        store.save_run(&run).unwrap();
-    }
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-
-    let started = Instant::now();
-    step(&mut state, &mut cx);
-    let data = state.data.as_ref().unwrap();
-    assert_eq!(data.runs.len(), HISTORY);
-    assert_eq!(data.runs[0].id, "run-many409", "newest first");
-    assert_eq!(data.total, RUN_STATUSES.len() + 410 + 1);
-    assert_eq!(data.shown_id(), Some("run-many409"));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    let started = Instant::now();
-    state.stale = true;
-    step(&mut state, &mut cx);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-
-    apply(&mut state, &mut cx, Act::Older);
-    step(&mut state, &mut cx);
-    assert_eq!(state.data.as_ref().unwrap().runs.len(), 2 * HISTORY);
-    state.selected = Some("run-seed1".into());
-    state.stale = true;
-    step(&mut state, &mut cx);
-    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed1"));
-    assert!(cx.toasts.is_empty());
 }
 
 // ---- The summary a run copies -----------------------------------------------------

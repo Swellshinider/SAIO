@@ -159,9 +159,9 @@ conversation and press **Run**. Each agent works in its own Git worktree, and th
 local branch.
 
 If two agents changed the same lines, the step that joins their work stops and nothing is lost.
-The run shows the files and offers **Resolve with an agent**, **Open folder** (edit the files by
+The run's card shows the files and offers **Resolve with an agent**, **Open folder** (edit the files by
 hand, then press **Continue**), **Retry** (deletes the folder and its edits, after asking) and
-**Cancel run**. A resolution an agent makes for you is reviewed first: the run shows what it
+**Cancel run**. A resolution an agent makes for you is reviewed first: the card shows what it
 changed. **If two agents changed the same lines**, on an integration or source control step, sets
 whether the step asks you, has an agent resolve for your review, or has an agent resolve and goes on.
 
@@ -187,10 +187,10 @@ a **Clients** group (**Codex features to keep on**, **Extra environment variable
 clients**) and a **Git** group: the **Remote** SAIO pushes to (`origin` unless you change it),
 **Run repository Git hooks** and **Sign commits**, both off unless you turn them on.
 
-While it runs you can follow the agents' output, steps, logs and cost, answer their
-questions, approve or request changes, and cancel, resume, retry or skip. Open a run from its
-card in the conversation, from the Inbox or from the command palette (`Ctrl+K`). A conflict
-an agent resolved is approved in the run, where its changes are shown.
+Every run happens in a conversation. Its card shows the steps and what the agents are doing, and
+there you answer their questions, approve or request changes, and cancel, resume, retry or skip.
+The **Run** tab of the side panel (`Ctrl+\`) has the cost, log and events. A click on a run
+under **Automations**, in the Inbox or in the command palette takes you to its conversation.
 
 ## Tasks
 
@@ -274,22 +274,42 @@ canvas:
 
 Any valid workflow can run in any open project.
 
-## Autonomous task loops
+## Automations
 
-Each project can run open tasks automatically through the collapsible **Task automation** card at
-the top of its **Runs** screen:
+Open the project's `⋯` menu, then **Automations**, to start workflows without doing it by hand.
+It has three parts: **Task automation**, **Triggers** and **Runs**, the list of what is queued or has
+run. Both kinds of automatic start run a workflow while SAIO has the project open.
 
-1. Expand **Task automation** and choose a **Workflow** (for example, one created from the
-   **Build, open and merge a pull request** template).
+### Set up your first trigger
+
+1. Click **New trigger**.
+2. Under **When**, choose a **Type** and fill it in: **Schedule** (every so many seconds), **File
+   watch** (a file matching a pattern changes), **Task event**, **Git event** or **Flow
+   completed** (another workflow finishes).
+3. Under **Then**, choose the **Workflow**, give the trigger a **Name** and click **Save**. A
+   workflow that needs a task cannot be triggered.
+4. Try it with **Run now** in the trigger's `⋯` menu, which opens the run's conversation.
+
+Closing a form with unsaved edits asks before dropping them.
+
+The switch on the row turns the trigger off and on. After you reopen a project, triggers stay
+paused until you click **Resume triggers**.
+
+### Work through open tasks
+
+The task automation picks an Open task and runs a workflow on it, again and again.
+
+1. Under **Task automation**, click **Configure** and choose a **Workflow** (for example, one created
+   from the **Build, open and merge a pull request** template).
 2. Set the **Interval (minutes)** between idle checks and choose **How to choose the task**:
    - **Highest priority (automatic)** picks the highest-priority Open task (oldest first) using zero
      tokens.
    - **Chosen by an AI agent** runs a read-only agent profile with optional **Picker instructions**
      to select the best Open task to run next.
 3. Choose whether to check immediately after a run succeeds, mark the task **Done** on success, and
-   pause if a run fails or waits for approval, then click **Save settings**.
-4. Click **Start** to begin the loop, **Check now** to run a check immediately, or **Pause** to
-   stop scheduling further tasks.
+   pause if a run fails or waits for approval, then click **Save settings** and **Close**.
+4. Click **Start** to begin, **Check now** to check immediately, or **Pause** to stop scheduling
+   further tasks. These runs are listed with the origin **Task automation**.
 
 To check every few seconds instead, add a **Task Picker** step at the start of the workflow, set
 its **Interval (seconds)**, save, and turn on **Active in this project** in the step's settings.
@@ -300,8 +320,9 @@ start, the same open tasks, picker instructions and agent model are sent again o
 minutes, and a change to any of them is sent at the next check. **Check now**, **Start** and the end
 of a run the picker started ask again at once.
 
-When you reopen SAIO, automation stays paused until you click **Resume**. The sidebar displays a
-subtle status dot on projects with active or paused automation.
+When you reopen SAIO, the task automation stays paused until you click **Resume**. The sidebar
+shows a status dot on projects where it is active, and a yellow one where a problem paused it,
+such as a failed run.
 
 ## Inbox and search
 

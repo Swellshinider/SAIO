@@ -22,6 +22,141 @@ fn bar_color(percent: f32, cx: &App) -> Hsla {
     }
 }
 
+/// Extend, retry and skip for a stopped step. `retry` is off where another control offers it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_step_actions(
+    app: &SaioApp,
+    index: usize,
+    run: &Run,
+    node: &NodeState,
+    root: &Path,
+    locale: Locale,
+    retry: bool,
+    cx: &mut Context<SaioApp>,
+) -> Option<Div> {
+    let shown = can_extend(run, &node.node_id)
+        || (retry && can_retry(run, &node.node_id))
+        || can_skip(run, &node.node_id);
+    if !shown {
+        return None;
+    }
+    let mut actions_row = h_flex().w_full().flex_wrap().items_center().gap(px(6.0));
+
+    if can_extend(run, &node.node_id) {
+        let ext_key = (run.id.clone(), node.node_id.clone());
+        let by = app.projects[index]
+            .screens
+            .runs
+            .extend
+            .get(&ext_key)
+            .copied()
+            .unwrap_or(EXTEND_BY);
+        if let Some((input_entity, _)) =
+            app.projects[index].screens.runs.extend_inputs.get(&ext_key)
+        {
+            actions_row = actions_row.child(
+                div()
+                    .w(px(72.0))
+                    .child(NumberInput::new(input_entity).xsmall()),
+            );
+        }
+        let hint = locale.format("runs.action.extend_hint", &[("n", &by.to_string())]);
+        let root_ext = root.to_path_buf();
+        let run_id_ext = run.id.clone();
+        let node_id_ext = node.node_id.clone();
+        actions_row = actions_row.child(
+            Button::new(ElementId::Name(format!("extend-{}", node.node_id).into()))
+                .debug_selector({
+                    let id = format!("step-extend-{}", node.node_id);
+                    move || id
+                })
+                .secondary()
+                .xsmall()
+                .tooltip(hint)
+                .label(locale.text("runs.action.extend").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let amount = app
+                        .entry_index(&root_ext)
+                        .and_then(|idx| {
+                            app.projects[idx]
+                                .screens
+                                .runs
+                                .extend
+                                .get(&(run_id_ext.clone(), node_id_ext.clone()))
+                                .copied()
+                        })
+                        .unwrap_or(EXTEND_BY)
+                        .clamp(1, MAX_LIMIT_EXTENSION);
+                    dispatch_act(
+                        app,
+                        &root_ext,
+                        Act::Send(Command::ExtendLimit {
+                            run: run_id_ext.clone(),
+                            node: node_id_ext.clone(),
+                            by: amount,
+                        }),
+                        cx,
+                    );
+                })),
+        );
+    }
+
+    if retry && can_retry(run, &node.node_id) {
+        let root_retry = root.to_path_buf();
+        let run_id_retry = run.id.clone();
+        let node_id_retry = node.node_id.clone();
+        let conflicted = node.conflict.is_some();
+        actions_row = actions_row.child(
+            Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
+                .debug_selector({
+                    let id = format!("step-retry-{}", node.node_id);
+                    move || id
+                })
+                .secondary()
+                .xsmall()
+                .icon(theme::icon::REFRESH)
+                .label(locale.text("runs.action.retry").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let (run, node) = (run_id_retry.clone(), node_id_retry.clone());
+                    let act = if conflicted {
+                        Act::AskDrop(run, node, false)
+                    } else {
+                        Act::Send(Command::Retry { run, node })
+                    };
+                    dispatch_act(app, &root_retry, act, cx);
+                })),
+        );
+    }
+
+    if can_skip(run, &node.node_id) {
+        let root_skip = root.to_path_buf();
+        let run_id_skip = run.id.clone();
+        let node_id_skip = node.node_id.clone();
+        let conflicted = node.conflict.is_some();
+        actions_row = actions_row.child(
+            Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
+                .debug_selector({
+                    let id = format!("step-skip-{}", node.node_id);
+                    move || id
+                })
+                .ghost()
+                .xsmall()
+                .label(locale.text("runs.action.skip").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let (run, node) = (run_id_skip.clone(), node_id_skip.clone());
+                    let act = if conflicted {
+                        Act::AskDrop(run, node, true)
+                    } else {
+                        Act::Send(Command::Skip { run, node })
+                    };
+                    dispatch_act(app, &root_skip, act, cx);
+                })),
+        );
+    }
+
+    Some(actions_row)
+}
+
 pub(super) fn render_overview(
     app: &SaioApp,
     index: usize,
@@ -32,9 +167,8 @@ pub(super) fn render_overview(
 ) -> AnyElement {
     let data = app.projects[index].screens.runs.data.as_ref().unwrap();
     let s = theme::surfaces(cx);
-    let runs_state = &app.projects[index].screens.runs;
 
-    // 1. Steps list (compact vertical rows built to fit both the right inspector and full center).
+    // 1. Steps list (compact vertical rows built to fit the inspector).
     let mut steps_list = v_flex()
         .w_full()
         .rounded(px(theme::CARD_RADIUS))
@@ -87,107 +221,6 @@ pub(super) fn render_overview(
 
         let root_pick = root.to_path_buf();
         let node_id_pick = node.node_id.clone();
-
-        let has_actions = can_extend(run, &node.node_id)
-            || can_retry(run, &node.node_id)
-            || can_skip(run, &node.node_id);
-        let mut actions_row = h_flex().w_full().flex_wrap().items_center().gap(px(6.0));
-
-        if can_extend(run, &node.node_id) {
-            let ext_key = (run.id.clone(), node.node_id.clone());
-            let by = runs_state
-                .extend
-                .get(&ext_key)
-                .copied()
-                .unwrap_or(EXTEND_BY);
-            if let Some((input_entity, _)) = runs_state.extend_inputs.get(&ext_key) {
-                actions_row = actions_row.child(
-                    div()
-                        .w(px(72.0))
-                        .child(NumberInput::new(input_entity).xsmall()),
-                );
-            }
-            let hint = locale.format("runs.action.extend_hint", &[("n", &by.to_string())]);
-            let root_ext = root.to_path_buf();
-            let run_id_ext = run.id.clone();
-            let node_id_ext = node.node_id.clone();
-            actions_row = actions_row.child(
-                Button::new(ElementId::Name(format!("extend-{}", node.node_id).into()))
-                    .secondary()
-                    .xsmall()
-                    .tooltip(hint)
-                    .label(locale.text("runs.action.extend").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let amount = app
-                            .entry_index(&root_ext)
-                            .and_then(|idx| {
-                                app.projects[idx]
-                                    .screens
-                                    .runs
-                                    .extend
-                                    .get(&(run_id_ext.clone(), node_id_ext.clone()))
-                                    .copied()
-                            })
-                            .unwrap_or(EXTEND_BY)
-                            .clamp(1, MAX_LIMIT_EXTENSION);
-                        dispatch_act(
-                            app,
-                            &root_ext,
-                            Act::Send(Command::ExtendLimit {
-                                run: run_id_ext.clone(),
-                                node: node_id_ext.clone(),
-                                by: amount,
-                            }),
-                            cx,
-                        );
-                    })),
-            );
-        }
-
-        if can_retry(run, &node.node_id) {
-            let root_retry = root.to_path_buf();
-            let run_id_retry = run.id.clone();
-            let node_id_retry = node.node_id.clone();
-            let conflicted = node.conflict.is_some();
-            actions_row = actions_row.child(
-                Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
-                    .secondary()
-                    .xsmall()
-                    .icon(theme::icon::REFRESH)
-                    .label(locale.text("runs.action.retry").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let (run, node) = (run_id_retry.clone(), node_id_retry.clone());
-                        let act = if conflicted {
-                            Act::AskDrop(run, node, false)
-                        } else {
-                            Act::Send(Command::Retry { run, node })
-                        };
-                        dispatch_act(app, &root_retry, act, cx);
-                    })),
-            );
-        }
-
-        if can_skip(run, &node.node_id) {
-            let root_skip = root.to_path_buf();
-            let run_id_skip = run.id.clone();
-            let node_id_skip = node.node_id.clone();
-            let conflicted = node.conflict.is_some();
-            actions_row = actions_row.child(
-                Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
-                    .ghost()
-                    .xsmall()
-                    .label(locale.text("runs.action.skip").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let (run, node) = (run_id_skip.clone(), node_id_skip.clone());
-                        let act = if conflicted {
-                            Act::AskDrop(run, node, true)
-                        } else {
-                            Act::Send(Command::Skip { run, node })
-                        };
-                        dispatch_act(app, &root_skip, act, cx);
-                    })),
-            );
-        }
 
         let indicator: AnyElement = if node.status == NodeStatus::Running {
             Spinner::new().xsmall().into_any_element()
@@ -253,9 +286,6 @@ pub(super) fn render_overview(
                             .text_color(theme::tone_colors(Tone::Danger, cx).fg)
                             .child(fail),
                     )
-                })
-                .when(has_actions, |col| {
-                    col.child(div().pl(px(16.0)).pt(px(4.0)).child(actions_row))
                 }),
         );
     }

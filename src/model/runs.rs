@@ -82,7 +82,7 @@ pub enum Verdict {
     ChangesRequested,
 }
 
-/// The most plan items the Runs view lists for one node. The project's
+/// The most plan items a run's overview lists for one node. The project's
 /// `Budget::max_plan_items` bounds what a `DynamicFanout` node accepts.
 pub const MAX_PLAN_ITEMS: usize = 16;
 
@@ -499,6 +499,8 @@ pub enum RunTriggerKind {
     TaskEvent,
     GitEvent,
     FlowCompleted,
+    /// The task automation claimed an open task.
+    Automation,
 }
 
 /// Provenance recorded on a run when it starts (manual, schedule, file watch, etc.).

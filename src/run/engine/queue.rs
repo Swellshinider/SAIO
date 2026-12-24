@@ -95,6 +95,7 @@ impl Engine {
                         let _ = self.notices.send(Notice::ThreadRunStarted {
                             run_id: run_id.clone(),
                             thread_id,
+                            operator: false,
                         });
                     }
                     let _ = self.command(Command::Begin(run_id));
@@ -105,7 +106,7 @@ impl Engine {
                     // Remove permanently invalid queued entry so it does not stall later entries.
                     let _ = self.store.remove_queued_run(&entry.id);
                     let _ = self.notices.send(Notice::QueueChanged);
-                    let _ = self.notices.send(Notice::Failed(error));
+                    let _ = self.notices.send(Notice::BackgroundFailed(error));
                 }
             }
         }

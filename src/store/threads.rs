@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::validate::{clean_model_override, clean_skill_overrides};
 use super::*;
 
@@ -358,6 +360,53 @@ impl Store {
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)
+    }
+
+    /// The conversation whose transcript holds the card of `run_id`, archived or not.
+    /// Unreadable documents are skipped.
+    pub fn run_host_thread(&self, run_id: &str) -> Result<Option<Thread>> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.data FROM docs i JOIN docs t ON t.kind = ?2 AND t.id =
+                 CASE WHEN json_valid(i.data) THEN json_extract(i.data, '$.thread_id') END
+             WHERE i.kind = ?1 AND CASE WHEN json_valid(i.data)
+             THEN json_extract(i.data, '$.kind.type') = 'run_card'
+              AND json_extract(i.data, '$.kind.run_id') = ?3
+             ELSE 0 END ORDER BY i.rowid",
+        )?;
+        let rows = statement.query_map(params![THREAD_ITEM, THREAD, run_id], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for row in rows {
+            if let Ok(thread) = serde_json::from_str::<Thread>(&row?) {
+                return Ok(Some(thread));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every run some conversation holds the card of, as `run_host_thread` finds them, read
+    /// in one query.
+    pub fn hosted_run_ids(&self) -> Result<HashSet<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(i.data, '$.kind.run_id'), t.data
+             FROM docs i JOIN docs t ON t.kind = ?2 AND t.id =
+                 CASE WHEN json_valid(i.data) THEN json_extract(i.data, '$.thread_id') END
+             WHERE i.kind = ?1 AND CASE WHEN json_valid(i.data)
+             THEN json_extract(i.data, '$.kind.type') = 'run_card'
+             ELSE 0 END",
+        )?;
+        let rows = statement.query_map(params![THREAD_ITEM, THREAD], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut hosted = HashSet::new();
+        for row in rows {
+            if let (Some(run_id), thread) = row?
+                && serde_json::from_str::<Thread>(&thread).is_ok()
+            {
+                hosted.insert(run_id);
+            }
+        }
+        Ok(hosted)
     }
 
     /// Ordered transcript items of `thread_id`, skipping unreadable documents leniently.

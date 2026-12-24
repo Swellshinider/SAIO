@@ -1,6 +1,18 @@
 use super::*;
 use crate::model::AutomationPhase;
 
+/// Starts what a trigger fired and records when, for the Automations screen.
+fn fire(
+    store: &Store,
+    runner: &Runner,
+    screen: &mut ui::runs::State,
+    fired: crate::run::triggers::FiredTrigger,
+) {
+    let _ = store.mark_trigger_fired(&fired.trigger_id);
+    let _ = runner.start_trigger(fired);
+    screen.mark_stale();
+}
+
 impl ProjectEntry {
     pub(super) fn new(root: PathBuf) -> Self {
         Self {
@@ -427,6 +439,8 @@ impl ProjectEntry {
                 // A refusal the picker repeats is not said again.
                 let mut said = false;
                 // Only a refused claim concerns the picker.
+                let claim = matches!(notice, Notice::ClaimRefused(_));
+                let background = matches!(notice, Notice::BackgroundFailed(_));
                 if let Notice::ClaimRefused(error) = &notice
                     && let Some(automation) = &self.automation
                 {
@@ -434,7 +448,11 @@ impl ProjectEntry {
                     automation.notify_start_refused(error.code().to_owned());
                 }
                 match notice {
-                    Notice::ThreadRunStarted { run_id, thread_id } => {
+                    Notice::ThreadRunStarted {
+                        run_id,
+                        thread_id,
+                        operator,
+                    } => {
                         if let (Some(automation), Mode::Project(ws)) =
                             (&self.automation, &self.mode)
                             && let Ok(run) = ws.store.run(&run_id)
@@ -443,11 +461,31 @@ impl ProjectEntry {
                             automation.notify_run_started(run.id.clone(), task_id.clone());
                             automation.notify_run_status(run.id, run.status, task_id);
                         }
-                        self.screens.runs.changed(&run_id);
+                        if operator {
+                            // The start dialog and Run now leave the operator on Automations.
+                            if self.tab == Tab::Runs && self.screens.runs.following() {
+                                // Selected, not followed: that would clear the composer draft,
+                                // which this start never used.
+                                self.tab = Tab::Threads;
+                                self.screens.threads.select_thread(thread_id.clone());
+                            }
+                            self.screens.runs.changed();
+                        } else {
+                            self.screens.runs.mark_stale();
+                        }
                         self.screens.tasks.refresh();
-                        self.screens.threads.on_thread_run_started(thread_id);
+                        self.screens.threads.on_run_changed(&run_id);
+                        self.screens
+                            .threads
+                            .on_thread_run_started(thread_id, operator);
                     }
-                    Notice::Changed(id) => {
+                    notice @ (Notice::Changed(_) | Notice::Started(_)) => {
+                        // Only a run the operator asked for stops being awaited.
+                        let (id, started) = match notice {
+                            Notice::Started(id) => (id, true),
+                            Notice::Changed(id) => (id, false),
+                            _ => unreachable!(),
+                        };
                         if let Mode::Project(ws) = &self.mode
                             && let Ok(run) = ws.store.run(&id)
                         {
@@ -468,18 +506,29 @@ impl ProjectEntry {
                                     &run.trigger.chain,
                                 );
                                 for trig in fired {
-                                    let _ = runner.start_trigger(trig);
+                                    fire(&ws.store, runner, &mut self.screens.runs, trig);
                                 }
                             }
                         }
-                        self.screens.runs.changed(&id);
+                        if started {
+                            self.screens.runs.changed();
+                        } else {
+                            self.screens.runs.mark_stale();
+                        }
                         self.screens.tasks.refresh();
                         self.screens.threads.on_run_changed(&id);
+                    }
+                    Notice::StartQueued => {
+                        // It starts later, on its own: nothing waits to move to it.
+                        self.screens.runs.refused();
+                        self.screens.runs.mark_stale();
                     }
                     Notice::QueueChanged => {
                         self.screens.runs.mark_stale();
                     }
-                    Notice::Failed(error) | Notice::ClaimRefused(error) => {
+                    Notice::Failed(error)
+                    | Notice::BackgroundFailed(error)
+                    | Notice::ClaimRefused(error) => {
                         // Only the picker claims a task, and losing that race is not the
                         // operator's problem: it looks again at the next check.
                         if error.code() == "task_not_open" {
@@ -489,9 +538,16 @@ impl ProjectEntry {
                             let text = ui::error_text(locale, &error);
                             toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
                         }
-                        self.screens.runs.problem(error.code());
-                        self.screens.runs.refused();
-                        self.screens.threads.on_run_failed();
+                        // A refused claim is said by the task automation itself.
+                        if !claim {
+                            self.screens.runs.problem(error.code());
+                        }
+                        self.screens.runs.mark_stale();
+                        // Only the task automation claims, so a refused claim is background too.
+                        if !background && !claim {
+                            self.screens.runs.refused();
+                            self.screens.threads.on_run_failed();
+                        }
                         if self.tab == Tab::Threads {
                             self.screens.threads.problem(error.code());
                         }
@@ -510,7 +566,7 @@ impl ProjectEntry {
                     .poll(&self.root, &ws.store, &denied, std::time::Instant::now());
             for trig in fired {
                 changed = true;
-                let _ = runner.start_trigger(trig);
+                fire(&ws.store, runner, &mut self.screens.runs, trig);
             }
             if crate::run::triggers::TriggerEvaluator::has_active_triggers(&ws.store) {
                 next_poll = Some(Duration::from_secs(2));
@@ -520,7 +576,7 @@ impl ProjectEntry {
                     let git_fired = self.triggers.on_git_head(&ws.store, &head_sig, kind);
                     for trig in git_fired {
                         changed = true;
-                        let _ = runner.start_trigger(trig);
+                        fire(&ws.store, runner, &mut self.screens.runs, trig);
                     }
                 }
             }

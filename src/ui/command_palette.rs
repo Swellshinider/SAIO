@@ -477,7 +477,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 SettingsTab::Policies,
                 "runs.title",
                 theme::icon::PLAY,
-                "execution logs stream",
+                "triggers task automation runs",
             ),
             (
                 Tab::Settings,

@@ -286,6 +286,7 @@ impl Engine {
     }
 
     pub fn handle(&mut self, msg: Msg) {
+        let background = matches!(msg, Msg::Finished(_) | Msg::Tick);
         let result = match msg {
             Msg::Command(command) => self.command(command),
             Msg::Resume(id, _pending) => self.command(Command::Resume(id)),
@@ -309,7 +310,11 @@ impl Engine {
         };
         self.workers.retain(|worker| !worker.is_finished());
         if let Err(error) = result {
-            let _ = self.notices.send(Notice::Failed(error));
+            let _ = self.notices.send(if background {
+                Notice::BackgroundFailed(error)
+            } else {
+                Notice::Failed(error)
+            });
         }
     }
 

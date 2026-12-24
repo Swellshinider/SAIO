@@ -37,8 +37,8 @@ pub const OTHER_FIRST: &str = "other_first";
 /// The option a decision may offer to say that none of the nodes it chooses between is wanted.
 pub const NONE_OPTION: &str = "none";
 
-/// The rules a workflow's dynamic steps can break, and the node that breaks one. The Runs
-/// screen has a message for each, so the operator is told which step to change and how.
+/// The rules a workflow's dynamic steps can break, and the node that breaks one. The start
+/// dialog has a message for each, so the operator is told which step to change and how.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub node: String,

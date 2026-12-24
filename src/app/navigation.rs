@@ -67,16 +67,6 @@ impl SaioApp {
         cx.notify();
     }
 
-    pub(crate) fn open_new_workflow(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.global_view = GlobalView::Project;
-        self.select(root.clone());
-        if let Some(idx) = self.entry_index(&root) {
-            self.projects[idx].tab = Tab::Threads;
-            self.projects[idx].screens.threads.open_new_workflow();
-        }
-        cx.notify();
-    }
-
     pub(crate) fn open_thread(&mut self, root: PathBuf, thread_id: String, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Project;
         self.select(root.clone());
@@ -133,10 +123,44 @@ impl SaioApp {
         self.global_view = GlobalView::Project;
         self.select(root.clone());
         if let Some(idx) = self.entry_index(&root) {
-            self.projects[idx].tab = Tab::Runs;
-            self.projects[idx].screens.runs.select_run(run_id);
+            self.show_run_conversation(idx, run_id);
+            self.refresh_project_summary(&root);
         }
         cx.notify();
+    }
+
+    /// Shows the conversation that hosts `run_id`, or Automations when it can have none.
+    fn show_run_conversation(&mut self, index: usize, run_id: String) {
+        let agents = self
+            .app_store
+            .as_ref()
+            .and_then(|store| store.agents().ok())
+            .unwrap_or_default();
+        let entry = &mut self.projects[index];
+        let host = match &entry.mode {
+            Mode::Project(ws) => crate::run::host_thread(&ws.store, &agents, &run_id),
+            _ => Ok(None),
+        };
+        entry.screens.runs.select_run(run_id);
+        match host {
+            Ok(Some(thread_id)) => {
+                entry.tab = Tab::Threads;
+                entry.screens.threads.select_thread(thread_id);
+                if let Some(run_id) = &entry.screens.runs.selected_run() {
+                    entry.screens.threads.focus_run(run_id);
+                }
+            }
+            Ok(None) => {
+                entry.tab = Tab::Runs;
+                self.toasts
+                    .push(self.locale.text("runs.open.no_agent"), Tone::Warning);
+            }
+            Err(error) => {
+                entry.tab = Tab::Runs;
+                self.toasts
+                    .push(ui::error_text(self.locale, &error), Tone::Danger);
+            }
+        }
     }
 
     pub(crate) fn open_active_run(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -183,12 +207,12 @@ impl SaioApp {
                 cx.notify();
                 return;
             }
-            self.projects[idx].tab = Tab::Runs;
             if let Some(run_id) = target_run {
-                self.projects[idx].screens.runs.select_run(run_id);
-            } else {
-                self.projects[idx].screens.runs.entered();
+                self.open_run(root, run_id, cx);
+                return;
             }
+            self.projects[idx].tab = Tab::Runs;
+            self.projects[idx].screens.runs.entered();
         }
         cx.notify();
     }

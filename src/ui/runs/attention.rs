@@ -7,35 +7,12 @@ pub(super) fn render_approvals(
     app: &SaioApp,
     index: usize,
     run: &Run,
+    all: &[Approval],
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> Vec<AnyElement> {
-    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-    let mut approvals: Vec<Approval> = data
-        .approvals
-        .iter()
-        .filter(|a| a.status == ApprovalStatus::Pending)
-        .cloned()
-        .collect();
-    for node in run.nodes.iter().filter(|node| {
-        node.status == NodeStatus::Blocked
-            && node.failure.as_deref() == Some("approval_rejected")
-            && crate::run::revision::can_request(run, &node.node_id)
-    }) {
-        if let Some(approval) = data
-            .approvals
-            .iter()
-            .filter(|approval| {
-                approval.status == ApprovalStatus::Rejected
-                    && approval.action == ApprovalAction::Gate
-                    && approval.node_id.as_deref() == Some(node.node_id.as_str())
-            })
-            .max_by(|a, b| a.requested_at.cmp(&b.requested_at))
-        {
-            approvals.push(approval.clone());
-        }
-    }
+    let approvals = all;
     if approvals.is_empty() {
         return Vec::new();
     }
@@ -44,13 +21,12 @@ pub(super) fn render_approvals(
     let warn = theme::tone_colors(Tone::Warning, cx);
     let mut cards = Vec::with_capacity(approvals.len());
 
-    for approval in approvals {
-        let rejected = approval.status == ApprovalStatus::Rejected;
+    for approval in approvals.iter().cloned() {
         let action = lookup(locale, "runs.approval", approval.action.key());
         let heading = match &approval.node_id {
             Some(node) => locale.format(
                 "runs.approvals.for_node",
-                &[("action", &action), ("node", node)],
+                &[("action", &action), ("node", &logs::plain(node))],
             ),
             None => action,
         };
@@ -86,12 +62,10 @@ pub(super) fn render_approvals(
             );
 
         if let Some(branch) = &approval.branch {
-            let text = locale.format("runs.approvals.branch", &[("branch", branch)]);
+            let text = locale.format("runs.approvals.branch", &[("branch", &logs::plain(branch))]);
             card = card.child(div().text_xs().text_color(s.secondary).child(text));
         }
-        if let Some(at) = &approval.expires_at
-            && !rejected
-        {
+        if let Some(at) = &approval.expires_at {
             let text = locale.format("runs.approvals.expires", &[("at", &minute(at))]);
             card = card.child(div().text_xs().text_color(s.secondary).child(text));
         }
@@ -123,7 +97,7 @@ pub(super) fn render_approvals(
                     ),
             );
         }
-        if approval.action == ApprovalAction::ReviewConflict && !rejected {
+        if approval.action == ApprovalAction::ReviewConflict {
             let hint = locale.text("runs.conflict.review_hint").to_owned();
             card = card
                 .child(div().text_xs().text_color(s.secondary).child(hint))
@@ -348,7 +322,7 @@ pub(super) fn render_approvals(
         let ap_ok = approval.id.clone();
         let ap_no = approval.id.clone();
 
-        if !rejected && approval.action == ApprovalAction::ResolveFileConflict {
+        if approval.action == ApprovalAction::ResolveFileConflict {
             let r_rep = root.to_path_buf();
             let r_keep = root.to_path_buf();
             let r_both = root.to_path_buf();
@@ -361,6 +335,10 @@ pub(super) fn render_approvals(
                     .gap(px(8.0))
                     .child(
                         Button::new(ElementId::Name(format!("replace-{}", approval.id).into()))
+                            .debug_selector({
+                                let id = format!("replace-{}", approval.id);
+                                move || id
+                            })
                             .danger()
                             .small()
                             .disabled(!allowed)
@@ -379,6 +357,10 @@ pub(super) fn render_approvals(
                     )
                     .child(
                         Button::new(ElementId::Name(format!("keep-both-{}", approval.id).into()))
+                            .debug_selector({
+                                let id = format!("keep-both-{}", approval.id);
+                                move || id
+                            })
                             .primary()
                             .small()
                             .disabled(!allowed)
@@ -397,6 +379,10 @@ pub(super) fn render_approvals(
                     )
                     .child(
                         Button::new(ElementId::Name(format!("keep-cur-{}", approval.id).into()))
+                            .debug_selector({
+                                let id = format!("keep-cur-{}", approval.id);
+                                move || id
+                            })
                             .outline()
                             .small()
                             .disabled(!allowed)
@@ -414,13 +400,17 @@ pub(super) fn render_approvals(
                             })),
                     ),
             );
-        } else if !rejected {
+        } else {
             card = card.child(
                 h_flex()
                     .pt(px(4.0))
                     .gap(px(8.0))
                     .child(
                         Button::new(ElementId::Name(format!("approve-{}", approval.id).into()))
+                            .debug_selector({
+                                let id = format!("approve-{}", approval.id);
+                                move || id
+                            })
                             .primary()
                             .small()
                             .disabled(!allowed)
@@ -436,6 +426,10 @@ pub(super) fn render_approvals(
                     )
                     .child(
                         Button::new(ElementId::Name(format!("reject-{}", approval.id).into()))
+                            .debug_selector({
+                                let id = format!("reject-{}", approval.id);
+                                move || id
+                            })
                             .danger()
                             .small()
                             .disabled(!allowed)
@@ -450,37 +444,6 @@ pub(super) fn render_approvals(
                             })),
                     ),
             );
-        } else if let Some(node) = &approval.node_id {
-            let root_retry = root.to_path_buf();
-            let run_id = run.id.clone();
-            let node_id = node.clone();
-            card = card
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(s.secondary)
-                        .child(locale.text("runs.approvals.rejected_hint").to_owned()),
-                )
-                .child(
-                    Button::new(ElementId::Name(
-                        format!("rejected-gate-retry-{}", approval.id).into(),
-                    ))
-                    .debug_selector(|| "rejected-gate-retry".into())
-                    .secondary()
-                    .small()
-                    .label(locale.text("runs.action.retry").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_retry,
-                            Act::Send(Command::Retry {
-                                run: run_id.clone(),
-                                node: node_id.clone(),
-                            }),
-                            cx,
-                        );
-                    })),
-                );
         }
 
         if let Some(node) = &approval.node_id {
@@ -489,182 +452,6 @@ pub(super) fn render_approvals(
             ));
         }
         cards.push(card.into_any_element());
-    }
-
-    cards
-}
-
-/// What an agent asked, in the warning tone like an approval, with a box for the answer. The
-/// question is the agent's text: drawn as plain labels, cleaned and bounded, never as Markdown.
-pub(super) fn render_questions(
-    app: &SaioApp,
-    index: usize,
-    run: &Run,
-    root: &Path,
-    locale: Locale,
-    cx: &mut Context<SaioApp>,
-) -> Vec<AnyElement> {
-    let runs = &app.projects[index].screens.runs;
-    let s = theme::surfaces(cx);
-    let warn = theme::tone_colors(Tone::Warning, cx);
-    let danger = theme::tone_colors(Tone::Danger, cx);
-    let mut cards = Vec::new();
-
-    for node in run
-        .nodes
-        .iter()
-        .filter(|node| node.status == NodeStatus::AwaitingAnswer)
-    {
-        for (i, instance) in node.agent_instances.iter().enumerate() {
-            let Some(question) = instance.question.as_deref() else {
-                continue;
-            };
-            let target = QuestionTarget {
-                instance: i as u32,
-                round: node.round,
-                question: instance.question_id,
-            };
-            let key = (run.id.clone(), node.node_id.clone(), target);
-            let draft = runs.answers.get(&key).cloned().unwrap_or_default();
-            let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
-            let ready = is_live(run) && !draft.trim().is_empty() && !too_long;
-
-            let inst_num = (target.instance + 1).to_string();
-            let for_instance = locale.format(
-                "runs.questions.for_instance",
-                &[("node", &node.node_id), ("instance", &inst_num)],
-            );
-
-            // A line at a time: `plain` turns a line break into a space.
-            let mut q_lines = v_flex().w_full().gap(px(4.0)).p(px(10.0));
-            for line in question.lines() {
-                q_lines =
-                    q_lines.child(div().text_sm().text_color(s.text).child(logs::plain(line)));
-            }
-
-            let mut card = theme::composer_card(cx)
-                .border_color(warn.border)
-                .p(px(14.0))
-                .gap(px(10.0))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(theme::status_dot(Tone::Warning, cx))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(warn.fg)
-                                        .child(locale.text("runs.questions.title").to_owned()),
-                                ),
-                        )
-                        .child(div().text_xs().text_color(s.muted).child(for_instance)),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .max_h(px(200.0))
-                        .rounded(px(theme::WIDGET_RADIUS))
-                        .bg(s.elevated)
-                        .border_1()
-                        .border_color(s.border)
-                        .overflow_y_scrollbar()
-                        .child(q_lines),
-                );
-
-            if let Some((input_entity, _)) = runs.answer_inputs.get(&key) {
-                card = card.child(Textarea::new(input_entity));
-            }
-
-            if too_long {
-                let max = report::MAX_ANSWER.to_string();
-                let text = locale.format("runs.questions.too_long", &[("max", &max)]);
-                card = card.child(div().text_xs().text_color(danger.fg).child(text));
-            }
-
-            let root_ans = root.to_path_buf();
-            let root_dec = root.to_path_buf();
-            let run_id_ans = run.id.clone();
-            let run_id_dec = run.id.clone();
-            let node_id_ans = node.node_id.clone();
-            let node_id_dec = node.node_id.clone();
-            let key_ans = key.clone();
-
-            card = card.child(
-                h_flex()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new(ElementId::Name(
-                            format!(
-                                "answer-{}-{}-{}",
-                                node.node_id, target.instance, target.question
-                            )
-                            .into(),
-                        ))
-                        .primary()
-                        .small()
-                        .disabled(!ready)
-                        .label(locale.text("runs.action.answer").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let text = app
-                                .entry_index(&root_ans)
-                                .and_then(|idx| {
-                                    app.projects[idx].screens.runs.answers.get(&key_ans)
-                                })
-                                .map(|s| s.trim().to_owned())
-                                .unwrap_or_default();
-                            if text.is_empty() || text.chars().count() > report::MAX_ANSWER {
-                                return;
-                            }
-                            dispatch_act(
-                                app,
-                                &root_ans,
-                                Act::Send(Command::Answer {
-                                    run: run_id_ans.clone(),
-                                    node: node_id_ans.clone(),
-                                    target,
-                                    text,
-                                }),
-                                cx,
-                            );
-                        })),
-                    )
-                    .child(
-                        Button::new(ElementId::Name(
-                            format!(
-                                "decline-{}-{}-{}",
-                                node.node_id, target.instance, target.question
-                            )
-                            .into(),
-                        ))
-                        .outline()
-                        .small()
-                        .disabled(!is_live(run))
-                        .label(locale.text("runs.action.decline").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(
-                                app,
-                                &root_dec,
-                                Act::Send(Command::Decline {
-                                    run: run_id_dec.clone(),
-                                    node: node_id_dec.clone(),
-                                    target,
-                                }),
-                                cx,
-                            );
-                        })),
-                    ),
-            );
-
-            cards.push(card.into_any_element());
-        }
     }
 
     cards

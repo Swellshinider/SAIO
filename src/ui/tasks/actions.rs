@@ -88,17 +88,12 @@ pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id:
         state.flow = None;
         return true;
     }
-    let target =
-        runs::preferred_thread_profile(app_store, flow_id).map(|profile_id| RunThreadTarget::New {
-            profile_id,
-            title: None,
-            location: ExecutionLocation::Worktree,
-        });
-    let opens_thread = target.is_some();
+    // The run gets a conversation when an agent can own one.
+    let opens_thread = app_store
+        .agents()
+        .is_ok_and(|agents| agents.iter().any(|a| a.enabled));
     let started = match cx.runner {
-        Some(runner) => {
-            runner.start_for_thread(RunTaskSource::Existing(task_id.to_owned()), flow_id, target)
-        }
+        Some(runner) => runner.start(RunTaskSource::Existing(task_id.to_owned()), flow_id),
         None => Err(Error::Validation("invalid_state")),
     };
     match started {

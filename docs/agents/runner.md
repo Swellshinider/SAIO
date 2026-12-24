@@ -16,8 +16,8 @@ permission controls, which the runner configures from the profile and the tool p
 
 The related specifications are [Agent execution](agent-execution.md) (clients, permissions,
 tools, logs and test commands), [Dynamic nodes](dynamic-nodes.md),
-[Conversations](conversations.md) (run results in chat) and [the Runs
-screen](desktop-app.md#the-runs-screen).
+[Conversations](conversations.md) (run results in chat) and [following a
+run](desktop-app.md#following-a-run).
 
 ## Starting a run
 
@@ -59,10 +59,12 @@ checks:
   name over 64 characters, is replaced by a slug of the id followed by a hash of it.
 - Every dynamic step is wired so it can run, or the run is refused with `node_not_runnable`. The
   rules are under [Start refusals](dynamic-nodes.md#start-refusals), and they only look at the
-  workflow's graph and profiles, so the Runs screen applies the same ones before it offers the
+  workflow's graph and profiles, so the start dialog applies the same ones before it offers the
   workflow.
-- No other run of this project is active. One workflow runs at a time per project, because
-  the engine follows one run and its recovery. Concurrency happens inside the run.
+- The project has room for another run: fewer are active than its `max_concurrent_runs` budget,
+  and than the workflow's own `max_concurrency` for this project when it sets one. A start that
+  finds no room is queued when its request allows it, else refused with `run_active`. Resume
+  applies the same rule.
 
 The run records the base commit (`HEAD` at start), the project's branch at start
 (`base_branch`, empty when `HEAD` is detached or the name is not a safe branch name), the run branch name
@@ -253,8 +255,8 @@ A rejection blocks the node. The operator can then retry it, which asks again, o
 run. A rejected or expired `review_conflict` goes back to the [open conflict](#merge-conflicts).
 
 **Request changes** sends feedback to an upstream agent while keeping a human approval gate
-unapproved. It is available on pending gates and gates blocked by `approval_rejected`, in Runs
-and in run cards inside conversations. The feedback contains 1 to 4000 characters after trimming.
+unapproved. It is available on pending gates and gates blocked by `approval_rejected`, in run
+cards inside conversations. The feedback contains 1 to 4000 characters after trimming.
 
 With one eligible agent the target is selected automatically; with several, the operator chooses
 the step that revises its result. Eligible targets are completed upstream agents with reports
@@ -596,8 +598,8 @@ and not made twice.
   branches are retained.
 - **Other state.** Open approvals are withdrawn and raised again when needed. Pending
   questions keep their saved answer history and worktree checkpoints. External effects
-  are reconciled before repeating a push, pull request or merge. Only one run can be active
-  per project. Project open sweeps abandoned worktrees, keeping checkpointed ones and those
+  are reconciled before repeating a push, pull request or merge. Active runs stay within
+  `max_concurrent_runs`. Project open sweeps abandoned worktrees, keeping checkpointed ones and those
   of a run that resumes meanwhile.
 
 ## Consistency
@@ -662,7 +664,7 @@ Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `inval
 `command_denied`, `approval_rejected`, `rework_exhausted`, `changes_requested`, and for the
 dynamic steps `empty_plan`, `too_many_items`, `invalid_decision`, `no_plan_items`,
 `not_chosen`, `source_skipped` and `other_first` (the reasons a step was left out). They are
-stored on the node and in the event trail, never as prose, and the Runs screen translates
+stored on the node and in the event trail, never as prose, and the app translates
 each one as `runs.code.<code>`, showing a code it does not know as it is.
 
 ## Acceptance criteria

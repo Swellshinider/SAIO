@@ -94,7 +94,7 @@
   "nav.palette.new_workflow": "Nuevo flujo de trabajo",
   "nav.palette.toggle_sidebar": "Alternar barra lateral",
   "nav.palette.toggle_sidebar_search": "Buscar en el historial de la barra lateral",
-  "nav.palette.toggle_inspector": "Alternar inspector de ejecución",
+  "nav.palette.toggle_inspector": "Alternar inspector de la conversación",
   "nav.project_locked": "Abierto en otra ventana",
   "nav.project_loading": "Configuración del proyecto",
   "nav.project_opening": "Abriendo proyecto…",

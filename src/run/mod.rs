@@ -55,7 +55,9 @@ pub(crate) use engine::{conflict_agent, is_denied, step_has_instructions, step_w
 pub use engine::{conflict_sides, publication};
 #[cfg(test)]
 pub use prepare::flow_requires_git;
-pub use prepare::{Admission, StartRequest, prepare_or_enqueue, prepare_with_guidance};
+pub use prepare::{
+    Admission, StartRequest, host_thread, prepare_or_enqueue, prepare_with_guidance,
+};
 #[cfg(test)]
 pub use prepare::{prepare, prepare_with};
 
@@ -590,12 +592,22 @@ pub enum Notice {
     ThreadRunStarted {
         run_id: String,
         thread_id: String,
+        /// The operator asked for this run just now, so the app may move to it. Not so for
+        /// triggers, the automation worker and queued requests.
+        operator: bool,
     },
+    /// A run the operator asked for just now started without a conversation.
+    Started(String),
     /// The run changed. Read it from the store.
     Changed(String),
+    /// A start the operator asked for just now went to the queue instead.
+    StartQueued,
     /// The persistent run queue changed (enqueued, cancelled, drained or paused).
     QueueChanged,
     Failed(Error),
+    /// A failure of work nobody is waiting on (a trigger, the queue, the engine's own
+    /// progress), so a pending start of the operator's keeps its place.
+    BackgroundFailed(Error),
     /// A `RunTaskSource::Claim` start was refused, so the picker's task has no run.
     ClaimRefused(Error),
 }
@@ -679,6 +691,9 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The engine thread, seen from the UI.
 pub struct Runner {
+    /// When a screen test sets it, commands stay here and never reach the engine.
+    #[cfg(test)]
+    pub(crate) held: RefCell<Option<Vec<Command>>>,
     tx: Sender<Msg>,
     notices: Receiver<Notice>,
     /// Where the engine and a start send notices. A forwarding thread passes them on to
@@ -758,6 +773,8 @@ impl Runner {
         let stop = closing.clone();
         let thread = std::thread::spawn(move || engine.run_loop(rx, stop));
         Ok(Self {
+            #[cfg(test)]
+            held: RefCell::default(),
             tx,
             notices,
             notice_tx,
@@ -793,6 +810,11 @@ impl Runner {
     }
 
     pub fn send(&self, command: Command) {
+        #[cfg(test)]
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.push(command);
+            return;
+        }
         let msg = match command {
             Command::Resume(id) => Msg::Resume(id, PendingResume::new(&self.pending_resumes)),
             command => Msg::Command(command),
@@ -880,11 +902,16 @@ impl Runner {
                     let _ = notices.send(Notice::ThreadRunStarted {
                         run_id: run.id,
                         thread_id,
+                        operator: !claim,
                     });
                 }
                 Ok(Some((run, None))) => {
                     let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
-                    let _ = notices.send(Notice::Changed(run.id));
+                    let _ = notices.send(if claim {
+                        Notice::Changed(run.id)
+                    } else {
+                        Notice::Started(run.id)
+                    });
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -964,19 +991,32 @@ impl Runner {
                     let _ = notices.send(Notice::ThreadRunStarted {
                         run_id: run.id,
                         thread_id,
+                        operator: !triggered,
                     });
                 }
                 Ok(Some(Admission::Started(run, None))) => {
                     let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
-                    let _ = notices.send(Notice::Changed(run.id));
+                    let _ = notices.send(if triggered {
+                        Notice::Changed(run.id)
+                    } else {
+                        Notice::Started(run.id)
+                    });
                 }
                 Ok(Some(Admission::Queued(_entry))) => {
-                    let _ = notices.send(Notice::QueueChanged);
+                    let _ = notices.send(if triggered {
+                        Notice::QueueChanged
+                    } else {
+                        Notice::StartQueued
+                    });
                 }
                 Ok(None) => {}
                 Err(error) if triggered && error.code() == "task_required" => {}
                 Err(error) => {
-                    let _ = notices.send(Notice::Failed(error));
+                    let _ = notices.send(if triggered {
+                        Notice::BackgroundFailed(error)
+                    } else {
+                        Notice::Failed(error)
+                    });
                 }
             }
         });

@@ -148,7 +148,7 @@ const SIDEBAR_RANGE: std::ops::RangeInclusive<f32> = 200.0..=420.0;
 const RAIL_WIDTH: f32 = 56.0;
 const FOLD_THRESHOLD: f32 = 150.0;
 
-/// Runs right-hand inspector default width and bounds.
+/// Conversation inspector default width and bounds.
 pub(crate) const INSPECTOR_DEFAULT: f32 = 340.0;
 pub(crate) const INSPECTOR_RANGE: std::ops::RangeInclusive<f32> = 280.0..=520.0;
 

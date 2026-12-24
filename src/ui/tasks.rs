@@ -18,8 +18,8 @@ use super::{Ctx, error_text, runs, threads, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::Error;
 use crate::i18n::Locale;
-use crate::model::{ExecutionLocation, Priority, Task, TaskInput, TaskStatus, Thread};
-use crate::run::{RunTaskSource, RunThreadTarget};
+use crate::model::{Priority, Task, TaskInput, TaskStatus, Thread};
+use crate::run::RunTaskSource;
 use crate::theme::{self, Tone};
 
 mod actions;
@@ -111,7 +111,7 @@ pub struct State {
     run: Option<RunInfo>,
     /// The workflow picked for the Run button.
     flow: Option<String>,
-    /// A run was started from here without a thread: the shell shows the Runs screen.
+    /// A run was started from here without a thread: the shell shows the Automations screen.
     pub go_to_runs: bool,
     /// A run was started from here into a new linked thread: the shell follows it in Threads.
     pub go_to_threads: bool,

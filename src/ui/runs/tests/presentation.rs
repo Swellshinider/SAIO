@@ -17,7 +17,6 @@ fn the_log_tail_its_chooser_and_its_cut_notice_are_clean_and_bounded() {
     std::fs::write(dir.join("a-1-0.jsonl"), "a\u{202e}b\nsecond instance\n").unwrap();
     let mut state = State {
         selected: Some("run-seed1".into()),
-        tab: Tab::Log,
         node: Some("a".into()),
         log_file: Some(LogFile {
             round: 0,
@@ -41,19 +40,14 @@ fn the_log_tail_its_chooser_and_its_cut_notice_are_clean_and_bounded() {
     assert_eq!(second.lines, ["ab", "second instance"]);
     assert!(toasts.is_empty());
     for locale in Locale::ALL {
-        for key in [
-            "runs.log.cut",
-            "runs.log.file",
-            "runs.list.count",
-            "runs.list.older",
-        ] {
+        for key in ["runs.log.cut", "runs.log.file"] {
             assert_ne!(locale.text(key), key);
         }
     }
 }
 
 #[test]
-fn the_agent_tab_parses_chat_and_choosing_a_step_switches_to_agent() {
+fn the_log_of_an_agent_parses_into_a_chat() {
     let s = seed("runs-agent-render");
     let dir = s.dir.0.join(".saio").join("runs").join("run-seed1");
     std::fs::create_dir_all(&dir).unwrap();
@@ -69,7 +63,6 @@ fn the_agent_tab_parses_chat_and_choosing_a_step_switches_to_agent() {
     std::fs::write(dir.join("a-0-0.jsonl"), lines.join("\n") + "\n").unwrap();
     let mut state = State {
         selected: Some("run-seed1".into()),
-        tab: Tab::Agent,
         node: Some("a".into()),
         ..State::default()
     };
@@ -87,27 +80,21 @@ fn the_agent_tab_parses_chat_and_choosing_a_step_switches_to_agent() {
     assert!(matches!(chat[7], Entry::Finished { failed: false, .. }));
     assert!(!chat.iter().any(|e| matches!(e, Entry::Raw(_))));
     assert!(cx.toasts.is_empty());
-
-    state.tab = Tab::Log;
-    apply(&mut state, &mut cx, Act::Node("a".into()));
-    assert_eq!(state.tab, Tab::Agent);
 }
 
 #[test]
-fn resume_waits_while_another_run_is_active_or_a_start_is_preparing() {
+fn resume_waits_only_while_no_slot_is_free() {
     let s = seed("runs-resume-wait");
-    let run = s.ws.store.run("run-seed3").unwrap();
+    let store = &s.ws.store;
+    let run = store.run("run-seed3").unwrap();
     assert_eq!(run.status, RunStatus::Interrupted);
-    for (active, starting, waits) in [
-        (None, false, false),
-        (Some("run-seed3"), false, false),
-        (Some("run-seed1"), false, true),
-        (None, true, true),
-    ] {
-        let others = other_active(active, &run, starting);
-        assert_eq!(others, waits, "{active:?} {starting}");
-        assert_eq!(can_resume(&run, others), !waits);
-    }
+    let room = || store.can_admit_run(&run.flow.id, Some(&run.id)).unwrap();
+    // Other runs are active and the project takes only one at a time.
+    assert!(!can_resume(&run, room()));
+    let mut budget = store.budget().unwrap();
+    budget.max_concurrent_runs = 16;
+    store.save_budget(&budget).unwrap();
+    assert!(can_resume(&run, room()));
 }
 
 // ---- Dynamic steps & presentation invariants ----------------------------------------------
@@ -168,11 +155,10 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
 }
 
 #[test]
-fn header_meta_and_failures_are_cleaned_and_bounded() {
+fn failures_are_cleaned_and_bounded() {
     let s = seed("runs-header-failures");
     let mut run = s.ws.store.run("run-seed1").unwrap();
     run.task.as_mut().unwrap().title = format!("A very long task title {}", "word ".repeat(120));
-    run.base_commit = "0123456789abcdef".into();
     for (i, node) in run.nodes.iter_mut().enumerate() {
         node.status = NodeStatus::Blocked;
         node.failure = Some(if i == 0 {
@@ -182,10 +168,6 @@ fn header_meta_and_failures_are_cleaned_and_bounded() {
         });
     }
     for locale in Locale::ALL {
-        let meta = header_meta_text(locale, &run);
-        assert!(meta.contains("0123456789"));
-        assert!(!meta.contains("abcdef"));
-
         let (notices, more) = header_failure_notices(locale, &run);
         assert_eq!(notices.len(), FAILURE_NOTICES);
         let cause = locale.text("runs.code.tests_failed");
@@ -318,13 +300,9 @@ fn a_workflow_that_cannot_start_records_the_step_and_reason() {
             settings: FlowSettings::default(),
         })
         .unwrap();
-    let mut state = State::default();
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-    step(&mut state, &mut cx);
-    let data = state.data.as_ref().unwrap();
-    assert_eq!(data.hidden_flows, 1);
-    let (name, refusal) = &data.hidden_reasons[0];
+    let options = start_dialog::load_options(&s.ws.store, Some(&s.app_store)).unwrap();
+    assert_eq!(options.hidden, 1);
+    let (name, refusal) = &options.hidden_reasons[0];
     assert_eq!(name, "Needs a planner");
     assert_eq!(refusal.key, "runs.refusal.rule.fanout_source");
     assert_eq!(refusal.node, "fan");
@@ -596,7 +574,7 @@ fn a_failed_agent_step_parses_client_error_message() {
         node: Some("a".into()),
         ..State::default()
     };
-    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
     assert!(data.log.chat.iter().any(|entry| matches!(
         entry,
         Entry::Finished {
@@ -608,84 +586,30 @@ fn a_failed_agent_step_parses_client_error_message() {
 }
 
 #[test]
-fn an_answer_that_could_not_be_sent_keeps_its_draft() {
-    let s = seed("runs-answer");
-    let mut state = State::default();
-    let target = QuestionTarget {
-        instance: 0,
-        round: 1,
-        question: 1,
-    };
-    state
-        .answers
-        .insert(("run-seed2".into(), "a".into(), target), "Postgres".into());
-    state
-        .answers
-        .insert(("run-seed2".into(), "b".into(), target), "Other".into());
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-    let answer = Command::Answer {
-        run: "run-seed2".into(),
-        node: "a".into(),
-        target,
-        text: "Postgres".into(),
-    };
-    apply(&mut state, &mut cx, Act::Send(answer));
-    assert!(!toasts.is_empty());
-    assert_eq!(state.answers.len(), 2);
-}
-
-#[test]
-fn dismiss_overlay_closes_start_dialog_then_cancel_confirmation() {
+fn dismiss_overlay_closes_the_start_dialog_and_leaves_the_forms_alone() {
     let mut state = State {
         start_open: true,
-        confirm_cancel: true,
         ..State::default()
     };
+    state.automation.open = true;
     assert!(state.dismiss_overlay());
-    assert!(!state.start_open && state.confirm_cancel);
-    assert!(state.dismiss_overlay());
-    assert!(!state.confirm_cancel);
+    assert!(!state.start_open && state.automation.open);
     assert!(!state.dismiss_overlay());
-}
-
-#[test]
-fn fold_state_is_pruned_for_runs_outside_the_loaded_window() {
-    let s = seed("runs-folds-prune");
-    let mut state = State::default();
-    state
-        .folds
-        .insert("run:run-seed6:chat:a:0:0:0".into(), true);
-    state
-        .folds
-        .insert("run:run-vanished:chat:a:0:0:0".into(), true);
-    let mut toasts = Toasts::default();
-    let mut cx = ctx_of(&s, &mut toasts);
-    step(&mut state, &mut cx);
-    assert!(state.folds.contains_key("run:run-seed6:chat:a:0:0:0"));
-    assert!(!state.folds.contains_key("run:run-vanished:chat:a:0:0:0"));
+    assert!(state.automation.open);
 }
 
 #[gpui_kit::test]
-fn switching_runs_prunes_answer_and_extend_inputs(cx: &mut TestAppContext) {
+fn a_limit_input_goes_when_its_step_no_longer_stops(cx: &mut TestAppContext) {
     init_gpui(cx);
-    let s = seed("runs-inputs-prune");
-    // Give run-seed1 an active question AND a limit_exceeded extendable node.
-    let mut r1 = s.ws.store.run("run-seed1").unwrap();
-    r1.nodes[0].status = NodeStatus::AwaitingAnswer;
-    r1.nodes[0].agent_instances = vec![AgentInstance {
-        status: InstanceStatus::AwaitingAnswer,
-        question: Some("Which port?".into()),
-        question_id: 1,
-        ..AgentInstance::default()
-    }];
-    r1.nodes[1].status = NodeStatus::Blocked;
-    r1.nodes[1].failure = Some("limit_exceeded".into());
-    r1.nodes[1].agent_instances = vec![AgentInstance {
+    let s = seed("runs-extend-prune");
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    run.nodes[1].status = NodeStatus::Blocked;
+    run.nodes[1].failure = Some("limit_exceeded".into());
+    run.nodes[1].agent_instances = vec![AgentInstance {
         stopped_at_limit: true,
         ..AgentInstance::default()
     }];
-    s.ws.store.save_run(&r1).unwrap();
+    s.ws.store.save_run(&run).unwrap();
 
     let fake = Scripted::shared();
     let root = s.dir.0.clone();
@@ -706,37 +630,28 @@ fn switching_runs_prunes_answer_and_extend_inputs(cx: &mut TestAppContext) {
     let app = window.read_with(visual_cx, |root, _| {
         root.view().clone().downcast::<SaioApp>().unwrap()
     });
+    let inputs = |visual_cx: &mut gpui_kit::VisualTestContext| {
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            app.projects[0].screens.runs.extend_inputs.len()
+        })
+    };
+    app.update(visual_cx, |app, cx| {
+        app.open_run(app.projects[0].root.clone(), "run-seed1".into(), cx);
+    });
+    assert_eq!(inputs(visual_cx), 1);
 
-    // Open run-seed1 -> creates answer_inputs and extend_inputs (with owned Subscriptions).
-    visual_cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.projects[0].tab = AppTab::Runs;
-            app.projects[0].screens.runs.selected = Some("run-seed1".into());
-            app.projects[0].screens.runs.stale = true;
-            cx.notify();
-        });
+    run.nodes[1].status = NodeStatus::Succeeded;
+    app.update(visual_cx, |app, cx| {
+        let crate::app::Mode::Project(ws) = &app.projects[0].mode else {
+            panic!("a project is open");
+        };
+        ws.store.save_run(&run).unwrap();
+        app.projects[0].screens.threads.on_run_changed("run-seed1");
+        cx.notify();
     });
-    visual_cx.run_until_parked();
-    app.read_with(visual_cx, |app, _| {
-        let r = &app.projects[0].screens.runs;
-        assert_eq!(r.answer_inputs.len(), 1);
-        assert_eq!(r.extend_inputs.len(), 1);
-    });
-
-    // Switch to run-seed6 (Cancelled, no AwaitingAnswer or extendable nodes) -> both maps prune to 0.
-    visual_cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.projects[0].screens.runs.selected = Some("run-seed6".into());
-            app.projects[0].screens.runs.stale = true;
-            cx.notify();
-        });
-    });
-    visual_cx.run_until_parked();
-    app.read_with(visual_cx, |app, _| {
-        let r = &app.projects[0].screens.runs;
-        assert!(r.answer_inputs.is_empty());
-        assert!(r.extend_inputs.is_empty());
-    });
+    assert_eq!(inputs(visual_cx), 0);
 }
 
 #[test]

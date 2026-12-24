@@ -6,6 +6,7 @@ use super::*;
 use crate::run::git::{SHOWN_RESOLUTION_FILES, conflict_folder, resolution_diffs};
 use crate::run::{Failure, FileDiff, ResolveHow};
 use crate::theme::px;
+use crate::ui::confirm::{self, Confirm};
 
 /// The most lines of one file's patch drawn.
 const SHOWN_PATCH_LINES: usize = 200;
@@ -233,14 +234,18 @@ pub(super) fn render_conflicts(
                     })),
             ),
         );
-        let root_cancel = root.to_path_buf();
+        let (root_cancel, run_id) = (root.to_path_buf(), run.id.clone());
         actions = actions.child(
             Button::new(ElementId::Name(format!("conflict-cancel-{id}").into()))
+                .debug_selector({
+                    let id = format!("runs-conflict-cancel-{id}");
+                    move || id
+                })
                 .ghost()
                 .small()
                 .label(locale.text("runs.action.cancel").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    dispatch_act(app, &root_cancel, Act::AskCancel, cx);
+                    ask_cancel(app, &root_cancel, &run_id, cx);
                 })),
         );
         cards.push(card.child(actions).into_any_element());
@@ -248,20 +253,25 @@ pub(super) fn render_conflicts(
     cards
 }
 
+/// The question is the card's own, keyed by run.
+fn ask_cancel(app: &mut SaioApp, root: &Path, run_id: &str, cx: &mut Context<SaioApp>) {
+    if let Some(i) = app.entry_index(root) {
+        app.projects[i].screens.threads.confirm_cancel_run = Some(run_id.to_owned());
+        cx.notify();
+    }
+}
+
 /// Reads, off the UI thread, what an agent changed for each resolution waiting for review.
 pub(super) fn load_changes(
     app: &mut SaioApp,
     index: usize,
     run: &Run,
+    approvals: &[Approval],
     root: &Path,
     cx: &mut Context<SaioApp>,
 ) {
     let runs = &mut app.projects[index].screens.runs;
-    let Some(data) = runs.data.as_ref() else {
-        return;
-    };
-    let wanted: Vec<_> = data
-        .approvals
+    let wanted: Vec<_> = approvals
         .iter()
         .filter(|a| a.status == ApprovalStatus::Pending)
         .filter(|a| a.action == ApprovalAction::ReviewConflict)

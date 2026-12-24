@@ -1,4 +1,4 @@
-//! Collapsible per-project Task Automation card on the Runs screen.
+//! The per-project Task Automation settings, its wording and its recent activity.
 
 mod controls;
 
@@ -12,11 +12,12 @@ use crate::theme::px;
 
 const MAX_VISIBLE_LOGS: usize = 8;
 
-/// Lightweight UI state for the Runs Task Automation card.
+/// Lightweight UI state for Task Automation.
 ///
-/// Never queries SQLite per frame; refreshes only when entering Runs, on
+/// Never queries SQLite per frame; refreshes only when entering Automations, on
 /// `AutomationNotice::Changed`, or after saving settings.
 pub(crate) struct UiState {
+    /// The settings modal is open.
     pub(crate) open: bool,
     stale: bool,
     loaded: bool,
@@ -56,6 +57,26 @@ impl Default for UiState {
 impl UiState {
     pub(in crate::ui) fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    /// Closes the settings modal. Edits that were not saved are dropped.
+    pub(in crate::ui) fn close(&mut self) {
+        self.open = false;
+        self.draft = self.saved.clone();
+        self.invalidate_inputs();
+    }
+
+    /// The open settings hold edits. `enabled` is not one of them: the form does not set it.
+    pub(in crate::ui) fn dirty(&self) -> bool {
+        let edited = AutomationConfig {
+            enabled: self.saved.enabled,
+            ..self.draft.clone()
+        };
+        self.open && edited != self.saved
+    }
+
+    pub(in crate::ui) fn workflows(&self) -> &[(String, String)] {
+        &self.workflows
     }
 
     pub(super) fn invalidate_inputs(&mut self) {
@@ -109,11 +130,6 @@ impl UiState {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_open_for_test(&mut self, open: bool) {
-        self.open = open;
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_status_override_for_test(&mut self, status: Option<AutomationStatus>) {
         self.status_override = status;
     }
@@ -131,7 +147,7 @@ impl UiState {
     }
 }
 
-pub(super) fn sync_entities(
+pub(in crate::ui) fn sync_entities(
     app: &mut SaioApp,
     index: usize,
     window: &mut Window,
@@ -294,27 +310,20 @@ pub(super) fn sync_entities(
     }
 }
 
-fn save_settings(
-    app: &mut SaioApp,
-    root: &Path,
-    enabled_override: Option<bool>,
-    show_toast: bool,
-    cx: &mut Context<SaioApp>,
-) -> bool {
+fn save_settings(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
     let Some(idx) = app.entry_index(root) else {
-        return false;
+        return;
     };
     let locale = app.locale;
     let entry = &mut app.projects[idx];
     let Mode::Project(ws) = &entry.mode else {
-        return false;
+        return;
     };
-    let persisted_enabled = enabled_override.unwrap_or_else(|| {
-        ws.store
-            .automation_config()
-            .map(|c| c.enabled)
-            .unwrap_or(entry.screens.runs.automation.saved.enabled)
-    });
+    let persisted_enabled = ws
+        .store
+        .automation_config()
+        .map(|c| c.enabled)
+        .unwrap_or(entry.screens.runs.automation.saved.enabled);
     let mut to_save = entry.screens.runs.automation.draft.clone();
     to_save.enabled = persisted_enabled;
     match ws.store.save_automation_config(&to_save) {
@@ -332,20 +341,15 @@ fn save_settings(
             if let Some(handle) = &entry.automation {
                 handle.reload_config();
             }
-            if show_toast {
-                app.toasts
-                    .push(locale.text("runs.automation.saved"), Tone::Success);
-            }
-            cx.notify();
-            true
+            app.toasts
+                .push(locale.text("runs.automation.saved"), Tone::Success);
         }
         Err(err) => {
             app.toasts
                 .push(super::super::error_text(locale, &err), Tone::Danger);
-            cx.notify();
-            false
         }
     }
+    cx.notify();
 }
 
 pub(in crate::ui) fn status_badge(locale: Locale, phase: &AutomationPhase) -> (Tone, String) {
@@ -457,245 +461,8 @@ pub(in crate::ui) fn current_status(entry: &ProjectEntry) -> AutomationStatus {
         .unwrap_or_default()
 }
 
-pub(super) fn render_card(
-    app: &SaioApp,
-    index: usize,
-    root: &Path,
-    locale: Locale,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let s = theme::surfaces(cx);
-    let entry = &app.projects[index];
-    let has_handle = entry.automation.is_some();
-    let status = current_status(entry);
-    let ui = &entry.screens.runs.automation;
-    let open = ui.open;
-    let (badge_tone, badge_label) = status_badge(locale, &status.phase);
-    let is_picking = matches!(status.phase, AutomationPhase::Picking);
-    let is_running_or_picking = matches!(
-        status.phase,
-        AutomationPhase::Picking | AutomationPhase::Running { .. }
-    );
-    let is_active_loop = matches!(
-        status.phase,
-        AutomationPhase::Waiting { .. }
-            | AutomationPhase::Picking
-            | AutomationPhase::Running { .. }
-    );
-    let is_paused = matches!(status.phase, AutomationPhase::Paused { .. });
-
-    let r_toggle = root.to_path_buf();
-    let r_toggle_btn = root.to_path_buf();
-    let r_start = root.to_path_buf();
-    let r_pause = root.to_path_buf();
-    let r_check = root.to_path_buf();
-
-    let header_left = h_flex()
-        .id("runs-auto-header-toggle")
-        .debug_selector(|| "runs-auto-card".into())
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .on_click(cx.listener(move |app, _, _, cx| {
-            if let Some(idx) = app.entry_index(&r_toggle) {
-                app.projects[idx].screens.runs.automation.open =
-                    !app.projects[idx].screens.runs.automation.open;
-                cx.notify();
-            }
-        }))
-        .child(
-            Icon::new(if open {
-                theme::icon::CHEVRON_DOWN
-            } else {
-                theme::icon::CHEVRON_RIGHT
-            })
-            .xsmall()
-            .text_color(s.muted),
-        )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text)
-                .child(locale.text("runs.automation.title").to_owned()),
-        )
-        .when(is_picking, |row| row.child(Spinner::new().xsmall()))
-        .child(
-            div()
-                .debug_selector(|| "runs-auto-status-badge".into())
-                .child(theme::badge(badge_tone, badge_label, cx)),
-        );
-
-    let mut controls = h_flex().flex_shrink_0().items_center().gap(px(6.0));
-    if is_active_loop {
-        controls = controls.child(
-            Button::new("runs-auto-pause")
-                .debug_selector(|| "runs-auto-pause".into())
-                .secondary()
-                .xsmall()
-                .disabled(!has_handle)
-                .label(locale.text("runs.automation.action.pause").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(idx) = app.entry_index(&r_pause)
-                        && let Some(handle) = &app.projects[idx].automation
-                    {
-                        handle.pause_loop();
-                        cx.notify();
-                    }
-                })),
-        );
-    } else {
-        let btn_label = if is_paused {
-            locale.text("runs.automation.action.resume")
-        } else {
-            locale.text("runs.automation.action.start")
-        }
-        .to_owned();
-        controls = controls.child(
-            Button::new("runs-auto-start")
-                .debug_selector(|| "runs-auto-start".into())
-                .primary()
-                .xsmall()
-                .disabled(!has_handle)
-                .icon(theme::icon::PLAY)
-                .label(btn_label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    let Some(idx) = app.entry_index(&r_start) else {
-                        return;
-                    };
-                    let missing_flow = app.projects[idx]
-                        .screens
-                        .runs
-                        .automation
-                        .draft
-                        .workflow_id
-                        .trim()
-                        .is_empty();
-                    if missing_flow {
-                        app.projects[idx].screens.runs.automation.open = true;
-                    }
-                    let dirty = app.projects[idx].screens.runs.automation.draft
-                        != app.projects[idx].screens.runs.automation.saved;
-                    if dirty {
-                        let _ = save_settings(app, &r_start, Some(true), false, cx);
-                    }
-                    if let Some(idx) = app.entry_index(&r_start)
-                        && let Some(handle) = &app.projects[idx].automation
-                    {
-                        handle.start_loop();
-                        cx.notify();
-                    }
-                })),
-        );
-    }
-
-    controls = controls
-        .child(
-            Button::new("runs-auto-check-now")
-                .debug_selector(|| "runs-auto-check-now".into())
-                .ghost()
-                .xsmall()
-                .icon(theme::icon::REFRESH)
-                .disabled(!has_handle || is_running_or_picking)
-                .label(locale.text("runs.automation.action.check_now").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    let Some(idx) = app.entry_index(&r_check) else {
-                        return;
-                    };
-                    let dirty = app.projects[idx].screens.runs.automation.draft
-                        != app.projects[idx].screens.runs.automation.saved;
-                    if dirty {
-                        let _ = save_settings(app, &r_check, None, false, cx);
-                    }
-                    if let Some(idx) = app.entry_index(&r_check)
-                        && let Some(handle) = &app.projects[idx].automation
-                    {
-                        handle.check_now();
-                        cx.notify();
-                    }
-                })),
-        )
-        .child(
-            Button::new("runs-auto-toggle")
-                .debug_selector(|| "runs-auto-toggle".into())
-                .ghost()
-                .xsmall()
-                .icon(if open {
-                    theme::icon::CHEVRON_DOWN
-                } else {
-                    theme::icon::CHEVRON_RIGHT
-                })
-                .tooltip(
-                    locale
-                        .text(if open {
-                            "runs.automation.collapse"
-                        } else {
-                            "runs.automation.expand"
-                        })
-                        .to_owned(),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(idx) = app.entry_index(&r_toggle_btn) {
-                        app.projects[idx].screens.runs.automation.open =
-                            !app.projects[idx].screens.runs.automation.open;
-                        cx.notify();
-                    }
-                })),
-        );
-
-    let mut card = v_flex()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(20.0))
-        .py(px(8.0))
-        .border_b_1()
-        .border_color(s.border)
-        .bg(s.surface)
-        .gap(px(8.0))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(header_left)
-                .child(controls),
-        );
-
-    if let AutomationPhase::Paused { reason } = &status.phase {
-        card = card.child(
-            div()
-                .debug_selector(|| "runs-auto-paused-notice".into())
-                .child(theme::notice(
-                    Tone::Warning,
-                    paused_notice(locale, reason),
-                    cx,
-                )),
-        );
-    }
-
-    if let Some(err) = &status.last_error {
-        let text = locale.format(
-            "runs.automation.last_error",
-            &[("error", &reason_text(locale, err))],
-        );
-        card = card.child(
-            div()
-                .debug_selector(|| "runs-auto-error-notice".into())
-                .child(theme::notice(Tone::Danger, text, cx)),
-        );
-    }
-
-    if open {
-        card = card.child(render_expanded_body(app, index, root, locale, cx));
-    }
-
-    card.into_any_element()
-}
-
-fn render_expanded_body(
+/// The settings form and the recent activity, shown in the Configure modal.
+pub(in crate::ui) fn render_form(
     app: &SaioApp,
     index: usize,
     root: &Path,
@@ -787,36 +554,32 @@ fn render_expanded_body(
         (None, None) => div().into_any_element(),
     };
 
-    let top_grid = h_flex()
+    let interval_label = if card_seconds.is_some() {
+        "runs.automation.interval_card"
+    } else {
+        "runs.automation.interval"
+    };
+    let top_grid = v_flex()
         .w_full()
-        .items_start()
-        .gap(px(12.0))
-        .child(div().flex_1().min_w_0().child(widgets::field(
+        .gap(px(10.0))
+        .child(widgets::field(
             locale.text("runs.automation.workflow").to_owned(),
             None,
             workflow_select,
             cx,
-        )))
-        .child(
-            div().w(px(160.0)).flex_shrink_0().child(widgets::field(
-                locale
-                    .text(if card_seconds.is_some() {
-                        "runs.automation.interval_card"
-                    } else {
-                        "runs.automation.interval"
-                    })
-                    .to_owned(),
-                None,
-                interval_control,
-                cx,
-            )),
-        )
-        .child(div().flex_1().min_w_0().child(widgets::field(
+        ))
+        .child(widgets::field(
             locale.text("runs.automation.picker_mode").to_owned(),
             None,
             picker_mode_select,
             cx,
-        )));
+        ))
+        .child(widgets::field(
+            locale.text(interval_label).to_owned(),
+            None,
+            interval_control,
+            cx,
+        ));
 
     let agent_section = (cur_mode == TaskPickerMode::Agent).then(|| {
         let r_agent = root.to_path_buf();
@@ -931,7 +694,7 @@ fn render_expanded_body(
             .small()
             .label(locale.text("runs.automation.save").to_owned())
             .on_click(cx.listener(move |app, _, _, cx| {
-                let _ = save_settings(app, &r_save, None, true, cx);
+                save_settings(app, &r_save, cx);
             })),
     );
 
@@ -941,11 +704,6 @@ fn render_expanded_body(
         .id("runs-auto-body")
         .debug_selector(|| "runs-auto-body".into())
         .w_full()
-        .max_h(px(420.0))
-        .overflow_y_scrollbar()
-        .pt(px(8.0))
-        .border_t_1()
-        .border_color(s.border)
         .gap(px(10.0))
         .child(top_grid)
         .when_some(agent_section, |col, sec| col.child(sec))

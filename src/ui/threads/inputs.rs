@@ -61,8 +61,19 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
                                 runs_map.insert(run_id.clone(), (run, approvals));
                             }
                         }
-                        let active_run = store.active_run().ok().flatten().map(|r| r.id);
-                        Ok((thread, items, skipped, runs_map, active_run))
+                        // The engine's own rule: the project's and the workflow's limits.
+                        let resumable: HashSet<String> = runs_map
+                            .values()
+                            .map(|(run, _)| run)
+                            .filter(|run| {
+                                run.status == RunStatus::Interrupted
+                                    && store
+                                        .can_admit_run(&run.flow.id, Some(&run.id))
+                                        .unwrap_or(false)
+                            })
+                            .map(|run| run.id.clone())
+                            .collect();
+                        Ok((thread, items, skipped, runs_map, resumable))
                     })
                     .ok()
             })
@@ -90,7 +101,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         state.cached_flows = Some(flows);
     }
     if needs_thread {
-        if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
+        if let Some((thread, items, skipped, runs_map, resumable)) = fetched.5 {
             let count = items.len();
             // A thread being opened follows its turn; later, new output is followed only
             // from the end, which includes the blank tail under the last row.
@@ -105,14 +116,14 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             state.last_item_count = count;
             state.cached_thread = Some((thread, items, skipped));
             state.cached_runs = runs_map;
-            state.cached_active_run = active_run;
+            state.cached_resumable = resumable;
             state.reconcile_cancel_confirm();
             state.reconcile_queue_edit();
         } else {
             state.selected = None;
             state.cached_thread = None;
             state.cached_runs.clear();
-            state.cached_active_run = None;
+            state.cached_resumable.clear();
             state.reconcile_cancel_confirm();
             state.reconcile_queue_edit();
         }
