@@ -3,6 +3,12 @@ use super::project_menu_tabs;
 use crate::model::AutomationPhase;
 use crate::theme::px;
 
+/// Whether a pause needs the operator. One they asked for, or the routine one after reopening
+/// SAIO, does not.
+fn paused_by_problem(reason: &str) -> bool {
+    !matches!(reason, "operator" | "reopened")
+}
+
 pub(super) fn render_projects_list(
     app: &SaioApp,
     recents_rows: &[SidebarRecentsRow],
@@ -107,11 +113,11 @@ pub(super) fn render_projects_list(
                         Tone::Success,
                         locale.text("runs.automation.sidebar.running").to_owned(),
                     )),
-                    AutomationPhase::Paused { .. } => Some((
+                    AutomationPhase::Paused { reason } if paused_by_problem(&reason) => Some((
                         Tone::Warning,
                         locale.text("runs.automation.sidebar.paused").to_owned(),
                     )),
-                    AutomationPhase::Stopped => None,
+                    AutomationPhase::Paused { .. } | AutomationPhase::Stopped => None,
                 }
             });
         let root_menu = root.clone();
@@ -558,4 +564,17 @@ pub(super) fn render_projects_list(
         projects_list = projects_list.child(block);
     }
     projects_list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paused_by_problem;
+
+    #[test]
+    fn only_a_pause_caused_by_a_problem_is_flagged() {
+        assert!(!paused_by_problem("operator"));
+        assert!(!paused_by_problem("reopened"));
+        assert!(paused_by_problem("run_failed"));
+        assert!(paused_by_problem("run_awaiting_approval"));
+    }
 }

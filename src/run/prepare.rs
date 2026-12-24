@@ -368,10 +368,18 @@ pub fn prepare_or_enqueue(
         }
 
         let (task, run_inputs, trigger) = match req.task {
-            RunTaskSource::Existing(task_id) | RunTaskSource::Claim(task_id) => (
+            RunTaskSource::Existing(task_id) => (
                 Some(store.get::<Task>(store::TASK, &task_id)?),
                 BTreeMap::new(),
                 RunTriggerMeta::default(),
+            ),
+            RunTaskSource::Claim(task_id) => (
+                Some(store.get::<Task>(store::TASK, &task_id)?),
+                BTreeMap::new(),
+                RunTriggerMeta {
+                    kind: RunTriggerKind::Automation,
+                    ..Default::default()
+                },
             ),
             RunTaskSource::Create(input) => (
                 Some(store.create_task(input)?),
@@ -445,7 +453,15 @@ pub fn prepare_or_enqueue(
             store.add_event(&run.id, Actor::System, EventKind::Warning, None, detail)?;
         }
 
-        let attached_thread = match (req.thread_target, existing_thread) {
+        // Every run has a conversation to happen in, when an agent can own one.
+        let target = req.thread_target.or_else(|| {
+            preferred_thread_profile(&agents, &run.flow).map(|profile_id| RunThreadTarget::New {
+                profile_id,
+                title: None,
+                location: ExecutionLocation::Worktree,
+            })
+        });
+        let attached_thread = match (target, existing_thread) {
             (Some(RunThreadTarget::Existing { .. }), Some(mut thread)) => {
                 if let Some(run_task_id) = run.task_id() {
                     let needs_link = match thread.task_id.as_deref() {
@@ -459,17 +475,7 @@ pub fn prepare_or_enqueue(
                 thread.updated_at = now.clone();
                 store.save_thread(&thread)?;
                 let seq = store.next_thread_seq(&thread.id)?;
-                let item = ThreadItem {
-                    id: store.new_id("ti")?,
-                    thread_id: thread.id.clone(),
-                    turn: thread.active_turn,
-                    seq,
-                    created_at: now,
-                    kind: ThreadItemKind::RunCard {
-                        run_id: run.id.clone(),
-                    },
-                };
-                store.save_thread_item(&item)?;
+                add_run_card(store, &thread, seq, &run.id, now)?;
                 Some(thread.id)
             }
             (
@@ -480,42 +486,95 @@ pub fn prepare_or_enqueue(
                 }),
                 _,
             ) => {
-                let thread_profile = agents
+                let profile = agents
                     .iter()
                     .find(|a| a.id == profile_id)
                     .ok_or(Error::NotFound)?;
-                let thread_id = store.new_id("th")?;
-                let thread = store.build_thread_with_profile(
-                    thread_id,
-                    ThreadCreate {
-                        profile_id,
-                        title: title.or_else(|| Some(run.display_title())),
-                        model_override: None,
-                        location,
-                        task_id: run.task_id().map(str::to_owned),
-                        skill_overrides: ThreadSkillOverrides::default(),
-                        instruction_overrides: Default::default(),
-                        permission_mode: None,
-                    },
-                    thread_profile,
-                )?;
-                store.save_thread(&thread)?;
-                let item = ThreadItem {
-                    id: store.new_id("ti")?,
-                    thread_id: thread.id.clone(),
-                    turn: 0,
-                    seq: 1,
-                    created_at: now,
-                    kind: ThreadItemKind::RunCard {
-                        run_id: run.id.clone(),
-                    },
-                };
-                store.save_thread_item(&item)?;
-                Some(thread.id)
+                Some(create_run_thread(store, &run, profile, title, location)?)
             }
             _ => None,
         };
 
         Ok(Admission::Started(Box::new(run), attached_thread))
+    })
+}
+
+/// The agent that owns a run's new conversation: the first enabled one the workflow's steps
+/// use, else any enabled one.
+fn preferred_thread_profile(agents: &[AgentProfile], flow: &WorkflowDefinition) -> Option<String> {
+    let enabled = |id: &str| agents.iter().any(|a| a.enabled && a.id == id);
+    flow.nodes
+        .iter()
+        .filter_map(|n| n.profile_id.as_deref())
+        .find(|id| enabled(id))
+        .map(str::to_owned)
+        .or_else(|| agents.iter().find(|a| a.enabled).map(|a| a.id.clone()))
+}
+
+/// A new conversation holding the card of `run`. Called inside a transaction.
+fn create_run_thread(
+    store: &Store,
+    run: &Run,
+    profile: &AgentProfile,
+    title: Option<String>,
+    location: ExecutionLocation,
+) -> Result<String> {
+    // A worktree needs Git, so without it the conversation works in the project folder.
+    let location = match run.workspace_mode {
+        WorkspaceMode::GitWorktree => location,
+        WorkspaceMode::DirectorySnapshot => ExecutionLocation::Local,
+    };
+    let thread = store.build_thread_with_profile(
+        store.new_id("th")?,
+        ThreadCreate {
+            profile_id: profile.id.clone(),
+            title: title.or_else(|| Some(run.display_title())),
+            model_override: None,
+            location,
+            task_id: run.task_id().map(str::to_owned),
+            skill_overrides: ThreadSkillOverrides::default(),
+            instruction_overrides: Default::default(),
+            permission_mode: None,
+        },
+        profile,
+    )?;
+    store.save_thread(&thread)?;
+    add_run_card(store, &thread, 1, &run.id, store.now()?)?;
+    Ok(thread.id)
+}
+
+fn add_run_card(
+    store: &Store,
+    thread: &Thread,
+    seq: u64,
+    run_id: &str,
+    created_at: String,
+) -> Result<()> {
+    store.save_thread_item(&ThreadItem {
+        id: store.new_id("ti")?,
+        thread_id: thread.id.clone(),
+        turn: thread.active_turn,
+        seq,
+        created_at,
+        kind: ThreadItemKind::RunCard {
+            run_id: run_id.to_owned(),
+        },
+    })
+}
+
+/// The conversation that hosts `run_id`, made now when it has none (an older run, or its
+/// conversation was deleted). `None` when there is none and no agent is enabled to own one.
+pub fn host_thread(store: &Store, agents: &[AgentProfile], run_id: &str) -> Result<Option<String>> {
+    store.atomic(|store| {
+        if let Some(thread) = store.run_host_thread(run_id)? {
+            return Ok(Some(thread.id));
+        }
+        let run = store.run(run_id)?;
+        let Some(profile) = preferred_thread_profile(agents, &run.flow)
+            .and_then(|id| agents.iter().find(|a| a.id == id))
+        else {
+            return Ok(None);
+        };
+        create_run_thread(store, &run, profile, None, ExecutionLocation::Worktree).map(Some)
     })
 }

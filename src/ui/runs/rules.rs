@@ -13,15 +13,9 @@ pub fn can_cancel(run: &Run) -> bool {
     run.status.is_active() || run.status == RunStatus::Interrupted
 }
 
-/// Whether something else owns the project, so an interrupted run has to wait: another run
-/// is active, or a start is preparing one that is not in the store yet.
-pub fn other_active(active: Option<&str>, run: &Run, starting: bool) -> bool {
-    starting || active.is_some_and(|id| id != run.id)
-}
-
-/// Another active run keeps the project, so an interrupted one waits.
-pub fn can_resume(run: &Run, other_active: bool) -> bool {
-    run.status == RunStatus::Interrupted && !other_active
+/// `room` is what `Store::can_admit_run` says, the rule the engine resumes by.
+pub fn can_resume(run: &Run, room: bool) -> bool {
+    run.status == RunStatus::Interrupted && room
 }
 
 pub fn can_decide(run: &Run, approval: &Approval) -> bool {
@@ -140,24 +134,4 @@ pub fn startable_flows(store: &Store) -> Result<(Vec<WorkflowDefinition>, Unstar
         }
     }
     Ok((ok, no))
-}
-
-/// Picks an enabled agent profile to own a newly created workflow thread: first an enabled agent
-/// referenced by `flow_id`, falling back to any enabled agent in the project.
-pub(crate) fn preferred_thread_profile(store: &Store, flow_id: &str) -> Option<String> {
-    let agents = store.agents().ok()?;
-    let enabled: Vec<&AgentProfile> = agents.iter().filter(|a| a.enabled).collect();
-    if enabled.is_empty() {
-        return None;
-    }
-    if let Ok(Some(flow)) = store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
-        for node in &flow.nodes {
-            if let Some(pid) = node.profile_id.as_deref()
-                && enabled.iter().any(|a| a.id == pid)
-            {
-                return Some(pid.to_owned());
-            }
-        }
-    }
-    enabled.first().map(|a| a.id.clone())
 }

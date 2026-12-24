@@ -75,33 +75,6 @@ pub(crate) fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>,
     (notices, more)
 }
 
-pub(super) fn header_meta_text(locale: Locale, run: &Run) -> String {
-    let mut meta = vec![format!(
-        "{}: {}",
-        locale.text("runs.meta.started"),
-        minute(&run.created_at)
-    )];
-    if let Some(at) = &run.finished_at {
-        meta.push(format!(
-            "{}: {}",
-            locale.text("runs.meta.finished"),
-            minute(at)
-        ));
-    }
-    if !run.branch.is_empty() {
-        meta.push(format!(
-            "{}: {}",
-            locale.text("runs.meta.branch"),
-            run.branch
-        ));
-    }
-    if !run.base_commit.is_empty() {
-        let base: String = run.base_commit.chars().take(10).collect();
-        meta.push(format!("{}: {base}", locale.text("runs.meta.base")));
-    }
-    meta.join(" · ")
-}
-
 pub(crate) struct PlanItemView {
     pub(crate) fold_key: String,
     pub(crate) title: String,

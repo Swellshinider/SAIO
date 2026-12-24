@@ -276,7 +276,7 @@ impl SaioApp {
         match tab {
             Tab::Threads => ui::threads::render(self, index, window, cx),
             Tab::Tasks => ui::tasks::render(self, index, window, cx),
-            Tab::Runs => ui::runs::render(self, index, window, cx),
+            Tab::Runs => ui::automations::render(self, index, window, cx),
             Tab::Settings => ui::settings::render(self, index, window, cx),
         }
     }
@@ -535,9 +535,21 @@ impl Render for SaioApp {
                     let was_file_picker =
                         tab == Tab::Threads && app.projects[idx].screens.threads.file_picker_open();
                     let handled = match tab {
-                        Tab::Threads => app.projects[idx].screens.threads.dismiss_overlay(),
+                        Tab::Threads => {
+                            let screens = &mut app.projects[idx].screens;
+                            screens.runs.dismiss_conflict_confirm()
+                                || screens.threads.dismiss_overlay()
+                        }
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
-                        Tab::Runs => app.projects[idx].screens.runs.dismiss_overlay(),
+                        Tab::Runs => {
+                            app.projects[idx].screens.runs.dismiss_overlay()
+                                || ui::automations::leave(
+                                    app,
+                                    idx,
+                                    ui::automations::Then::Close,
+                                    cx,
+                                )
+                        }
                         Tab::Settings => false,
                     };
                     if handled {

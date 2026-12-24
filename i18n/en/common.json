@@ -97,7 +97,7 @@
   "nav.palette.new_workflow": "New workflow",
   "nav.palette.toggle_sidebar": "Toggle sidebar",
   "nav.palette.toggle_sidebar_search": "Search sidebar history",
-  "nav.palette.toggle_inspector": "Toggle run inspector",
+  "nav.palette.toggle_inspector": "Toggle conversation inspector",
   "nav.project_locked": "Open in another window",
   "nav.project_loading": "Project setup",
   "nav.project_opening": "Opening project…",

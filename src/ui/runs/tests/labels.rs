@@ -215,8 +215,8 @@ fn actions_are_enabled_only_where_the_engine_accepts_them() {
         let live = matches!(status, RunStatus::Running | RunStatus::AwaitingApproval);
         let open = live || matches!(status, RunStatus::Queued | RunStatus::Interrupted);
         assert_eq!(can_cancel(&run), open, "{status:?}");
-        assert_eq!(can_resume(&run, false), status == RunStatus::Interrupted);
-        assert!(!can_resume(&run, true), "another run is active");
+        assert_eq!(can_resume(&run, true), status == RunStatus::Interrupted);
+        assert!(!can_resume(&run, false), "no slot is free");
         assert_eq!(can_decide(&run, &pending(&run)), live);
         let mut decided = pending(&run);
         decided.status = ApprovalStatus::Approved;

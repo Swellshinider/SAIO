@@ -77,7 +77,10 @@ impl ExprContext {
                 outputs.insert(state.node_id.clone(), map);
             }
         }
-        let run_inputs_taint = if run.trigger.kind == RunTriggerKind::Manual {
+        let run_inputs_taint = if matches!(
+            run.trigger.kind,
+            RunTriggerKind::Manual | RunTriggerKind::Automation
+        ) {
             Taint::Trusted
         } else {
             Taint::UntrustedExternal

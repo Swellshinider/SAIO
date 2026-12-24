@@ -5,6 +5,7 @@ pub(crate) mod activity;
 pub mod agents;
 pub mod agents_hub;
 pub mod app_settings;
+pub mod automations;
 pub mod changes;
 pub mod command_palette;
 pub mod confirm;

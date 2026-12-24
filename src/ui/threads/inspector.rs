@@ -18,21 +18,44 @@ pub(super) fn render_thread_inspector(
     let locale = app.locale;
     let root = app.projects[index].root.clone();
     let changes_open = app.projects[index].screens.threads.changes.open;
+    // The run tab exists while the conversation has a run card.
+    let threads = &app.projects[index].screens.threads;
+    let run_id = threads
+        .focused_run
+        .clone()
+        .filter(|id| threads.cached_runs.contains_key(id));
+    let run_open = !changes_open && threads.run_tab && run_id.is_some();
+    let mut tabs = vec![
+        UiTab::new().label(locale.text("threads.changes.overview").to_owned()),
+        UiTab::new().label(locale.text("threads.changes.title").to_owned()),
+    ];
+    if run_id.is_some() {
+        tabs.push(UiTab::new().label(locale.text("threads.inspector.run").to_owned()));
+    }
     let tab_bar = TabBar::new("thread-inspector-tabs")
         .underline()
         .xsmall()
-        .selected_index(usize::from(changes_open))
-        .children([
-            UiTab::new().label(locale.text("threads.changes.overview").to_owned()),
-            UiTab::new().label(locale.text("threads.changes.title").to_owned()),
-        ])
+        .selected_index(if run_open {
+            2
+        } else {
+            usize::from(changes_open)
+        })
+        .children(tabs)
         .on_click(cx.listener(move |app, selected: &usize, _, cx| {
             if let Some(index) = app.entry_index(&root) {
+                app.projects[index].screens.threads.run_tab = *selected == 2;
                 changes::select_tab(app, index, *selected == 1, cx);
+                cx.notify();
             }
         }));
     let body = if changes_open {
         changes::render(app, index, thread, items, window, cx)
+    } else if let Some(run_id) = run_id.filter(|_| run_open) {
+        div()
+            .debug_selector(|| "thread-inspector-run".into())
+            .size_full()
+            .children(runs::inspector(app, index, &run_id, cx))
+            .into_any_element()
     } else {
         let profile = app.projects[index]
             .screens

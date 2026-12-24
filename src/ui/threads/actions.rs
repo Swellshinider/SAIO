@@ -523,8 +523,7 @@ pub(super) fn commit_queue_edit(
 
 /// Launches a workflow run from the unified New Thread launcher (Workflow mode): atomically
 /// creates a task (or uses the selected task), starts the workflow, and creates a linked thread
-/// embedding a live `RunCard` synced with Runs (falling back to Runs only if the project has no
-/// enabled agent profile at all).
+/// embedding a live `RunCard` (none when no agent is enabled to own a conversation).
 pub(crate) fn launch_from_composer(
     app: &mut SaioApp,
     root: &Path,
@@ -627,17 +626,12 @@ pub(crate) fn launch_from_composer(
         if let Some(reason) = refusal {
             (None, Err(reason.text(app.locale)))
         } else if let Some(runner) = runner {
-            let target = runs::preferred_thread_profile(app_store, &flow_id).map(|profile_id| {
-                RunThreadTarget::New {
-                    profile_id,
-                    title: None,
-                    // Workflow mode shows no workspace selector, so Chat's choice does not apply.
-                    location: ExecutionLocation::Worktree,
-                }
-            });
-            let opens_thread = target.is_some();
+            // The run gets a conversation when an agent can own one.
+            let opens_thread = app_store
+                .agents()
+                .is_ok_and(|agents| agents.iter().any(|a| a.enabled));
             let res = runner
-                .start_for_thread(task_source, &flow_id, target)
+                .start(task_source, &flow_id)
                 .map_err(|err| error_text(app.locale, &err));
             (Some(opens_thread), res)
         } else {

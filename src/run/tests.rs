@@ -794,11 +794,17 @@ impl Rig {
     /// The first notice that is an error, as its code.
     fn failure(&self) -> Option<&'static str> {
         self.notices.try_iter().find_map(|n| match n {
-            Notice::Failed(error) | Notice::ClaimRefused(error) => Some(match error {
+            Notice::Failed(error)
+            | Notice::BackgroundFailed(error)
+            | Notice::ClaimRefused(error) => Some(match error {
                 Error::Validation(code) => code,
                 _ => "other",
             }),
-            Notice::Changed(_) | Notice::ThreadRunStarted { .. } | Notice::QueueChanged => None,
+            Notice::Changed(_)
+            | Notice::Started(_)
+            | Notice::ThreadRunStarted { .. }
+            | Notice::StartQueued
+            | Notice::QueueChanged => None,
         })
     }
 

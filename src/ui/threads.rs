@@ -6,7 +6,7 @@
 //! no HTML, no image loads, no clickable links, strict parser bounds; see `docs/security.md`).
 //! Tool I/O, diffs, approvals, and errors stay strictly plain text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -134,6 +134,8 @@ struct DeleteTarget {
     title: String,
     /// The Worktree branch the operator may delete along with it.
     branch: Option<String>,
+    /// A run shown in it has not finished, and deleting does not stop it.
+    live_run: bool,
 }
 
 pub struct State {
@@ -200,8 +202,8 @@ pub struct State {
     cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
     /// Live `(Run, Vec<Approval>)` snapshots for every `RunCard` item in `cached_thread`.
     pub(crate) cached_runs: HashMap<String, (Run, Vec<Approval>)>,
-    /// Active run ID in this project (for `can_resume` checks on interrupted inline run cards).
-    pub(crate) cached_active_run: Option<String>,
+    /// Shown runs that are interrupted and that the engine would admit again now.
+    pub(crate) cached_resumable: HashSet<String>,
     /// Draft answers for inline agent questions inside embedded `RunCard`s.
     pub(crate) run_answers: HashMap<run_card::AnswerKey, String>,
     /// Lazy GPUI textarea entities for inline agent questions inside embedded `RunCard`s.
@@ -209,6 +211,10 @@ pub struct State {
         HashMap<run_card::AnswerKey, (Entity<TextareaState>, Subscription)>,
     /// Inline cancel confirmation state for a specific `run_id` inside a `RunCard`.
     pub(crate) confirm_cancel_run: Option<String>,
+    /// The run card the operator is following. Without one, the newest live card.
+    focused_run: Option<String>,
+    /// The inspector shows the focused run.
+    run_tab: bool,
     /// Select the newly created thread when `Notice::ThreadRunStarted` arrives.
     follow_thread_run: bool,
     /// Draft text saved before launching a workflow so async `prepare` failures restore it.
@@ -270,10 +276,12 @@ impl Default for State {
             cached_flows: None,
             cached_thread: None,
             cached_runs: HashMap::new(),
-            cached_active_run: None,
+            cached_resumable: HashSet::new(),
             run_answers: HashMap::new(),
             run_answer_inputs: HashMap::new(),
             confirm_cancel_run: None,
+            focused_run: None,
+            run_tab: false,
             follow_thread_run: false,
             pending_workflow_draft: None,
             prompt_input: None,
@@ -316,8 +324,14 @@ impl State {
         self.cached_flows = None;
         self.cached_thread = None;
         self.cached_runs.clear();
-        self.cached_active_run = None;
+        self.cached_resumable.clear();
         self.file_picker.loaded_for = None;
+    }
+
+    /// Whether the delete question that is open warns of an unfinished run.
+    #[cfg(test)]
+    pub(crate) fn delete_warns_of_a_run(&self) -> Option<bool> {
+        self.confirm_delete.as_ref().map(|target| target.live_run)
     }
 
     pub fn open_new(&mut self) {
@@ -351,12 +365,6 @@ impl State {
         self.refresh();
     }
 
-    pub fn open_new_workflow(&mut self) {
-        self.open_new();
-        self.composer_mode = ComposerMode::Workflow;
-        self.prompt_input = None;
-    }
-
     /// Opens the New Thread composer in Chat mode pre-filled with an existing task's title,
     /// description, and acceptance criteria so the operator can edit before sending.
     pub fn open_from_task(&mut self, task: &Task, locale: Locale) {
@@ -365,6 +373,54 @@ impl State {
         self.selected_task = Some(task.id.clone());
         self.prompt = format_task_prompt(task, locale);
         self.prompt_input = None;
+    }
+
+    /// The unsent New Thread text.
+    #[cfg(test)]
+    pub fn draft(&mut self) -> &mut String {
+        &mut self.prompt
+    }
+
+    pub(crate) fn focus_run(&mut self, run_id: &str) {
+        self.focused_run = Some(run_id.to_owned());
+    }
+
+    pub(crate) fn open_activity(&mut self, run_id: &str) {
+        self.folds.insert(activity_fold(run_id), true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_run_tab_for_test(&mut self) {
+        self.run_tab = true;
+    }
+
+    /// The runs behind the cards of the open conversation, in the order of the cards.
+    fn card_runs(&self) -> Vec<(Run, Vec<Approval>)> {
+        let Some((_, items, _)) = &self.cached_thread else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ThreadItemKind::RunCard { run_id } => self.cached_runs.get(run_id).cloned(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The focus stays where it is while its card is here, so a run that ends or one that
+    /// starts by itself never moves it.
+    fn resolve_focus(&mut self, cards: &[(Run, Vec<Approval>)]) -> Option<String> {
+        let kept = self
+            .focused_run
+            .clone()
+            .filter(|id| cards.iter().any(|(run, _)| run.id == *id));
+        let focus = kept.or_else(|| {
+            let live = cards.iter().rev().find(|(run, _)| runs::can_cancel(run));
+            Some(live.or_else(|| cards.last())?.0.id.clone())
+        })?;
+        self.focused_run = Some(focus.clone());
+        Some(focus)
     }
 
     pub fn follow_next_thread_run(&mut self) {
@@ -389,6 +445,7 @@ impl State {
             self.confirm_delete = None;
             self.delete_branch = false;
             self.confirm_cancel_run = None;
+            self.focused_run = None;
             self.problem = None;
             self.last_item_count = 0;
             self.reply_input = None;
@@ -419,10 +476,15 @@ impl State {
         self.select_thread(thread_id);
     }
 
-    /// Called when `Runner` emits `Notice::ThreadRunStarted { run_id, thread_id }`.
-    pub fn on_thread_run_started(&mut self, thread_id: String) {
-        self.pending_workflow_draft = None;
-        if self.follow_thread_run {
+    /// Called when `Runner` emits `Notice::ThreadRunStarted`. Only a start the operator asked
+    /// for (`operator`) moves the selection or settles a pending draft.
+    pub fn on_thread_run_started(&mut self, thread_id: String, operator: bool) {
+        if operator {
+            self.pending_workflow_draft = None;
+            // The new card of the run the operator just started takes the focus.
+            self.focused_run = None;
+        }
+        if operator && self.follow_thread_run {
             self.follow_thread_run = false;
             self.prompt.clear();
             self.selected_task = None;
@@ -440,14 +502,14 @@ impl State {
         }
     }
 
-    /// Targeted refresh when a workflow run changes so inline `RunCard`s stay in sync with Runs.
+    /// Targeted refresh when a workflow run changes so inline `RunCard`s stay current.
     /// Keeps the last rendered `cached_runs` in place until `ensure_data` swaps in the fresh
     /// snapshot, avoiding blank frames between `Notice::Changed` and the next draw.
     /// Preserves any open cancel confirmation across ordinary runtime ticks; `reconcile_cancel_confirm`
     /// clears it once the run is no longer cancellable.
     pub fn on_run_changed(&mut self, _run_id: &str) {
         self.stale = true;
-        self.cached_active_run = None;
+        self.cached_resumable.clear();
         self.cached_tasks = None;
         self.cached_flows = None;
     }
@@ -760,6 +822,22 @@ impl State {
     }
 }
 
+/// The fold that shows the live activity of a run's card.
+pub(crate) fn activity_fold(run_id: &str) -> String {
+    format!("card-activity:{run_id}")
+}
+
+/// Follows the runs of the open conversation's cards.
+fn sync_runs(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut Context<SaioApp>) {
+    let threads = &mut app.projects[index].screens.threads;
+    let cards = threads.card_runs();
+    let chat = threads.scroll.clone();
+    if let Some(run_id) = threads.resolve_focus(&cards) {
+        app.projects[index].screens.runs.focus(&run_id);
+    }
+    runs::sync(app, index, &cards, &chat, window, cx);
+}
+
 pub fn thread_tone(status: ThreadStatus) -> Tone {
     match status {
         ThreadStatus::Idle => Tone::Neutral,
@@ -906,6 +984,7 @@ pub fn render(
         ensure_queue_edit_input(app, index, window, cx);
         ensure_split(app, index, cx);
         run_card::sync_question_inputs(app, index, window, cx);
+        sync_runs(app, index, window, cx);
         render_thread_view(app, index, window, cx)
     } else {
         ensure_prompt_input(app, index, window, cx);

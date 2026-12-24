@@ -316,6 +316,7 @@ pub(super) fn render_agent_stream(
     run: &Run,
     root: &Path,
     locale: Locale,
+    said: &[String],
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
@@ -356,11 +357,14 @@ pub(super) fn render_agent_stream(
 
     let mut explained = false;
     if let Some(code) = node_state.and_then(|n| n.failure.as_ref()) {
-        feed = feed.child(theme::notice(
-            Tone::Danger,
-            lookup(locale, "runs.code", code),
-            cx,
-        ));
+        // `said` are the steps whose failure the caller already states above.
+        if !said.contains(&node) {
+            feed = feed.child(theme::notice(
+                Tone::Danger,
+                lookup(locale, "runs.code", code),
+                cx,
+            ));
+        }
         explained = true;
     }
 

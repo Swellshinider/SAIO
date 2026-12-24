@@ -152,6 +152,15 @@ impl Store {
         self.save_trigger(trigger)
     }
 
+    /// Records that the trigger just fired. A deleted one is left deleted.
+    pub fn mark_trigger_fired(&self, id: &str) -> Result<()> {
+        let Some(mut trigger) = self.find::<ProjectTrigger>(TRIGGER, id)? else {
+            return Ok(());
+        };
+        trigger.last_fired_at = Some(self.now()?);
+        self.put(TRIGGER, id, &trigger)
+    }
+
     pub fn delete_trigger(&self, id: &str) -> Result<()> {
         self.remove(TRIGGER, id)
     }

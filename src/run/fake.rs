@@ -1,4 +1,4 @@
-//! A small scripted backend for tests outside the engine (the Runs screen and the app).
+//! A small scripted backend for tests outside the engine (the screens and the app).
 //! Agents succeed at once unless a node is scripted to fail, and Git answers from fields
 //! and touches nothing on disk. `hold` makes Git's first question wait, as a slow repository
 //! does. The engine has its own, richer fake in `tests.rs`.
@@ -611,7 +611,10 @@ pub fn failure(runner: &Runner) -> &'static str {
     let mut code = None;
     wait("a failure notice", || {
         for notice in runner.notices() {
-            if let Notice::Failed(error) | Notice::ClaimRefused(error) = notice {
+            if let Notice::Failed(error)
+            | Notice::BackgroundFailed(error)
+            | Notice::ClaimRefused(error) = notice
+            {
                 code = Some(error.code());
             }
         }
@@ -626,7 +629,7 @@ pub fn changed(runner: &Runner) {
     wait("a change notice", || {
         seen |= runner
             .notices()
-            .any(|notice| matches!(notice, Notice::Changed(_)));
+            .any(|notice| matches!(notice, Notice::Changed(_) | Notice::Started(_)));
         seen
     });
 }

@@ -3,25 +3,106 @@
 use super::*;
 use crate::theme::px;
 
-// ---- Start Run modal -------------------------------------------------------
+/// What the dialog offers, as (id, name) lists.
+pub(super) struct Options {
+    pub(super) tasks: Vec<(String, String)>,
+    pub(super) flows: Vec<(String, String)>,
+    /// Workflows that cannot start: how many, and the first of them with the reason.
+    pub(super) hidden: usize,
+    pub(super) hidden_reasons: Vec<(String, Refusal)>,
+    /// The project is at its limit, so a start waits in the queue.
+    will_queue: bool,
+}
+
+pub(super) fn load_options(store: &Store, app_store: Option<&Store>) -> Result<Options> {
+    let (flows, hidden) = match app_store {
+        Some(app_store) => startable_flows(app_store)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let limit = store.budget()?.max_concurrent_runs.max(1) as usize;
+    Ok(Options {
+        tasks: store
+            .tasks()?
+            .into_iter()
+            .filter(startable)
+            .map(|t| (t.id, t.title))
+            .collect(),
+        flows: flows.into_iter().map(|f| (f.id, f.name)).collect(),
+        hidden: hidden.len(),
+        hidden_reasons: hidden.into_iter().take(MAX_HIDDEN_SHOWN).collect(),
+        will_queue: store.active_runs()?.len() >= limit,
+    })
+}
+
+/// Makes a pick valid: the stored id if it is still offered, else the first. An empty task
+/// pick is "no task" and stays.
+pub(super) fn keep_picks(state: &mut State, options: &Options) {
+    let gone = state.task.as_ref().is_none_or(|current| {
+        !current.is_empty() && !options.tasks.iter().any(|(id, _)| id == current)
+    });
+    if gone {
+        state.task = options.tasks.first().map(|(id, _)| id.clone());
+    }
+    if !options.flows.is_empty() {
+        state.flow = Some(options.flows[pick(&state.flow, &options.flows)].0.clone());
+    }
+}
+
+pub(crate) fn render(
+    app: &mut SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let entry = &mut app.projects[index];
+    let runs = &mut entry.screens.runs;
+    if !runs.start_open {
+        return None;
+    }
+    if runs.start.is_none() {
+        let Mode::Project(ws) = &entry.mode else {
+            return None;
+        };
+        match load_options(&ws.store, app.app_store.as_ref()) {
+            Ok(options) => runs.start = Some(options),
+            Err(error) => {
+                runs.start_open = false;
+                runs.problem(error.code());
+                app.toasts
+                    .push(crate::ui::error_text(app.locale, &error), Tone::Danger);
+                cx.notify();
+                return None;
+            }
+        }
+    }
+    let options = runs.start.take()?;
+    keep_picks(runs, &options);
+    let locale = app.locale;
+    let root = entry.root.clone();
+    let has_runner = entry.runner.is_some();
+    let starting = entry.runner.as_ref().is_some_and(Runner::starting);
+    let dialog = render_card(
+        app, index, &root, locale, starting, has_runner, &options, cx,
+    );
+    app.projects[index].screens.runs.start = Some(options);
+    Some(dialog)
+}
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_start_dialog(
+fn render_card(
     app: &SaioApp,
     index: usize,
     root: &Path,
     locale: Locale,
     starting: bool,
     has_runner: bool,
-    tasks: &Options,
-    flows: &Options,
+    options: &Options,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
+    let (tasks, flows) = (&options.tasks, &options.flows);
     let runs = &app.projects[index].screens.runs;
-    let data = runs.data.as_ref().unwrap();
     let s = theme::surfaces(cx);
 
-    let will_queue = data.active_runs.len() >= data.max_concurrent_runs.max(1) as usize;
+    let will_queue = options.will_queue;
     let reason = if !has_runner {
         Some("runs.start.unavailable")
     } else if flows.is_empty() {
@@ -175,15 +256,15 @@ pub(super) fn render_start_dialog(
         ));
     }
 
-    if data.hidden_flows > 0 {
-        let count = data.hidden_flows.to_string();
+    if options.hidden > 0 {
+        let count = options.hidden.to_string();
         let mut hidden_box = v_flex().w_full().gap(px(4.0)).child(
             div()
                 .text_xs()
                 .text_color(s.muted)
                 .child(locale.format("runs.start.hidden", &[("count", &count)])),
         );
-        for (name, refusal) in &data.hidden_reasons {
+        for (name, refusal) in &options.hidden_reasons {
             let why = refusal.text(locale);
             let text = locale.format("runs.start.hidden_why", &[("flow", name), ("why", &why)]);
             hidden_box = hidden_box.child(div().text_xs().text_color(s.muted).child(text));
@@ -229,6 +310,8 @@ pub(super) fn render_start_dialog(
 
     div()
         .id("runs-start-backdrop")
+        .debug_selector(|| "runs-start-modal".into())
+        .occlude()
         .absolute()
         .inset_0()
         .flex()

@@ -43,7 +43,7 @@ workflow engine. See
   agents go (Git rights, shell, client configuration, approvals, merging, limits) is configured
   by the user ([workflow runner](runner.md), [agent execution](agent-execution.md#permissions)).
   SAIO refuses a permission a client cannot hold rather than weaken it, and keeps a few limits
-  of its own: one active run per project, one active Local conversation per project, Merge,
+  of its own: at most `max_concurrent_runs` active runs per project, one active Local conversation per project, Merge,
   push and pull requests only from Worktree conversations, at most 8 rework notes per run, a
   set budget limit above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
   No step, agent profile, flow or project has a time, cost, token, turn, tool call or agent run
@@ -68,7 +68,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
 
 | Specification | Covers |
 | --- | --- |
-| [Desktop app](desktop-app.md) | Launch, setup, shell and sidebar, Inbox, command palette, tasks, the Runs screen, agents, workflows, limits and tools, skills, instructions and App Settings. |
+| [Desktop app](desktop-app.md) | Launch, setup, shell and sidebar, Inbox, command palette, tasks, automations, agents, workflows, limits and tools, skills, instructions and App Settings. |
 | [Conversations](conversations.md) | Composer, thread view, worktrees, changes and Git actions, archive and run results in chat. |
 | [Workflow runner](runner.md) | Starting and following runs, node kinds, scheduling, approvals, questions, budget, reports, Git, recovery and storage. |
 | [Dynamic nodes](dynamic-nodes.md) | Fan-out, decisions, spawn policies and untrusted agent text. |

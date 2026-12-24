@@ -2,7 +2,8 @@
 
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
 native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`). The
-workflow runner is wired into the Runs screen and runs on the native clients.
+workflow runner is wired into conversations and the Automations screen and runs on the native
+clients.
 
 ## Stack and UI
 
@@ -78,7 +79,7 @@ Search, history and transcript export make no network call.
 ```text
 src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards, window placement saved as it changes (placement.rs)
-src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
+src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, automations.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
 src/error.rs      machine-readable error codes the UI translates as error.<code>
 src/model.rs      domain types, serialized as the stored JSON
@@ -115,7 +116,7 @@ src/run/logs.rs    reads the end of a run's redacted logs back, bounded and with
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
 src/run/transcript.rs a step's chat, read back from its redacted event log
-src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and app)
+src/run/fake.rs   scripted backend for tests outside the engine (screens and app)
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
@@ -190,7 +191,7 @@ Per-user state lives outside any project, in the platform config directory (or
   `last_seen_version`), cached release notes (`release-notes.json`) and staged verified updates
   (`updates/`);
 - the sidebar layout (folded or open, its width, and whether **Recents** is collapsed) and the
-  Runs inspector layout (collapsed or open, and its width).
+  conversation Inspector layout (collapsed or open, and its width).
 
 The config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows and
 `$XDG_CONFIG_HOME/saio` on Linux.
@@ -282,11 +283,12 @@ The engine sweeps abandoned worktrees when a project opens. It preserves and rev
 worktrees needed by pending questions, and the scheduler records usage per instance in the run
 document. [Recovery](agents/runner.md#recovery) describes the lifecycle.
 
-`src/ui/runs.rs` reads runs, events,
-approvals and the log tail from the `Store` and `run::logs` when a notice says something
-changed, when the tab is entered and about once a second while a run is live, and sends the
-runner `Command`s. It reads only the newest runs and finds the active one with an SQL filter, and
-a record it cannot decode is skipped and counted.
+`src/ui/automations.rs` draws the Automations screen: the task automation, the triggers, and the
+queue and newest runs, read from the `Store` on entry, on a runner notice, after its own changes
+and when a trigger fires. `src/ui/runs.rs` serves run cards and the Run tab: it reads the focused
+run's events, approvals and log tail from the `Store` and `run::logs` when a notice says
+something changed and about once a second while it is live, and sends the runner `Command`s.
+Records that cannot be decoded are skipped and counted.
 
 `RealBackend` (`src/run/backend.rs`) is the `Backend` the app uses. An agent job runs the
 Claude Code, Codex or Antigravity client in the agent's worktree, and `src/run/agent.rs` decides what the
@@ -329,7 +331,7 @@ Each open project owns an `AutomationHandle` (`src/run/automation.rs`) backed by
   `RunTaskSource::Claim` start, refused with `task_not_open` when the task is no longer open or is
   queued (the worker then waits for its next check), and forwards run status updates (`notify_run_started`, `notify_run_status`,
   `notify_start_refused`) back to `AutomationHandle`. `AutomationNotice::Changed` refreshes the
-  Runs automation panel and Tasks screen without per-frame SQLite queries. A refused claim raises
+  Automations screen and Tasks screen without per-frame SQLite queries. A refused claim raises
   one toast per code until a run starts or the loop resumes.
 
 ## Providers
@@ -504,8 +506,9 @@ or the run's snapshot for a workflow. Handles share Git locks and worktree owner
 Launching a workflow from a thread composer, the Workflow launcher or a task drawer runs
 `Runner::start_for_thread`, which atomically validates, creates a task when needed, starts the
 run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs` renders that
-card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status, approvals
-and agent questions synced across both views.
+card live, with the approvals, actions, activity and Run tab of `src/ui/runs.rs`. Every admitted
+run gets a card while an agent is enabled to own a conversation: `prepare` puts it in the thread the start names, else in a new one, and
+`run::host_thread` makes that conversation when a run without one is opened.
 
 ### Run results in chat
 

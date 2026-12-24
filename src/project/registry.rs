@@ -115,10 +115,10 @@ pub struct Registry {
     /// The sidebar Recents conversations section is collapsed.
     #[serde(default)]
     pub recents_collapsed: bool,
-    /// The Runs right-hand inspector pane is collapsed.
+    /// The conversation inspector is collapsed.
     #[serde(default)]
     pub inspector_collapsed: bool,
-    /// Width of the open Runs inspector pane, in points.
+    /// Width of the open conversation inspector, in points.
     #[serde(default)]
     pub inspector_width: Option<f32>,
     /// Check GitHub Releases for updates when SAIO starts (enabled by default).

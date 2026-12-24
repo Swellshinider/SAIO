@@ -1,7 +1,7 @@
 //! Live inline workflow run card embedded in a thread stream (`ThreadItemKind::RunCard`).
 //!
-//! Reads the same persisted `Run` and `Approval` records as `ui::runs` and dispatches commands to
-//! the same `Runner`, so status, approvals and agent questions stay in sync across both views.
+//! Draws the persisted `Run` and `Approval` records, borrowing approvals, actions and activity
+//! from `ui::runs`, and dispatches commands to the `Runner`.
 //! All untrusted agent/report/question text is rendered strictly as sanitized plain text.
 
 use crate::theme::px;
@@ -17,18 +17,22 @@ use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::runs::{self, ApprovalBlock};
+use super::runs;
 use crate::app::SaioApp;
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::*;
 use crate::run::logs;
 use crate::run::report;
-use crate::run::{Command, QuestionTarget, Runner};
+use crate::run::{Command, QuestionTarget};
 use crate::theme::{self, Tone};
 use crate::ui::confirm::{self, Confirm};
+use crate::ui::threads::activity_fold;
 
-const APPROVAL_PREVIEW_MAX_H: f32 = 260.0;
+mod steps;
+#[cfg(test)]
+mod tests;
+
 const QUESTION_PREVIEW_MAX_H: f32 = 180.0;
 const RESULT_MAX_H: f32 = 360.0;
 
@@ -57,30 +61,39 @@ pub(crate) fn render_confirm(
     }
     let locale = app.locale;
     let root = app.projects[index].root.clone();
+    let close = move |app: &mut SaioApp| {
+        if let Some(i) = app.entry_index(&root) {
+            app.projects[i].screens.threads.confirm_cancel_run = None;
+        }
+    };
+    let title = run.display_title();
+    let root = app.projects[index].root.clone();
+    let accept = move |app: &mut SaioApp, cx: &mut Context<SaioApp>| {
+        let command = Command::Cancel(run_id.clone());
+        dispatch_command(app, &root, &run_id, command, cx);
+    };
+    Some(cancel_dialog(locale, title, close, accept, cx))
+}
+
+/// The one question asked before a run is cancelled, from a card or from Automations.
+pub(crate) fn cancel_dialog(
+    locale: Locale,
+    title: String,
+    close: impl Fn(&mut SaioApp) + 'static,
+    accept: impl Fn(&mut SaioApp, &mut Context<SaioApp>) + 'static,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
     let ask = Confirm {
         id: "rc-cancel",
         title: locale.text("runs.action.cancel").to_owned(),
         prompt: locale.text("runs.cancel.confirm").to_owned(),
-        subject: Some(run.display_title()),
+        subject: Some(title),
         extra: None,
         back: locale.text("runs.action.keep").to_owned(),
         accept: locale.text("runs.action.cancel_confirm").to_owned(),
         blocked: false,
     };
-    let r_close = root.clone();
-    Some(confirm::dialog(
-        ask,
-        move |app| {
-            if let Some(i) = app.entry_index(&r_close) {
-                app.projects[i].screens.threads.confirm_cancel_run = None;
-            }
-        },
-        move |app, cx| {
-            let command = Command::Cancel(run_id.clone());
-            dispatch_command(app, &root, &run_id, command, cx);
-        },
-        cx,
-    ))
+    confirm::dialog(ask, close, accept, cx)
 }
 
 fn dispatch_command(
@@ -226,7 +239,7 @@ pub(crate) fn sync_question_inputs(
 
 /// Renders one `ThreadItemKind::RunCard` inside the thread stream.
 pub(crate) fn render(
-    app: &SaioApp,
+    app: &mut SaioApp,
     index: usize,
     item_id: &str,
     run_id: &str,
@@ -237,9 +250,7 @@ pub(crate) fn render(
     let root = app.projects[index].root.clone();
     let threads = &app.projects[index].screens.threads;
 
-    let Some((run, approvals)) = threads.cached_runs.get(run_id) else {
-        let r_open = root.clone();
-        let rid = run_id.to_owned();
+    let Some((run, approvals)) = threads.cached_runs.get(run_id).cloned() else {
         return h_flex()
             .id(SharedString::from(format!("thread-run-card-{item_id}")))
             .w_full()
@@ -250,36 +261,22 @@ pub(crate) fn render(
             .border_1()
             .border_color(s.border)
             .items_center()
-            .justify_between()
             .gap(px(8.0))
             .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Icon::new(theme::icon::WORKFLOW)
-                            .xsmall()
-                            .text_color(s.muted),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(s.muted)
-                            .child(locale.format("threads.run_card.missing", &[("id", run_id)])),
-                    ),
+                Icon::new(theme::icon::WORKFLOW)
+                    .xsmall()
+                    .text_color(s.muted),
             )
             .child(
-                Button::new(SharedString::from(format!("rc-open-missing-{item_id}")))
-                    .ghost()
-                    .xsmall()
-                    .label(locale.text("threads.run_card.open_runs").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.open_run(r_open.clone(), rid.clone(), cx);
-                    })),
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.format("threads.run_card.missing", &[("id", run_id)])),
             )
             .into_any_element();
     };
 
+    let run = &run;
     let (tone, status_text) = runs::run_badge(locale, run.status, run.is_blocked());
     let finished_steps = run
         .nodes
@@ -291,11 +288,7 @@ pub(crate) fn render(
         "{} · {finished_steps}/{total_steps}",
         runs::run_cost(locale, run.totals.cost_usd, run.cost_unreported())
     );
-    let starting = app.projects[index]
-        .runner
-        .as_ref()
-        .is_some_and(Runner::starting);
-    let other_active = runs::other_active(threads.cached_active_run.as_deref(), run, starting);
+    let room = threads.cached_resumable.contains(&run.id);
 
     let pending_approvals: Vec<&Approval> = approvals
         .iter()
@@ -319,22 +312,27 @@ pub(crate) fn render(
         theme::status_dot(tone, cx).into_any_element()
     };
 
-    let mut header_actions = h_flex().flex_shrink_0().items_center().gap(px(6.0)).child(
-        div()
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_xs()
-            .text_color(s.muted)
-            .child(compact_stats),
-    );
+    let mut header_actions = h_flex()
+        .max_w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(s.muted)
+                .child(compact_stats),
+        );
 
     if runs::can_cancel(run) {
         if run.status == RunStatus::Interrupted {
             let r_resume = root.clone();
             let rid_resume = run.id.clone();
-            let allowed = runs::can_resume(run, other_active);
+            let allowed = runs::can_resume(run, room);
             let mut resume_btn = Button::new(SharedString::from(format!("rc-resume-{item_id}")))
                 .primary()
-                .xsmall()
+                .small()
                 .disabled(!allowed)
                 .label(locale.text("runs.action.resume").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -346,8 +344,8 @@ pub(crate) fn render(
                         cx,
                     );
                 }));
-            if other_active {
-                resume_btn = resume_btn.tooltip(locale.text("runs.start.busy").to_owned());
+            if !room {
+                resume_btn = resume_btn.tooltip(locale.text("threads.run_card.no_room").to_owned());
             }
             header_actions = header_actions.child(resume_btn);
         }
@@ -368,45 +366,57 @@ pub(crate) fn render(
         );
     }
 
-    let r_open = root.clone();
-    let rid_open = run.id.clone();
+    let copied = run.clone();
     header_actions = header_actions.child(
-        Button::new(SharedString::from(format!("rc-open-{item_id}")))
-            .secondary()
+        Button::new(SharedString::from(format!("rc-copy-{item_id}")))
+            .debug_selector(|| "rc-copy".into())
+            .ghost()
             .xsmall()
-            .icon(theme::icon::PLAY)
-            .label(locale.text("threads.run_card.open_runs").to_owned())
+            .icon(theme::icon::COPY)
+            .tooltip(locale.text("runs.export.copy").to_owned())
             .on_click(cx.listener(move |app, _, _, cx| {
-                app.open_run(r_open.clone(), rid_open.clone(), cx);
+                runs::copy_run_summary(app, &copied, cx);
             })),
     );
 
+    // The names have lines of their own, and the actions drop below them when the card is narrow.
     let header = h_flex()
+        .debug_selector(|| "rc-header".into())
         .w_full()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(10.0))
         .child(
-            h_flex()
-                .flex_1()
+            v_flex()
+                .flex_basis(px(260.0))
+                .flex_grow(1.0)
                 .min_w_0()
-                .items_center()
-                .gap(px(8.0))
-                .child(status_indicator)
-                .child(theme::badge(tone, status_text, cx))
+                .gap(px(2.0))
                 .child(
-                    div()
-                        .min_w_0()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text)
-                        .truncate()
-                        .child(logs::plain(&run.flow.name)),
+                    // The name takes a line of its own rather than shrinking to a few letters.
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(status_indicator)
+                        .child(theme::badge(tone, status_text, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(120.0))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .truncate()
+                                .child(logs::plain(&run.flow.name)),
+                        ),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .debug_selector(|| "rc-title".into())
+                        .w_full()
                         .text_xs()
                         .text_color(s.muted)
                         .truncate()
@@ -415,38 +425,7 @@ pub(crate) fn render(
         )
         .child(header_actions);
 
-    let step_strip = h_flex()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .children(run.nodes.iter().map(|node| {
-            let nt = runs::node_tone(node.status);
-            let ind: AnyElement = if node.status == NodeStatus::Running {
-                Spinner::new().xsmall().into_any_element()
-            } else {
-                theme::status_dot(nt, cx).into_any_element()
-            };
-            h_flex()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(s.elevated)
-                .border_1()
-                .border_color(s.border)
-                .items_center()
-                .gap(px(5.0))
-                .child(ind)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(s.secondary)
-                        .child(logs::plain(&node.node_id)),
-                )
-        }))
-        .when(!run.branch.is_empty(), |row| {
-            row.child(theme::mono_chip(logs::plain(&run.branch), cx))
-        });
+    let step_strip = steps::render_strip(app, index, item_id, run, cx);
 
     let (failures, more_failures) = runs::header_failure_notices(locale, run);
     let cause_line = run.cause.as_deref().map(|code| {
@@ -454,14 +433,28 @@ pub(crate) fn render(
         locale.format("runs.meta.cause", &[("cause", &cause)])
     });
 
-    let approval_blocks: Vec<AnyElement> = pending_approvals
-        .into_iter()
-        .map(|approval| render_inline_approval(app, index, item_id, run, approval, &root, cx))
+    // The failures listed here are not said again by the activity below.
+    let said: Vec<String> = run
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.status, NodeStatus::Blocked | NodeStatus::Failed))
+        .filter(|n| n.failure.is_some())
+        .take(failures.len())
+        .map(|n| n.node_id.clone())
         .collect();
+    let actions = steps::render_actions(app, index, run, &root, cx);
+    let conflicts = runs::conflicts(run, &root, locale, cx);
+    let approval_blocks = runs::approvals(app, index, run, &approvals, &root, cx);
     let question_blocks = render_inline_questions(app, index, item_id, run, &root, cx);
 
+    let (r_focus, rid_focus) = (root.clone(), run.id.clone());
+    let activity = steps::render_activity(app, index, item_id, run, &said, cx);
     let mut card = v_flex()
         .id(SharedString::from(format!("thread-run-card-{item_id}")))
+        .debug_selector(|| "rc-card".into())
+        .on_click(cx.listener(move |app, _, _, cx| {
+            steps::focus(app, &r_focus, &rid_focus, cx);
+        }))
         .w_full()
         .p(px(14.0))
         .gap(px(10.0))
@@ -481,7 +474,11 @@ pub(crate) fn render(
     if let Some(more) = more_failures {
         card = card.child(div().text_xs().text_color(s.muted).child(more));
     }
-    for block in approval_blocks {
+    // Above what waits on the operator, so output that grows never pushes it out of view.
+    if let Some(activity) = activity {
+        card = card.child(activity);
+    }
+    for block in actions.into_iter().chain(conflicts).chain(approval_blocks) {
         card = card.child(block);
     }
     if let Some(result) = render_result(locale, run, cx) {
@@ -520,7 +517,7 @@ pub(crate) fn render(
     card.into_any_element()
 }
 
-/// What the run answered, so the conversation shows it without opening Runs.
+/// What the run answered, so the conversation shows it below the steps.
 fn render_result(locale: Locale, run: &Run, cx: &App) -> Option<AnyElement> {
     let steps = runs::build_run_result(locale, run);
     if steps.is_empty() {
@@ -573,356 +570,6 @@ fn render_result(locale: Locale, run: &Run, cx: &App) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
-}
-
-fn render_inline_approval(
-    app: &SaioApp,
-    index: usize,
-    item_id: &str,
-    run: &Run,
-    approval: &Approval,
-    root: &Path,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let s = theme::surfaces(cx);
-    let locale = app.locale;
-    let warn = theme::tone_colors(Tone::Warning, cx);
-    let folds = &app.projects[index].screens.threads.folds;
-
-    let action = runs::lookup(locale, "runs.approval", approval.action.key());
-    let heading = match &approval.node_id {
-        Some(node) => locale.format(
-            "runs.approvals.for_node",
-            &[("action", &action), ("node", &logs::plain(node))],
-        ),
-        None => action,
-    };
-    let subject = runs::build_approval_subject(locale, run, approval);
-
-    let mut box_el = v_flex()
-        .w_full()
-        .p(px(12.0))
-        .gap(px(8.0))
-        .rounded(px(theme::WIDGET_RADIUS))
-        .bg(s.elevated)
-        .border_1()
-        .border_color(warn.border)
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(Icon::new(theme::icon::WARNING).xsmall().text_color(warn.fg))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(warn.fg)
-                        .child(locale.text("runs.approvals.title").to_owned()),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text)
-                .child(heading),
-        );
-
-    if let Some(branch) = &approval.branch {
-        let text = locale.format("runs.approvals.branch", &[("branch", &logs::plain(branch))]);
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(text));
-    }
-    if let Some(at) = &approval.expires_at {
-        let text = locale.format(
-            "runs.approvals.expires",
-            &[("at", &runs::format_minute(at))],
-        );
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(text));
-    }
-    if let Some(pr_title) = subject.pr_title {
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(pr_title));
-    }
-    if let Some(step_line) = subject.step_line {
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(step_line));
-    }
-    for (label, text) in subject.publication {
-        box_el = box_el
-            .child(div().text_xs().text_color(s.muted).child(label))
-            .child(div().w_full().text_xs().text_color(s.text).child(text));
-    }
-    if approval.action == ApprovalAction::ReviewConflict {
-        let hint = locale.text("runs.conflict.review_elsewhere").to_owned();
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(hint));
-    }
-
-    if !subject.blocks.is_empty() || subject.no_output.is_some() {
-        let mut preview = v_flex().w_full().gap(px(8.0)).p(px(10.0));
-        for block in subject.blocks {
-            match block {
-                ApprovalBlock::Plan {
-                    heading,
-                    summary,
-                    items,
-                    more_items,
-                } => {
-                    preview = preview.child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text)
-                            .child(heading),
-                    );
-                    if let Some(summary) = summary {
-                        preview =
-                            preview.child(div().text_xs().text_color(s.secondary).child(summary));
-                    }
-                    for item in items {
-                        let fold_key = format!("rc:{item_id}:{}", item.fold_key);
-                        let open = fold_open(folds, &fold_key, true);
-                        let r_fold = root.to_path_buf();
-                        let k_fold = fold_key.clone();
-                        let mut fold = v_flex()
-                            .w_full()
-                            .rounded(px(6.0))
-                            .bg(s.surface)
-                            .border_1()
-                            .border_color(s.border)
-                            .p(px(8.0))
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .id(SharedString::from(format!("rc-fold-{fold_key}")))
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(idx) = app.entry_index(&r_fold) {
-                                            toggle_fold(
-                                                &mut app.projects[idx].screens.threads.folds,
-                                                k_fold.clone(),
-                                                true,
-                                            );
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(
-                                        Icon::new(if open {
-                                            theme::icon::CHEVRON_DOWN
-                                        } else {
-                                            theme::icon::CHEVRON_RIGHT
-                                        })
-                                        .xsmall()
-                                        .text_color(s.muted),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(s.text)
-                                            .truncate()
-                                            .child(item.title),
-                                    ),
-                            );
-                        if open {
-                            fold = fold.child(
-                                div()
-                                    .pl(px(18.0))
-                                    .text_xs()
-                                    .text_color(s.secondary)
-                                    .child(item.description),
-                            );
-                            if let Some(note) = item.cut_note {
-                                fold = fold.child(
-                                    div().pl(px(18.0)).text_xs().text_color(s.muted).child(note),
-                                );
-                            }
-                            if let Some(paths_line) = item.paths_line {
-                                fold = fold.child(
-                                    div()
-                                        .pl(px(18.0))
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_xs()
-                                        .text_color(s.muted)
-                                        .child(paths_line),
-                                );
-                            }
-                        }
-                        preview = preview.child(fold);
-                    }
-                    if let Some(more) = more_items {
-                        preview = preview.child(div().text_xs().text_color(s.muted).child(more));
-                    }
-                }
-                ApprovalBlock::RawReport {
-                    node_heading,
-                    fold_key,
-                    raw_label,
-                    raw_text,
-                } => {
-                    let fold_key = format!("rc:{item_id}:{fold_key}");
-                    let open = fold_open(folds, &fold_key, false);
-                    let r_fold = root.to_path_buf();
-                    let k_fold = fold_key.clone();
-                    let mut fold = v_flex()
-                        .w_full()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(s.text)
-                                .child(node_heading),
-                        )
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("rc-raw-{fold_key}")))
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(idx) = app.entry_index(&r_fold) {
-                                        toggle_fold(
-                                            &mut app.projects[idx].screens.threads.folds,
-                                            k_fold.clone(),
-                                            false,
-                                        );
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(
-                                    Icon::new(if open {
-                                        theme::icon::CHEVRON_DOWN
-                                    } else {
-                                        theme::icon::CHEVRON_RIGHT
-                                    })
-                                    .xsmall()
-                                    .text_color(s.muted),
-                                )
-                                .child(div().text_xs().text_color(s.secondary).child(raw_label)),
-                        );
-                    if open {
-                        let (lines, cut) = runs::format_raw_report_lines(&raw_text);
-                        let mut raw_box = v_flex()
-                            .w_full()
-                            .p(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(s.surface)
-                            .border_1()
-                            .border_color(s.border)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_xs()
-                            .text_color(s.secondary)
-                            .gap(px(2.0));
-                        for line in lines {
-                            raw_box = raw_box.child(div().child(line));
-                        }
-                        if cut {
-                            raw_box = raw_box.child(
-                                div()
-                                    .text_color(s.muted)
-                                    .child(locale.text("runs.approvals.report_cut").to_owned()),
-                            );
-                        }
-                        fold = fold.child(raw_box);
-                    }
-                    preview = preview.child(fold);
-                }
-                ApprovalBlock::MoreReports(text) => {
-                    preview = preview.child(div().text_xs().text_color(s.muted).child(text));
-                }
-            }
-        }
-        if let Some(no_output) = subject.no_output {
-            preview = preview.child(div().text_xs().text_color(s.muted).child(no_output));
-        }
-        box_el = box_el.child(
-            div()
-                .w_full()
-                .max_h(px(APPROVAL_PREVIEW_MAX_H))
-                .rounded(px(6.0))
-                .bg(s.surface)
-                .border_1()
-                .border_color(s.border)
-                .overflow_y_scrollbar()
-                .child(preview),
-        );
-    }
-
-    if let Some(budget_used) = subject.budget_used {
-        box_el = box_el.child(div().text_xs().text_color(s.secondary).child(budget_used));
-    }
-
-    // Approve & Reject buttons always come AFTER the subject preview.
-    let allowed = runs::can_decide(run, approval);
-    let r_ok = root.to_path_buf();
-    let r_no = root.to_path_buf();
-    let run_ok = run.id.clone();
-    let run_no = run.id.clone();
-    let ap_ok = approval.id.clone();
-    let ap_no = approval.id.clone();
-
-    box_el
-        .when_some(approval.node_id.as_deref(), |col, node| {
-            col.child(super::plan_revision::render_run(app, index, run, node, cx))
-        })
-        .child(
-            h_flex()
-                .w_full()
-                .pt(px(6.0))
-                .border_t_1()
-                .border_color(s.border)
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    Button::new(SharedString::from(format!(
-                        "rc-{item_id}-reject-{}",
-                        approval.id
-                    )))
-                    .danger()
-                    .small()
-                    .disabled(!allowed)
-                    .label(locale.text("runs.action.reject").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_command(app, &r_no, &run_no, Command::Reject(ap_no.clone()), cx);
-                    })),
-                )
-                .child(if approval.action == ApprovalAction::ReviewConflict {
-                    // What the agent changed is shown in Runs: it is approved there.
-                    let test_id = format!("rc-open-{}", approval.id);
-                    let (root, run_id) = (root.to_path_buf(), run.id.clone());
-                    div().debug_selector(move || test_id.clone()).child(
-                        Button::new(SharedString::from(format!(
-                            "rc-{item_id}-open-{}",
-                            approval.id
-                        )))
-                        .primary()
-                        .small()
-                        .label(locale.text("threads.run_card.open_runs").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_run(root.clone(), run_id.clone(), cx);
-                        })),
-                    )
-                } else {
-                    let test_id = format!("rc-approve-{}", approval.id);
-                    div().debug_selector(move || test_id.clone()).child(
-                        Button::new(SharedString::from(format!(
-                            "rc-{item_id}-approve-{}",
-                            approval.id
-                        )))
-                        .primary()
-                        .small()
-                        .disabled(!allowed)
-                        .label(locale.text("runs.action.approve").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let command = Command::Approve(ap_ok.clone());
-                            dispatch_command(app, &r_ok, &run_ok, command, cx);
-                        })),
-                    )
-                }),
-        )
-        .into_any_element()
 }
 
 fn render_inline_questions(

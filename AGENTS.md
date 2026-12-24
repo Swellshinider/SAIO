@@ -37,7 +37,7 @@ before changing files.
 SAIO is a local workflow tool for a solo developer. One process can open several
 projects, each with an exclusive lock. SAIO is a native Rust desktop app drawn with GPUI and GPUI Component (`gpui-kit`, zero WebView), with
 real local storage in `<project>/.saio/`. Workflows run on the native Claude Code, Codex and
-Antigravity clients through `src/run/` and the Runs screen. Keep provider calls and network listeners out
+Antigravity clients through `src/run/`, followed in conversations and listed under Automations. Keep provider calls and network listeners out
 of the app itself, start agent processes only through the runner's `Backend`, and never call
 a real client from a test (use the fakes in `src/run/fake.rs` and `src/run/tests.rs`).
 Dynamic nodes (fan-out, decision, spawn policies) run in `src/run/dynamic.rs`, and plan items and decisions are untrusted agent text.

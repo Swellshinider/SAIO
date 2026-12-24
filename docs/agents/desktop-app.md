@@ -46,8 +46,8 @@ Conversations, including run results in chat, are specified in
     other projects stay collapsed with `>` chevrons and live status dots; expanding a project
     reveals its conversations right below it, each open project row shows a subtle status indicator
     with a tooltip whenever per-project task automation is active or paused (clicking it opens
-    **Runs**), and each project's `⋯` menu — tooltip **Project
-    options** — opens **Tasks**, **Runs**, **Project settings**, **New conversation** and **Close
+    **Automations**), and each project's `⋯` menu — tooltip **Project
+    options** — opens **Tasks**, **Automations**, **Project settings**, **New conversation** and **Close
     project**), and a collapsible **Recents** section below (`Registry.recents_collapsed`
     persisted per user) with a live status dot on the right.
   - The English text says "conversation" for what the code calls a thread.
@@ -65,12 +65,12 @@ Conversations, including run results in chat, are specified in
   shows the shortcut, and so does the tooltip of the rail's expand button.
   - Drag its handle to resize it between 200 and 420 points.
   - Whether it is folded, how wide it is, and whether **Recents** is collapsed — along with the
-    Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
+    conversation Inspector's open state and width (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
     recent projects, theme and language.
   - The rail mirrors the expanded sidebar in the same order: Search, New conversation, **Add
     project**, Inbox, Agents and Workflows, then a project switcher and a pinned **Settings**
     button that opens App Settings. The switcher menu lists the projects and, for the open one,
-    **Tasks**, **Runs** and **Project settings**. The expand button sits above the **Settings**
+    **Tasks**, **Automations** and **Project settings**. The expand button sits above the **Settings**
     divider.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
@@ -182,8 +182,8 @@ conversation composer in Chat mode pre-filled with the task's title, description
 criteria ready to edit before sending) and **Run**. Delete asks for confirmation.
 
 The drawer's **Run** button starts a run of the chosen workflow (a chooser when several can
-start) on that task and opens a linked conversation with a live run card synced with Runs, or
-the Runs screen when no agent profile can hold the conversation. It is disabled, with the reason
+start) on that task and opens its conversation with a live run card, or the Automations screen
+when no agent is enabled to hold one. It is disabled, with the reason
 next to it, when no workflow can start, a run is active or starting, the task is done, or there
 is no runner. The task board refreshes when a run changes, because the engine moves the task to
 In progress or Blocked.
@@ -438,7 +438,7 @@ and Save checks it with the rest of the policy.
 
 The app owns one `Runner` per open project, built on `RealBackend` for the project folder. The
 backend is handed in when the app is made, so tests build the app on a fake and no test starts a
-client. Dropping the runner (closing the app, or choosing Stop the run and quit) shuts the
+client. Dropping the runner (closing the app, or choosing Stop work and quit) shuts the
 engine down. Agents stop, the run becomes `interrupted`, and checkpointed worktrees are kept for
 [recovery](runner.md#recovery).
 
@@ -448,7 +448,10 @@ or Approve therefore shows at once, even when no run is live and no frame was co
 
 `Runner::start(task, workflow)` returns at once. A worker thread opens its own `Store`
 connection, calls `prepare` with the real `Vcs` (which may wait on Git for up to a minute)
-and, on success, sends `Command::Begin` and a `Notice::Changed`. A refusal arrives as a
+and, on success, sends `Command::Begin` and a notice: `ThreadRunStarted` for a run with a
+conversation (`operator` tells whether the operator asked for it), else `Started` for an
+operator's start and `Changed` for a background one. A start that is queued sends `StartQueued`
+or `QueueChanged` the same way. A refusal arrives as a
 `Notice::Failed` carrying its code, or a `Notice::ClaimRefused` for a picker's claim. While a start prepares, `Runner::starting()` is true,
 the screens show it and a second start is refused with `run_active`. A run that `prepare`
 made is `queued` and already counts as active, so the project stays busy between the worker
@@ -458,177 +461,187 @@ engine also checks inside its own transaction, when it resumes a run, that no ot
 active, because a start on another connection may have committed a queued run since the command
 was sent.
 
-### The Runs screen
+### The Automations screen
 
-Opened from the `⋯` menu (**Project options**, **Runs**) on the project's row in the sidebar,
-from the rail, or from the command palette. It starts workflows and follows one run at a time: a
-header, a strip of step selectors above a centered agent stream (inline approvals with plan and
-report previews, expandable activity summaries, and a reply dock anchored at the
-bottom for agent questions), and a collapsible, resizable right-hand **Inspector** (`Ctrl+\` /
-`Cmd+\`). A workflow with dynamic steps (a fan-out, a decision, per-item or conditional agents)
-runs too. A run needs `git` on the PATH and the `claude`, `codex` or `agy` client the workflow's agents
-use.
+Opened from the `⋯` menu (**Project options**, **Automations**) on the project's row in the
+sidebar, from the rail, or from the command palette. It holds what starts work on its own and
+lists the runs; a run is followed and controlled [in its conversation](#following-a-run).
+**New trigger** sits in the header, and three sections follow.
 
-- **Task automation.** A collapsible **Task automation** card sits near the top of the Runs screen
-  (both with runs present and in the empty state). Its header shows the live status badge
-  (`Stopped`, `Waiting · Xm`, `Picking task…`, `Running`, `Paused`), quick controls (**Start** /
-  **Resume**, **Pause**, **Check now**) and an expand/collapse toggle. When paused (including on
-  project reopen, run failure, cancellation or pending approval), a warning banner explains why
-  alongside any recorded error. Expanding the card configures the target **Workflow**, **Interval
-  (minutes)** (1 to 1440; a workflow with a **Task Picker** step shows the step's seconds instead),
-  **How to choose the task** (**Highest priority (automatic)** or **Chosen
-  by an AI agent** with an enabled **Picker agent** and optional **Picker instructions**),
-  checkboxes for **Check immediately after a run succeeds**, **Mark task Done when run succeeds**
-  and **Pause if a run fails or waits for approval**, **Save settings**, and a **Recent activity**
-  list showing up to 8 recent checks. Configuration and logs are cached in UI state and refreshed
-  only when entering Runs, saving settings, or receiving `AutomationNotice::Changed`.
-- **Start a run.** The command palette's start run action opens a dialog. The **Start run**
-  button of the empty screen, the `+` button in a run's header and **Start another run** under a
-  finished run open the New conversation composer in **Workflow** mode. In the dialog, pick a
-  task (any that is not done) and a workflow, and start. Only workflows that can start are
-  listed: no validation errors, and every dynamic step wired so it can run. The count of the
-  others is shown, with the reason for the first five (the step, the rule and what to change),
-  and a refused click gives the same reason. When a start cannot happen the form says why (no
-  runner, a run already active or starting, nothing to pick). The lists are read again every
-  time the tab is entered, because tasks, workflows, agents and providers change under the other
-  tabs, and the choice is checked again at the click: a task or workflow that is gone, a done
-  task or a workflow that no longer validates is refused with its own message and nothing is
-  started. A refusal from `prepare` or the engine is a toast and stays on the screen until
-  dismissed.
-- **Which run is shown.** The run opened from elsewhere, otherwise the newest. A run is opened
-  from the Inbox, the command
-  palette or a run card in a conversation. A project without runs shows an empty state. Only the
-  newest 50 runs are read, and a run older than those is read by its id. A run record that
-  cannot be read is left out and counted in one standing notice, never a toast per frame; a read
-  that fails outright is said once and tried again every few seconds. The project's active run
-  is found with an SQL filter on the status, so finding it does not depend on how many runs
-  there are.
-- **A run.** Its header holds the status, the task, the workflow and the run branch, with the
-  cost, the finished steps, Cancel and Resume on the right, and **Copy summary**, which puts a
-  sanitized, redacted Markdown summary of the run on the clipboard: the status, workflow, times,
-  branch, base commit, cause, totals and each step's status, verdict and failure code, with no
-  reports or logs. A run that waits only on a blocked
-  step reads **Blocked**, here and wherever the run is listed. A run that counted no cost and
-  uses a client that reports none reads "Cost unavailable".
-  - A finished run also has a line at the bottom with the start and end, the run branch and the
-    base commit.
-  - The cause of a failure is a notice at the top of the stream, then one notice for each
-    blocked or failed step with its cause, "Step tests: The tests failed.", at most three and a
-    line for the rest: a run that waits on a blocked step has no cause of its own.
-  - The pending approvals follow, and the questions agents asked sit in the dock at the bottom
-    (the question as plain text and a box for the answer, sent as `Command::Answer`).
-  - There are four views: Overview (the totals, the steps and the dynamic steps), Activity (the
-    conversation of a step), Log and Events (the event trail, newest event first). With the
-    Inspector open, the stream shows Activity and the Inspector holds Overview, Log and Events;
-    with it closed, the stream switches among all four. Choosing a step opens its Activity view.
-  - Pending and rejected human approval gates keep the plan and decision actions above the
-    selected view, including while the Inspector is open. A rejected gate offers Request changes
-    to revise the plan and Retry to request approval of the same plan.
-  - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on an
-    interrupted run (disabled while another run is active). On a blocked step of a run that is
-    running or waiting: Retry, Extend
-    limit (with its number) only where agents were stopped at their limit, and Skip only where
-    the step's failure action is `await_decision`, as the engine accepts. Retry on a blocked
-    fan-out, decision or per-item node also starts over the planner or orchestrator behind it
-    (see [Dynamic nodes](dynamic-nodes.md#dynamic-nodes)). Approve and Reject for a pending
-    approval of a run that is running or waiting. The engine checks every command again, so a
-    stale click comes back as an error, never as a wrong state.
-  - *Conflicts.* A step stopped on a merge conflict has a card (`src/ui/runs/conflict.rs`) with
-    the conflicted files and the steps they come from, **Resolve with an agent**, **Open folder**,
-    **Continue**, **Retry** and **Cancel run**. Retry and Skip on such a step are confirmed, since
-    they delete the folder and its edits. The approval of an agent's resolution shows its changes
-    per file, read by Git off the UI thread and cut to a bounded length.
-  - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
-    push, open a pull request, merge it, keep a conflict resolution), the step, the branch and the expiry, and what is being
-    approved, before Approve and Reject. A gate or a step that waits shows what the steps it
-    depends on produced, looking through a step that produced nothing to the steps behind it
-    (as a step's prompt does): their plan items (title, description and paths, up to 16), or
-    their reports (up to 8 for a step, one for each instance): a plan report read the same way
-    (its summary and items), any other as pretty-printed JSON folded under "Raw report" (its
-    first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
-    "The report is cut here"). A step that waits on others which produced nothing says so, and a
-    step with nothing before it says nothing. A push and a pull request show the commit message, title
-    and description about to be sent, a merge shows the pull request title, and a push, a pull request, a merge and the budget show the cost so far against
-    the cost limit. A step that waits also names its kind and agent. All of it is text an agent
-    wrote, so it is plain labels cleaned like the log, never Markdown, a link or a command; a
-    description is cut at 2000 characters with a note, and the text scrolls inside the card
-    (at most 320 points high) so the buttons stay in view.
-  - *Totals.* Cost, tokens, agent runs and runtime against the run's limits (the cost limit is
-    the lower of the project's and the flow's; a total without a limit shows its usage alone). The cost of a single step is not stored, so
-    only the run's total is shown. A note says when an agent uses a client that does not
-    report its cost, whose spending a cost limit cannot count.
-  - *Steps.* A list with each step, its kind, status, retries used (and allowed, when the
-    failure action is retry), finished and total instances, the failure code and the actions.
-    Choosing a step shows its log. Without a choice the log is that of the step that is running,
-    else one that needs attention.
-  - *Dynamic steps.* Below the steps, for each step that has one: the items a fan-out
-    recorded (the first 8, with how many more there are), the choice and count of a decision,
-    and the reason a step was left out (`not_chosen` or `source_skipped`). They are text an agent wrote, so they
-    are shown as plain text, cut short, with the same cleaning as the log. The instances of a
-    step are the finished and total count in its row, and each has its own log.
-  - *Activity.* The same file read as a chat (`src/run/transcript.rs`), the way the clients draw
-    it: what the agent said as text, with consecutive thinking and tool calls grouped under
-    one expandable activity summary between messages. The summary shows "Thinking…" while
-    active, then counts of reads, searches, edits, commands and other tools. Counts represent
-    calls, including failed calls. A failure is visible in the summary and opens the group
-    unless the operator has explicitly folded it. Expanded groups show the original ordered
-    items, including tool names, states, targets and folded input and output. Tool outputs grow
-    to at most 320px high and scroll vertically to show longer output. A finished attempt
-    ends its activity indicator even if a tool has no result. While the step runs it opens at the
-    end and follows new output while scrolled to the end, so scrolling up keeps the reading
-    position, and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
-    `stream-json` events, Codex's `exec --json` items (a Codex item that starts and then
-    completes is one row) and Antigravity's `stream-json` events (the chunks of one answer are
-    joined). A line that is not an event is shown as text. A cut line that starts
-    like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it
-    answers is marked done, or failed when the part that is left says so (its output is lost);
-    any other cut line stays text. The output of an MCP tool call shows as its text. Events this
-    version does not know are left out. Text is cleaned after the JSON is decoded and cut (8000
-    characters for what is said, 4000 for an input or an output), and is never interpreted. A
-    failed `result` event (Claude Code, Antigravity) or `turn.failed` (Codex) shows the message of the
-    client, such as an exhausted balance, in a notice under "Failed". The chat only shows what
-    the log kept: a log that reached its size limit says so, and the chat shows the last 512 KiB
-    and 1000 lines. Text arrives one message at a time, not word by word.
-  - *Log.* The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at most
-    512 KiB and 1000 lines of it, each cut at 2000 characters and shown as plain text. Terminal
-    escape sequences (CSI and OSC) are dropped, control characters and the line and paragraph
-    separators become spaces, and invisible format characters (zero-width, the bidirectional
-    controls, the byte order mark) are dropped so they cannot hide or reorder text. A line still
-    being written is left out, invalid UTF-8 is replaced, and a link is never followed (the run
-    folder, its parents and the file are checked, and the names must be plain). With several
-    instances or starts, a chooser picks one, the latest by default. When the step has failed or
-    is blocked, its cause comes first as a notice, translated, so a step that left no log (the
-    client was not found, or could not enforce a permission) is not just "empty". A test step
-    keeps no log: SAIO runs its commands itself, so the tab shows the `TestReport.v1` of the
-    step instead, each command with its exit code, passed or failed, and the end of its output
-    (redacted by the runner, shown as plain text, folded and open for a failed command), then
-    how many commands did not run. The Activity view shows the same notice and results above the
-    chat.
-  - *Event trail.* Time, actor, event, step and detail. Kinds, actors, approval actions and
-    codes are translated, and a code this version does not know is shown as it is.
-- **Freshness.** The screen reads the store when the runner announces a change, when the tab
-  is entered, and about once a second while a run is live, never every frame. The shell takes
-  the runner's notices in `SaioApp::tick` (`src/app.rs`), which runs when the `WakeSignal` that
-  `Runner::on_notice` fires wakes GPUI's foreground loop, also while the window is minimized or
-  hidden, and on a timer: every 500 ms while a run is live and every 100 ms while a start
-  prepares. It refreshes the screens and toasts a failure translated as `error.<code>`. A
-  pending "Cancel this run?" and a chosen log belong to the run on screen and are cleared when
-  another run takes its place, and a refused start clears its pending open, so no run opens for
-  it.
-- **Keyboard and meaning.** Rows, buttons and the step names take focus and act on Enter or
-  Space. Every state is a word as well as a color.
+- **Task automation.** One sentence says what the task automation does ("Every 5 min, picks the highest
+  priority open task → Build"), with the status badge (`Stopped`, `Waiting · Xm`, `Picking task…`,
+  `Running`, `Paused`), **Start** / **Resume** or **Pause**, **Check now** and **Configure**. With
+  no workflow chosen the sentence asks for one, and **Start** and **Check now** are disabled. When
+  paused (including on project reopen, run failure, cancellation or pending approval), a warning
+  says why, alongside any other recorded error. **Configure** opens the **Task automation** form:
+  **Workflow**, **Interval (minutes)** (1 to 1440; a workflow with a **Task Picker** step shows
+  the step's seconds instead), **How to choose the task** (**Highest priority (automatic)** or
+  **Chosen by an AI agent** with an enabled **Picker agent** and optional **Picker instructions**),
+  **Check immediately after a run succeeds**, **Mark task Done when run succeeds**, **Pause if a
+  run fails or waits for approval**, **Save settings** and **Recent activity** (up to 8 checks).
+- **Triggers.** One row for each local trigger: its name, a "When … → workflow" sentence, when it
+  last fired, a switch, and a `⋯` menu with **Edit**, **Run now** and **Delete** (which asks).
+  **New trigger** and **Edit** open one form. **When** takes a **Type** and its settings:
+  **Schedule** (10 to 86400 seconds), **File watch** (a directory inside the project and a file
+  pattern), **Task event**, **Git event** or **Flow completed** (a source workflow and its
+  status). **Then** takes the **Workflow** and a **Name**, which is required. An enabled trigger
+  cannot run a workflow that needs a task. **Run now** starts the workflow as a manual start,
+  without the inputs a firing carries. Reopening a project with an enabled trigger pauses the
+  triggers, and **Resume triggers** turns them back on.
+- **Runs.** The queued starts, each with **Cancel** (which asks), then the newest 50 runs:
+  title (the task, else the trigger's name, else the workflow) on one line, and status,
+  origin (**Task automation**, **Trigger** or **Manual**) and start time under it. A click, or `Enter` or `Space`
+  on the focused row, opens the run's conversation. A paused queue
+  shows **Resume**. A run that has no conversation and cannot get one, because no agent is
+  enabled, says so and offers **Cancel** while it can be cancelled. A run record that cannot be
+  read is left out and counted in one notice.
 
-**Closing the window.** With a run active, or a start preparing, the close request is held
-back (`Window::on_window_should_close`, also a second one while the question is open, and one
-that arrives while the window is minimized) and a dialog asks: Stay, or Stop the run and quit.
-Escape stays. If the store cannot say whether a run is active, the guard asks anyway. Stopping
-shuts the runner down on its own thread while the dialog shows "Stopping the run", so the
-window never freezes on Git, and the window closes when that is done. The run is `interrupted`,
-ready to resume the next time the project opens. If the run ends while the question is open,
-the window closes. With no run active it closes at once.
+**Start a run.** The command palette's **Start run** opens a dialog over this screen. Pick a task
+(any that is not done, or **No task (ad-hoc run)**) and a workflow. Only workflows that can start
+are listed: no validation errors, and every dynamic step wired so it can run. The count of the
+others is shown, with the reason for the first five (the step, the rule and what to change), and
+a refused click gives the same reason. The choice is checked again at the click: a task or
+workflow that is gone, a done task or a workflow that no longer validates is refused with its own
+message and nothing is started. A refusal from `prepare` or the engine is a toast and stays on
+the screen until dismissed. The run opens as a conversation; at the project's concurrency limit
+it is queued and the screen stays. A run needs `git` on the PATH and the `claude`, `codex` or
+`agy` client the workflow's agents use.
 
-Every string exists in the three catalogs (the `runs` area), and a test checks the source
-for every failure code the run module can emit, so a new code cannot ship without a label.
+**Unsaved edits.** Closing a trigger form or the task automation form with unsaved edits
+(Cancel, Close, `Escape`, a click outside or the palette's **Start run**) asks first. An untouched
+form just closes.
+
+The lists are cached and read on entry, when the runner announces a change, after the screen's
+own changes and when a trigger fires, never every frame.
+
+### Following a run
+
+A run happens in a conversation. It is created together with a run card in the conversation the
+start names, or in a new one, titled after the run and owned by the first enabled agent the
+workflow's steps use, else any enabled agent; with no enabled agent it has none. A start by a trigger, the task
+automation or the queue leaves the operator where they are. Opening a run (from Automations, the
+Inbox, the command palette or the title bar) shows its conversation, and makes one for a run that
+has none.
+
+The card holds the status, workflow and task, the cost and finished steps, **Cancel**,
+**Resume**, and **Copy summary**, which puts a sanitized, redacted Markdown summary of the run on
+the clipboard: the status, workflow, times, branch, base commit, cause, totals and each step's
+status, verdict and failure code, with no reports or logs. A run that waits only on a blocked
+step reads **Blocked**, here and wherever the run is listed. A run that counted no cost and uses
+a client that reports none reads "Cost unavailable". Below the header are the step chips with the
+run branch, the causes of failure, the live activity, the actions of stopped steps, conflicts,
+pending approvals, the result and the agents' questions.
+
+- **Focus.** The card last touched is followed, else the newest live one. Step chips and the
+  activity toggle take the keyboard, and a chip's tooltip names its status. Choosing a step chip
+  opens that step under **Activity**, which is open while the run is active and folded once it
+  ends. The conversation Inspector (`Ctrl+\` / `Cmd+\`) has a **Run** tab for the focused run,
+  with **Overview**, **Log** and **Events**.
+- **Failures.** The cause of a failure is a notice on the card, then one notice for each blocked
+  or failed step with its cause, "Step tests: The tests failed.", at most three and a line for the
+  rest: a run that waits on a blocked step has no cause of its own.
+- **Questions.** The question is plain text with a box for the answer, sent as
+  `Command::Answer`, and a button that lets the agent decide.
+- **Actions.** Cancel (it asks first) while the run is active or interrupted, and Resume on an
+  interrupted run (disabled while the project's or the workflow's limit of active runs is
+  reached). On a blocked step of a run that is
+  running or waiting: Retry, Extend limit (with its number) only where agents were stopped at
+  their limit, and Skip only where the step's failure action is `await_decision`, as the engine
+  accepts. Retry on a blocked fan-out, decision or per-item node also starts over the planner or
+  orchestrator behind it (see [Dynamic nodes](dynamic-nodes.md#dynamic-nodes)). Approve and
+  Reject for a pending approval of a run that is running or waiting. A rejected gate offers
+  Request changes to revise the plan and Retry to request approval of the same plan. The engine
+  checks every command again, so a stale click comes back as an error, never as a wrong state.
+- **Conflicts.** A step stopped on a merge conflict has a card (`src/ui/runs/conflict.rs`) with
+  the conflicted files and the steps they come from, **Resolve with an agent**, **Open folder**,
+  **Continue**, **Retry** and **Cancel run**. Retry and Skip on such a step are confirmed, since
+  they delete the folder and its edits. The approval of an agent's resolution shows its changes
+  per file, read by Git off the UI thread and cut to a bounded length.
+- **Approvals.** What is asked (start a step, an approval gate, continue past the budget, push,
+  open a pull request, merge it, keep a conflict resolution), the step, the branch and the
+  expiry, and what is being approved, before Approve and Reject. A gate or a step that waits
+  shows what the steps it depends on produced, looking through a step that produced nothing to
+  the steps behind it (as a step's prompt does): their plan items (title, description and paths,
+  up to 16), or their reports (up to 8 for a step, one for each instance): a plan report read the
+  same way (its summary and items), any other as pretty-printed JSON folded under "Raw report"
+  (its first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
+  "The report is cut here"). A step that waits on others which produced nothing says so, and a
+  step with nothing before it says nothing. A push and a pull request show the commit message,
+  title and description about to be sent, a merge shows the pull request title, and a push, a
+  pull request, a merge and the budget show the cost so far against the cost limit. A step that
+  waits also names its kind and agent. All of it is text an agent wrote, so it is plain labels
+  cleaned like the log, never Markdown, a link or a command; a description is cut at 2000
+  characters with a note, and the text scrolls inside the card (at most 320 points high) so the
+  buttons stay in view.
+- **Overview.** Totals: cost, tokens, agent runs and runtime against the run's limits (the cost
+  limit is the lower of the project's and the flow's; a total without a limit shows its usage
+  alone). The cost of a single step is not stored, so only the run's total is shown. A note says
+  when an agent uses a client that does not report its cost, whose spending a cost limit cannot
+  count. Steps: each with its kind, status, retries used (and allowed, when the failure action is
+  retry), finished and total instances and the failure code. Choosing one shows its activity and
+  log; without a choice it is the step that is running, else one that needs attention. Dynamic
+  steps: the items a fan-out recorded (the first 8, with how many more there are), the choice and
+  count of a decision, and the reason a step was left out (`not_chosen` or `source_skipped`).
+  They are text an agent wrote, so they are shown as plain text, cut short, with the same
+  cleaning as the log. Each instance of a step has its own log.
+- **Activity.** The same file read as a chat (`src/run/transcript.rs`), the way the clients draw
+  it: what the agent said as text, with consecutive thinking and tool calls grouped under
+  one expandable activity summary between messages. The summary shows "Thinking…" while
+  active, then counts of reads, searches, edits, commands and other tools. Counts represent
+  calls, including failed calls. A failure is visible in the summary and opens the group
+  unless the operator has explicitly folded it. Expanded groups show the original ordered
+  items, including tool names, states, targets and folded input and output. Tool outputs grow
+  to at most 320px high and scroll vertically to show longer output. A finished attempt
+  ends its activity indicator even if a tool has no result. While the step runs it follows new
+  output while scrolled to the end, so scrolling up keeps the reading position, and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
+  `stream-json` events, Codex's `exec --json` items (a Codex item that starts and then
+  completes is one row) and Antigravity's `stream-json` events (the chunks of one answer are
+  joined). A line that is not an event is shown as text. A cut line that starts
+  like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it
+  answers is marked done, or failed when the part that is left says so (its output is lost);
+  any other cut line stays text. The output of an MCP tool call shows as its text. Events this
+  version does not know are left out. Text is cleaned after the JSON is decoded and cut (8000
+  characters for what is said, 4000 for an input or an output), and is never interpreted. A
+  failed `result` event (Claude Code, Antigravity) or `turn.failed` (Codex) shows the message of the
+  client, such as an exhausted balance, in a notice under "Failed". The chat only shows what
+  the log kept: a log that reached its size limit says so, and the chat shows the last 512 KiB
+  and 1000 lines. Text arrives one message at a time, not word by word.
+- **Log.** The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at most
+  512 KiB and 1000 lines of it, each cut at 2000 characters and shown as plain text. Terminal
+  escape sequences (CSI and OSC) are dropped, control characters and the line and paragraph
+  separators become spaces, and invisible format characters (zero-width, the bidirectional
+  controls, the byte order mark) are dropped so they cannot hide or reorder text. A line still
+  being written is left out, invalid UTF-8 is replaced, and a link is never followed (the run
+  folder, its parents and the file are checked, and the names must be plain). With several
+  instances or starts, a chooser picks one, the latest by default. When the step has failed or
+  is blocked, its cause comes first as a notice, translated, so a step that left no log (the
+  client was not found, or could not enforce a permission) is not just "empty". A test step
+  keeps no log: SAIO runs its commands itself, so the tab shows the `TestReport.v1` of the
+  step instead, each command with its exit code, passed or failed, and the end of its output
+  (redacted by the runner, shown as plain text, folded and open for a failed command), then
+  how many commands did not run. Activity shows the same notice and results above the
+  chat.
+- **Events.** Time, actor, event, step and detail. Kinds, actors, approval actions and
+  codes are translated, and a code this version does not know is shown as it is.
+- **Freshness.** The focused run is read when the runner announces a change and about once a
+  second while it is live, never every frame. The shell takes the runner's notices in
+  `SaioApp::tick` (`src/app.rs`), which runs when the `WakeSignal` that `Runner::on_notice` fires
+  wakes GPUI's foreground loop, also while the window is minimized or hidden, and on a timer:
+  every 500 ms while a run is live and every 100 ms while a start prepares. It refreshes the
+  screens and toasts a failure translated as `error.<code>`.
+- **Meaning.** Run and queue states are words as well as colors.
+
+**Closing the window.** With a run or a conversation turn active, or a start preparing, the close
+request is held back (`Window::on_window_should_close`, also a second one while the question is
+open, and one that arrives while the window is minimized) and a dialog asks: **Stay**, or **Stop
+work and quit**. Escape stays. If the store cannot say whether work is active, the guard asks
+anyway. Stopping shuts the runners down on their own threads while the
+dialog shows a spinner, so the window never freezes on Git, and the window closes when that is
+done. The run is `interrupted`, ready to resume the next time the project opens. If the work ends
+while the question is open, the window closes. With nothing active it closes at once.
+
+Every string exists in the three catalogs, and a test checks the source for every failure code
+the run module can emit, so a new code cannot ship without a label.
 
 ## App Settings
 
@@ -710,8 +723,8 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 - Moving a node creates no version.
 - Starting a run never freezes the window, even while Git is slow, and a second start
   while one is under way is refused. Neither does stopping a run to quit.
-- The Runs screen lists the current project tasks and global workflows every time it is opened,
-  and a damaged run record does not stop it or flood the window with messages.
+- The start dialog lists the current project tasks and global workflows every time it is opened,
+  and a damaged run record does not stop Automations or flood the window with messages.
 - A run that is waiting on an approval shows it, with the plan or report it asks about, before
   Approve and Reject. A run whose agent asked a question shows it, as plain text, with a box
   for the answer. Which agents may ask is a switch of their permissions. A run left active by a
@@ -722,7 +735,7 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   makes it available in every project, and provider, agent or workflow records in a
   project database change nothing. Copy-from copies only project-scoped settings (budget and tool
   policy). Theme and language are set in App Settings.
-- The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
+- The sidebar lists conversations per project. Tasks and Automations open from the project's `⋯` menu
   and the command palette.
 - Automated checks use fake clients, never real `claude`, `codex`, `agy`, `gh` or the network. All
   labels, states and errors are present in English, Brazilian Portuguese and Spanish.

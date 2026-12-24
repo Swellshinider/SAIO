@@ -1,4 +1,4 @@
-//! Reading a run's logs back for the Runs screen. The files are the ones the backend
+//! Reading a run's logs back for the screens. The files are the ones the backend
 //! wrote to `.saio/runs/<run>/<node>-<instance>-<round>.jsonl`, already redacted.
 //! Nothing here follows a link or reads more than a bounded tail, and a log is
 //! plain text to the caller, never something to interpret.

@@ -545,7 +545,7 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
             .iter()
             .find(|a| a.status == ApprovalStatus::Pending)
             .expect("pending approval visible on RunCard");
-        // Same run is visible on Runs screen too.
+        // Same run is loaded for Automations too.
         assert!(app.projects[0].sidebar_runs.iter().any(|r| r.id == run.id));
         (run.id, ap.id.clone())
     });
@@ -630,7 +630,7 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
             .cached_run_for_test(&run_id)
             .unwrap();
         assert_eq!(cached_run.status, RunStatus::Succeeded);
-        // Jumping to Runs selects that exact same run.
+        // Opening the run selects that exact same run.
         assert!(
             app.projects[0]
                 .sidebar_runs

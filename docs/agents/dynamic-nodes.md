@@ -152,7 +152,7 @@ how many of them run at once, so a node with more instances than its cap runs th
 
 ## Start refusals
 
-A run that breaks one of these rules is refused with `node_not_runnable`. The Runs screen
+A run that breaks one of these rules is refused with `node_not_runnable`. The start dialog
 applies the same rules before it offers a workflow, and says which step breaks which rule and
 what to change.
 - A spawn policy other than `fixed` on a node that is not an Agent (`policy_not_agent`).
@@ -205,7 +205,7 @@ what to change.
 
 - Plan items, choices and reports are text an agent wrote. They are bounded as above (a
   decision's `reason` at 512 characters, its `count` at 32), redacted with the report that held
-  them, and shown on the Runs screen as plain text.
+  them, and shown in the run's conversation as plain text.
 - In a prompt a plan item sits between a BEGIN and an END line that carry a code made for that
   prompt (128 random bits from the operating system's randomness through the standard library,
   never reused), which the agent that wrote the item could not know.

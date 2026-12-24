@@ -65,7 +65,7 @@ fn render_tool_output(
                 .debug_selector(move || selector.clone())
                 .child(if text.is_empty() { " " } else { text }.to_owned())
         }));
-    // The wheel over overflowing output does not also move the conversation, as in Runs.
+    // The wheel over overflowing output does not also move the conversation.
     widgets::scroll_area(
         SharedString::from(format!("thread-tool-output-bounce-{}", item.id)),
         &scroll,

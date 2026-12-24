@@ -471,7 +471,7 @@ fn lifecycle_guards_cover_quit_closing_duplicate_active_run_and_stale_flow(
         );
         app.projects[0].tab = Tab::Threads;
         app.open_active_run(root_r.clone(), cx);
-        assert_eq!(app.projects[0].tab, Tab::Runs);
+        assert_eq!(app.projects[0].tab, Tab::Threads);
         assert_ne!(
             app.projects[0].screens.runs.shown_run_id(),
             Some("run-seed4")

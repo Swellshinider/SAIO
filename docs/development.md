@@ -61,8 +61,8 @@ you signed in with, so it uses your subscription. Use a scratch repository:
 3. Open **Agents** in the sidebar to create or edit a global profile that uses that provider
    (for example a worker that may read and write), and open **Workflows** in the sidebar to
    create a global workflow with that agent. Add a task in the project.
-4. Open Runs (from the project's `⋯` menu, the rail or the command palette, or Run in the task
-   editor), pick the task and the workflow and start.
+4. Choose **Start run** in the command palette (`Ctrl+K`), or **Run** in the task editor, pick
+   the task and the workflow and start. The run opens as a conversation.
 
 For a workflow with a plan and an approval gate, choose **Request changes**, enter the adjustment
 and send it. Choose the agent step when the gate has several eligible targets. Check that the

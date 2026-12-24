@@ -100,7 +100,6 @@ impl SaioApp {
         self.sidebar_resize = None;
         self.workflows_ui.reset_split();
         for entry in &mut self.projects {
-            entry.screens.runs.reset_split();
             entry.screens.threads.reset_split();
         }
         cx.notify();
@@ -502,7 +501,9 @@ impl SaioApp {
                 self.global_view = GlobalView::Project;
                 if let Some(idx) = self.current_index() {
                     self.projects[idx].tab = Tab::Runs;
-                    self.projects[idx].screens.runs.open_start_dialog();
+                    // A form left open would hide the dialog, so it goes first.
+                    let then = ui::automations::Then::StartRun;
+                    ui::automations::leave(self, idx, then, cx);
                 }
             }
             PaletteAction::NewAgent => {

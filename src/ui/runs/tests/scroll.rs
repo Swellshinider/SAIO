@@ -1,4 +1,4 @@
-//! Following a live step: its output opens at the end and is followed only from there.
+//! Following a live step: its raw log opens at the end and is followed only from there.
 
 use super::*;
 use crate::run::fake::ScriptedGit;
@@ -55,23 +55,30 @@ fn live_output_is_followed_only_from_the_end(cx: &mut TestAppContext) {
         vcx.update(|window, cx| window.draw(cx).clear(cx));
         vcx.update(|window, cx| window.draw(cx).clear(cx));
     };
-    let show = |vcx: &mut VisualTestContext, tab: Tab| {
+    // Tall enough for the whole log box to take the wheel.
+    vcx.simulate_resize(gpui_kit::size(px(1400.0), px(2000.0)));
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.open_run(app.projects[0].root.clone(), run.id.clone(), cx);
+            app.inspector_open = true;
+            let screens = &mut app.projects[0].screens;
+            screens.runs.pick_step("a");
+            screens.runs.set_inspector_tab_for_test(1);
+            screens.threads.show_run_tab_for_test();
+        });
+    });
+    let show = |vcx: &mut VisualTestContext| {
         vcx.update(|_, cx| {
             app.update(cx, |app, cx| {
-                app.projects[0].tab = AppTab::Runs;
-                // Closed, the center column shows the picked tab.
-                app.inspector_open = false;
-                let runs = &mut app.projects[0].screens.runs;
-                runs.selected = Some(run.id.clone());
-                runs.node = Some("a".into());
-                runs.tab = tab;
-                runs.stale = true;
+                app.projects[0].screens.runs.mark_stale();
+                // The card re-reads its run, as after a runner notice.
+                app.projects[0].screens.threads.on_run_changed("");
                 cx.notify();
             });
         });
         draw(vcx);
     };
-    show(vcx, Tab::Agent);
+    show(vcx);
     // The step starts again, so there is live output to follow.
     run.status = RunStatus::Running;
     run.nodes[0].status = NodeStatus::Running;
@@ -81,21 +88,6 @@ fn live_output_is_followed_only_from_the_end(cx: &mut TestAppContext) {
         };
         ws.store.save_run(&run).unwrap();
     });
-    let toggle = |n: usize| -> &'static str {
-        let index = n * 2 + 1;
-        Box::leak(
-            format!(
-                "runs-activity-toggle-run:{}:chat:a:0:0:{index}:activity",
-                run.id
-            )
-            .into_boxed_str(),
-        )
-    };
-    let visible = |vcx: &mut VisualTestContext, selector: &'static str| {
-        let viewport = vcx.debug_bounds("runs-stream").unwrap();
-        vcx.debug_bounds(selector)
-            .is_some_and(|b| b.top() >= viewport.top() && b.bottom() <= viewport.bottom())
-    };
     let wheel = |vcx: &mut VisualTestContext, selector: &'static str, y: f32| {
         let position = vcx.debug_bounds(selector).unwrap().center();
         vcx.simulate_event(ScrollEvent {
@@ -108,24 +100,11 @@ fn live_output_is_followed_only_from_the_end(cx: &mut TestAppContext) {
         draw(vcx);
     };
 
-    // Reading above the end: new output leaves the position alone.
-    wheel(vcx, "runs-stream", 100_000.0);
-    let first = vcx.debug_bounds(toggle(0)).unwrap().origin;
-    write_log(61);
-    show(vcx, Tab::Agent);
-    assert_eq!(vcx.debug_bounds(toggle(0)).unwrap().origin, first);
-
-    // At the end: new output is followed.
-    wheel(vcx, "runs-stream", -100_000.0);
-    assert!(visible(vcx, toggle(60)));
-    write_log(70);
-    show(vcx, Tab::Agent);
-    assert!(visible(vcx, toggle(69)), "the end is followed");
-
-    // The log box scrolls on its own handle and follows its end too.
-    show(vcx, Tab::Log);
+    // The log box scrolls on its own handle and follows its end.
+    show(vcx);
+    wheel(vcx, "runs-log", -100_000.0);
     write_log(80);
-    show(vcx, Tab::Log);
+    show(vcx);
     let end_shown = |vcx: &mut VisualTestContext| {
         let viewport = vcx.debug_bounds("runs-log").unwrap();
         let content = vcx.debug_bounds("runs-log-content").unwrap();
@@ -136,6 +115,6 @@ fn live_output_is_followed_only_from_the_end(cx: &mut TestAppContext) {
     wheel(vcx, "runs-log", 200.0);
     assert!(!end_shown(vcx));
     write_log(90);
-    show(vcx, Tab::Log);
+    show(vcx);
     assert!(!end_shown(vcx), "reading higher in the log stays put");
 }

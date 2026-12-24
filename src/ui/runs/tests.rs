@@ -1,6 +1,6 @@
 use super::testkit::*;
 use super::*;
-use crate::app::{SaioApp, Tab as AppTab};
+use crate::app::SaioApp;
 use crate::project::{Registry, ThemePreference};
 use crate::run::fake::{Scripted, Seed, one_agent, seeded};
 use crate::ui::Toasts;
@@ -17,14 +17,9 @@ fn ctx_of<'a>(seed: &'a Seed, toasts: &'a mut Toasts) -> Ctx<'a> {
     }
 }
 
-/// Runs one refresh + start-form sync pass, matching what `render` executes before painting.
+/// Reads the focused run, as a frame of its conversation would.
 fn step(state: &mut State, cx: &mut Ctx) {
     let _ = state.refresh(cx);
-    let data = state.data.take();
-    if let Some(d) = &data {
-        let _ = start_options(state, d);
-    }
-    state.data = data;
 }
 
 fn seed(label: &str) -> Seed {
@@ -38,6 +33,12 @@ fn init_gpui(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         theme::install(ThemePreference::Dark, cx);
     });
+}
+
+/// Fills the start form's picks, as opening the dialog would.
+fn pick_first(state: &mut State, cx: &Ctx) {
+    let options = start_dialog::load_options(&cx.ws.store, cx.app_store).unwrap();
+    start_dialog::keep_picks(state, &options);
 }
 
 fn fake_factory(fake: &Arc<Scripted>) -> crate::app::BackendFactory {

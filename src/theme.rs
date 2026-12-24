@@ -685,7 +685,7 @@ pub fn card(cx: &App) -> Div {
         .p(px(20.0))
 }
 
-/// Antigravity-style elevated composer shell (used in Home launcher and Runs reply dock).
+/// Antigravity-style elevated composer shell (used in Home launcher).
 pub fn composer_card(cx: &App) -> Div {
     let s = surfaces(cx);
     v_flex()

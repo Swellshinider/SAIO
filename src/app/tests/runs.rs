@@ -7,6 +7,7 @@ fn a_run_goes_through_an_approval_to_success(cx: &mut TestAppContext) {
     let (_dir, app, task, flow) = app_on("flow", &fake, cx);
     app.update(cx, |app, _| {
         app.projects[0].tab = Tab::Runs;
+        *app.projects[0].screens.threads.draft() = "unsent draft".into();
         app.projects[0]
             .screens
             .runs
@@ -18,6 +19,12 @@ fn a_run_goes_through_an_approval_to_success(cx: &mut TestAppContext) {
             && app.projects[0].attention_count == 1
     });
     assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+    // The operator's start opened the run's conversation.
+    app.update(cx, |app, _| {
+        assert_eq!(app.projects[0].tab, Tab::Threads);
+        assert!(app.projects[0].screens.threads.shown_thread_id().is_some());
+        assert_eq!(app.projects[0].screens.threads.draft(), "unsent draft");
+    });
 
     let approval_id = app.read_with(cx, |app, _| {
         let run = first_run(app).unwrap();
@@ -177,7 +184,7 @@ fn sidebar_summary_inbox_aggregation_and_open_run_work_across_projects(cx: &mut 
         app.open_run(root_a.clone(), "run-seed2".into(), cx);
         assert_eq!(app.global_view, GlobalView::Project);
         assert_eq!(app.selected.as_ref(), Some(&root_a));
-        assert_eq!(app.projects[0].tab, Tab::Runs);
+        assert_eq!(app.projects[0].tab, Tab::Threads);
         assert_eq!(
             app.projects[0].screens.runs.shown_run_id(),
             Some("run-seed2")
@@ -285,9 +292,7 @@ fn home_composer_creates_task_and_starts_run_and_blocks_without_stray_tasks(
 }
 
 #[gpui_kit::test]
-fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
-    cx: &mut TestAppContext,
-) {
+fn test_results_render_in_the_card_and_in_the_inspector_at_once(cx: &mut TestAppContext) {
     init_test_app(cx);
     let fake = Scripted::shared();
     let seed = seeded("inspector-test-results", |profile| {
@@ -337,36 +342,28 @@ fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
         root.view().clone().downcast::<SaioApp>().unwrap()
     });
 
-    // Switch inspector to Log while center stream stays on Agent; both panes render the
-    // TestPipeline results card without colliding ElementIds.
+    // The card shows the step's activity and the inspector its log: both draw the TestPipeline
+    // results without colliding ElementIds.
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.inspector_open = true;
-            app.projects[0].tab = Tab::Runs;
-            app.projects[0]
-                .screens
-                .runs
-                .select_run("run-tests-1".into());
-            app.projects[0].screens.runs.set_inspector_tab_for_test(1);
-            assert!(app.projects[0].screens.runs.center_tab_is_agent());
-            assert_eq!(app.projects[0].screens.runs.inspector_tab_index(), 1);
+            app.open_run(app.projects[0].root.clone(), "run-tests-1".into(), cx);
+            let screens = &mut app.projects[0].screens;
+            screens.runs.pick_step("tests");
+            screens.threads.open_activity("run-tests-1");
+            screens.threads.show_run_tab_for_test();
+            screens.runs.set_inspector_tab_for_test(1);
             app.set_theme(ThemePreference::Dark, Some(window), cx);
             cx.notify();
         });
     });
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-
-    // Collapsing the inspector preserves center tab == Agent (does not switch center to Log).
-    visual_cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.inspector_open = false;
-            assert!(app.projects[0].screens.runs.center_tab_is_agent());
-            cx.notify();
-        });
+    assert!(visual_cx.debug_bounds("thread-inspector-run").is_some());
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.projects[0].screens.runs.inspector_tab_index(), 1);
+        assert_eq!(app.projects[0].tab, Tab::Threads);
     });
-    visual_cx.run_until_parked();
-    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[gpui_kit::test]
@@ -435,4 +432,8 @@ fn automation_triggers_runner_and_marks_task_done_through_app_tick(cx: &mut Test
     );
 
     assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+    app.read_with(cx, |app, _| {
+        let kind = first_run(app).unwrap().trigger.kind;
+        assert_eq!(kind, RunTriggerKind::Automation);
+    });
 }

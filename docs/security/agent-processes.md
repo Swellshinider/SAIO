@@ -1,8 +1,8 @@
 # Agent clients and test commands
 
 The runner starts the native clients and the test commands of a workflow. The code is in
-`src/run/backend.rs`, `agent.rs`, `process.rs` and `redact.rs`, and the Runs screen starts
-it, only after the operator starts a run. The screen reads the logs back through
+`src/run/backend.rs`, `agent.rs`, `process.rs` and `redact.rs`. The runner starts them only for a
+run that the operator, a trigger or the task automation started. A run's conversation reads the logs back through
 `src/run/logs.rs`, which accepts only a plain run name, derives a plain one from the step id, refuses a link at every part
 of the path, reads at most 512 KiB from the end and shows the redacted text as plain text,
 without terminal escape sequences, control characters or invisible format characters (zero-width
@@ -126,7 +126,7 @@ What remains exposed, and is not neutralized:
   `max_instances`, so an agent cannot start more instances than the workflow allows, and the
   concurrency and budget limits still apply. An item reaches only the prompt of its own
   instance (the planner's report and other per-item nodes' reports are left out of it), and
-  the Runs screen as plain text. It never becomes a path, a branch name (those come from the
+  the run's conversation as plain text. It never becomes a path, a branch name (those come from the
   node id and the instance number), an argument or a command. In the prompt the item sits
   between BEGIN and END lines that carry a code made for that prompt (128 random bits from the
   standard library's randomly keyed hasher, which the operating system seeds, with a counter,
