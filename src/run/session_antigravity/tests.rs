@@ -261,7 +261,7 @@ fn the_client_starts_on_its_own_folder_with_strict_permissions() {
             .collect::<Vec<_>>()
     };
 
-    let args = prepare(&files, false, &controls, false, true).unwrap();
+    let args = prepare(&files, false, &controls, false, true, false).unwrap();
     let home = std::path::absolute(files.join("agy")).unwrap();
     assert_eq!(
         args,
@@ -284,7 +284,7 @@ fn the_client_starts_on_its_own_folder_with_strict_permissions() {
     assert!(!files.join("agy/config/mcp_config.json").exists());
 
     // Read-only mode keeps the readers only.
-    prepare(&files, false, &controls, true, false).unwrap();
+    prepare(&files, false, &controls, true, false, false).unwrap();
     assert_eq!(
         read("antigravity-cli/settings.json")["permissions"]["allow"],
         json!([])
@@ -493,7 +493,7 @@ fn a_read_inside_the_workspace_is_allowed_and_a_denied_one_refused() {
 fn the_project_memory_runs_without_asking() {
     let work = Work::new("memory");
     let files = work.0.join(".saio/sessions/th-1");
-    let schemas = memory_schemas(&files).unwrap();
+    let schemas = mcp_schemas(&files, crate::memory::SERVER).unwrap();
     std::fs::create_dir_all(&schemas).unwrap();
     std::fs::write(schemas.join("memory_list.json"), "{}").unwrap();
     std::fs::write(schemas.parent().unwrap().join("other.json"), "{}").unwrap();
@@ -770,6 +770,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         &controls,
         PermissionMode::Plan.is_read_only(),
         false,
+        false,
     )
     .unwrap();
     prepare(
@@ -778,6 +779,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         &controls,
         PermissionMode::ReadOnly.is_read_only(),
         false,
+        false,
     )
     .unwrap();
     prepare(
@@ -785,6 +787,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         false,
         &controls,
         PermissionMode::Auto.is_read_only(),
+        false,
         false,
     )
     .unwrap();
@@ -796,4 +799,90 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
     assert_ne!(plan_hooks, rw_hooks);
     assert!(plan_hooks.contains("write_to_file"));
     assert!(plan_hooks.contains("run_command"));
+}
+
+#[test]
+fn config_mcp_prepares_settings_acp_servers_and_auto_approvals() {
+    let work = Work::new("config-mcp");
+    let controls = Controls {
+        read: true,
+        write: true,
+        shell: true,
+        web: false,
+        allow: vec![],
+        deny: vec![],
+        codex_off: vec![],
+    };
+    let files = work.0.join("cfg-home");
+    prepare(&files, false, &controls, true, false, true).unwrap();
+
+    let settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(files.join("agy/antigravity-cli/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["mcp(saio_config/*)"])
+    );
+    let hooks = std::fs::read_to_string(files.join("agy/config/hooks.json")).unwrap();
+    assert!(hooks.contains("write_to_file"));
+    assert!(!hooks.contains("call_mcp_tool"));
+
+    let mem = crate::memory::Server::new(Path::new("/bin/saio"), &work.0).unwrap();
+    let cfg = crate::config_mcp::Server::new(Path::new("/bin/saio"), &work.0, &work.0).unwrap();
+    let both = acp_servers(Some(&mem), Some(&cfg));
+    let names: Vec<&str> = both
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["saio_memory", "saio_config"]);
+
+    let schemas = mcp_schemas(&files, crate::config_mcp::SERVER).unwrap();
+    std::fs::create_dir_all(&schemas).unwrap();
+    let schema_file = schemas.join("saio_overview.json");
+    std::fs::write(&schema_file, "{}").unwrap();
+
+    let (mut state, _) = work.in_turn();
+    state.config_schemas = Some(schemas);
+
+    let mcp_call = ask(call(
+        "c-mcp",
+        "call_mcp_tool",
+        "other",
+        json!({"ServerName": "saio_config", "ToolName": "saio_overview"}),
+        "pending",
+    ));
+    let outs = state.on_message(&mcp_call);
+    assert_eq!(sent(&outs), [&selected("allow")]);
+    assert!(
+        emitted(&outs)
+            .iter()
+            .all(|e| !matches!(e, SessionEvent::ApprovalRequested { .. }))
+    );
+
+    let read_schema = ask(call(
+        "c-schema",
+        "read_file",
+        "read",
+        json!({"Path": schema_file.to_string_lossy()}),
+        "pending",
+    ));
+    let outs = state.on_message(&read_schema);
+    assert_eq!(sent(&outs), [&selected("allow")]);
+
+    let rogue_mcp = ask(call(
+        "c-rogue",
+        "call_mcp_tool",
+        "other",
+        json!({"ServerName": "other_server", "ToolName": "x"}),
+        "pending",
+    ));
+    let outs = state.on_message(&rogue_mcp);
+    assert!(
+        emitted(&outs)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ApprovalRequested { .. }))
+    );
 }

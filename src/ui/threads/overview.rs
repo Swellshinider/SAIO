@@ -230,6 +230,18 @@ pub(super) fn render_thread_overview(
                         ))
                     },
                 )
+                .when(thread.chat_mode.is_saio_assistant(), |col| {
+                    let mode_label = match thread.chat_mode {
+                        ChatMode::Config => locale.text("threads.chat_mode.config_pill"),
+                        ChatMode::Help => locale.text("threads.chat_mode.help_pill"),
+                        ChatMode::Project => unreachable!(),
+                    };
+                    col.child(meta_row(
+                        locale.text("threads.inspector.chat_mode"),
+                        mode_label,
+                        cx,
+                    ))
+                })
                 .child(meta_row(
                     locale.text("threads.inspector.permission"),
                     locale.text(&format!(

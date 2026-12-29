@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::RECENT_LIMIT;
 #[cfg(test)]
 use super::is_initialized;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{Project, ReasoningEffort};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -239,6 +239,54 @@ pub fn release_notes_cache_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("release-notes.json"))
 }
 
+/// Safe user preferences that can be updated atomically in `recent.json` without touching
+/// recent projects, open tabs, window geometry, or UI layout state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppPreferencesPatch {
+    /// `None` = unchanged, `Some(None)` = system/auto, `Some(Some(code))` = `"en" | "pt-BR" | "es"`.
+    pub locale: Option<Option<String>>,
+    pub theme: Option<ThemePreference>,
+    pub zoom: Option<u32>,
+    pub remember_window: Option<bool>,
+    pub check_updates_on_startup: Option<bool>,
+    pub show_release_notes_after_update: Option<bool>,
+    pub max_queued_messages: Option<u32>,
+    pub max_attachments: Option<u32>,
+    pub idle_timeout_minutes: Option<u32>,
+    pub send_with_enter: Option<bool>,
+    pub project_memory: Option<bool>,
+}
+
+const VALID_LOCALES: [&str; 3] = ["en", "pt-BR", "es"];
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+fn normalize_locale(raw: Option<String>) -> Result<Option<String>> {
+    match raw {
+        None => Ok(None),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                return Ok(None);
+            }
+            if VALID_LOCALES.contains(&trimmed) {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err(Error::Validation("policy_invalid"))
+            }
+        }
+    }
+}
+
+fn sanitize_loaded_locale(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        VALID_LOCALES.contains(&trimmed).then(|| trimmed.to_owned())
+    })
+}
+
 impl Registry {
     pub fn load() -> Self {
         let file = config_dir().map(|dir| dir.join("recent.json"));
@@ -264,6 +312,143 @@ impl Registry {
                 registry
             })
             .unwrap_or_default()
+    }
+
+    /// Reloads only the 11 safe user preference fields from `self.file`, preserving recent
+    /// projects, open tabs, window geometry, sidebar/inspector layout, version state, and chat
+    /// selection. Returns `true` if any preference field changed.
+    pub fn reload_preferences(&mut self) -> bool {
+        let Some(file) = self.file.as_deref() else {
+            return false;
+        };
+        if is_symlink(file) {
+            return false;
+        }
+        let Ok(text) = fs::read_to_string(file) else {
+            return false;
+        };
+        let Ok(disk) = serde_json::from_str::<Self>(&text) else {
+            return false;
+        };
+        let locale = sanitize_loaded_locale(disk.locale);
+        let theme = disk.theme;
+        let zoom = snap_zoom(disk.zoom);
+        let remember_window = disk.remember_window;
+        let check_updates_on_startup = disk.check_updates_on_startup;
+        let show_release_notes_after_update = disk.show_release_notes_after_update;
+        let max_queued_messages = disk.max_queued_messages.clamp(1, 100);
+        let max_attachments = disk.max_attachments.clamp(1, 64);
+        let idle_timeout_minutes = disk.idle_timeout_minutes.clamp(1, 1440);
+        let send_with_enter = disk.send_with_enter;
+        let project_memory = disk.project_memory;
+
+        let changed = self.locale != locale
+            || self.theme != theme
+            || self.zoom != zoom
+            || self.remember_window != remember_window
+            || self.check_updates_on_startup != check_updates_on_startup
+            || self.show_release_notes_after_update != show_release_notes_after_update
+            || self.max_queued_messages != max_queued_messages
+            || self.max_attachments != max_attachments
+            || self.idle_timeout_minutes != idle_timeout_minutes
+            || self.send_with_enter != send_with_enter
+            || self.project_memory != project_memory;
+
+        if changed {
+            self.locale = locale;
+            self.theme = theme;
+            self.zoom = zoom;
+            self.remember_window = remember_window;
+            self.check_updates_on_startup = check_updates_on_startup;
+            self.show_release_notes_after_update = show_release_notes_after_update;
+            self.max_queued_messages = max_queued_messages;
+            self.max_attachments = max_attachments;
+            self.idle_timeout_minutes = idle_timeout_minutes;
+            self.send_with_enter = send_with_enter;
+            self.project_memory = project_memory;
+        }
+        changed
+    }
+
+    /// Reads `recent.json` from `config_dir` after refusing symlinks on both paths.
+    pub fn load_preferences_in(config_dir: &Path) -> Result<Self> {
+        let path = config_dir.join("recent.json");
+        if is_symlink(config_dir) || is_symlink(&path) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+        let mut registry = Self::load_from(&path);
+        registry.file = Some(path);
+        Ok(registry)
+    }
+
+    /// Validates `patch`, applies only its set preference fields onto `config_dir/recent.json`
+    /// without altering other registry fields, saves atomically, and returns the updated registry.
+    pub fn apply_preferences_patch_in(
+        config_dir: &Path,
+        patch: AppPreferencesPatch,
+    ) -> Result<Self> {
+        let path = config_dir.join("recent.json");
+        if is_symlink(config_dir) || is_symlink(&path) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+
+        let locale = match patch.locale {
+            Some(raw) => Some(normalize_locale(raw)?),
+            None => None,
+        };
+        if let Some(n) = patch.max_queued_messages
+            && !(1..=100).contains(&n)
+        {
+            return Err(Error::Validation("limits_invalid"));
+        }
+        if let Some(n) = patch.max_attachments
+            && !(1..=64).contains(&n)
+        {
+            return Err(Error::Validation("limits_invalid"));
+        }
+        if let Some(n) = patch.idle_timeout_minutes
+            && !(1..=1440).contains(&n)
+        {
+            return Err(Error::Validation("limits_invalid"));
+        }
+
+        let mut registry = Self::load_from(&path);
+        if let Some(locale) = locale {
+            registry.locale = locale;
+        }
+        if let Some(theme) = patch.theme {
+            registry.theme = theme;
+        }
+        if let Some(zoom) = patch.zoom {
+            registry.zoom = snap_zoom(zoom);
+        }
+        if let Some(remember_window) = patch.remember_window {
+            registry.remember_window = remember_window;
+        }
+        if let Some(check_updates_on_startup) = patch.check_updates_on_startup {
+            registry.check_updates_on_startup = check_updates_on_startup;
+        }
+        if let Some(show_release_notes_after_update) = patch.show_release_notes_after_update {
+            registry.show_release_notes_after_update = show_release_notes_after_update;
+        }
+        if let Some(max_queued_messages) = patch.max_queued_messages {
+            registry.max_queued_messages = max_queued_messages;
+        }
+        if let Some(max_attachments) = patch.max_attachments {
+            registry.max_attachments = max_attachments;
+        }
+        if let Some(idle_timeout_minutes) = patch.idle_timeout_minutes {
+            registry.idle_timeout_minutes = idle_timeout_minutes;
+        }
+        if let Some(send_with_enter) = patch.send_with_enter {
+            registry.send_with_enter = send_with_enter;
+        }
+        if let Some(project_memory) = patch.project_memory {
+            registry.project_memory = project_memory;
+        }
+        registry.save_to(&path)?;
+        registry.file = Some(path);
+        Ok(registry)
     }
 
     /// Best effort: losing the recent list must never stop the app.

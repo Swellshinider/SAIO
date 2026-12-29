@@ -6,7 +6,7 @@ use super::composer::{
 };
 use super::context_picker::{render_context_picker, render_context_summary};
 use super::inputs::{resolved_chat_effort, resolved_chat_target, send_tooltip};
-use super::plan_card::render_plan_toggle;
+use super::plan_card::{render_chat_mode_pill, render_plan_toggle};
 use super::*;
 use crate::theme::px;
 use gpui_kit::component::tooltip::Tooltip;
@@ -39,6 +39,7 @@ pub(super) fn render_chat_launcher_composer(
         picked_model,
     );
     let draft_plan_mode = app.projects[index].screens.threads.draft_plan_mode;
+    let draft_chat_mode = app.projects[index].screens.threads.draft_chat_mode;
     let location = app.projects[index].screens.threads.location;
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
     let pending_start = app.projects[index].screens.threads.pending_start;
@@ -188,9 +189,17 @@ pub(super) fn render_chat_launcher_composer(
         )
     });
 
-    // Location selector (Local default, Worktree explicit)
+    // Location selector (Local default, Worktree explicit; disabled in SAIO assistant modes)
+    let assistant_mode = draft_chat_mode.is_saio_assistant();
     let loc_label = locale
-        .text(&format!("threads.location.{}", location.key()))
+        .text(&format!(
+            "threads.location.{}",
+            if assistant_mode {
+                ExecutionLocation::Local.key()
+            } else {
+                location.key()
+            }
+        ))
         .to_owned();
     let app_for_loc = cx.entity().clone();
     let root_for_loc = root.clone();
@@ -199,7 +208,15 @@ pub(super) fn render_chat_launcher_composer(
         .xsmall()
         .icon(theme::icon::FOLDER)
         .label(loc_label)
-        .dropdown_caret(true)
+        .dropdown_caret(!assistant_mode)
+        .disabled(assistant_mode)
+        .when(assistant_mode, |b| {
+            b.tooltip(
+                locale
+                    .text("threads.chat_mode.location_readonly")
+                    .to_owned(),
+            )
+        })
         .dropdown_menu(move |mut menu, _, _| {
             for loc in ExecutionLocation::ALL {
                 let h = app_for_loc.clone();
@@ -240,9 +257,18 @@ pub(super) fn render_chat_launcher_composer(
 
     let plan_toggle = render_plan_toggle(
         "thread-composer-plan",
-        draft_plan_mode,
+        draft_plan_mode && !assistant_mode,
         pending_start,
         pending_start.then(|| locale.text("threads.plan.locked").to_owned()),
+        root.clone(),
+        locale,
+        cx,
+    );
+    let chat_mode_pill = render_chat_mode_pill(
+        "thread-composer-chat-mode",
+        draft_chat_mode,
+        pending_start,
+        pending_start.then(|| locale.text("threads.chat_mode.locked").to_owned()),
         root.clone(),
         locale,
         cx,
@@ -437,7 +463,8 @@ pub(super) fn render_chat_launcher_composer(
                                 .child(model_selector)
                                 .when_some(effort_selector, |row, el| row.child(el))
                                 .child(loc_selector)
-                                .child(plan_toggle),
+                                .child(plan_toggle)
+                                .when_some(chat_mode_pill, |row, pill| row.child(pill)),
                         )
                         .child(
                             h_flex()

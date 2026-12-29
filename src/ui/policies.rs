@@ -130,6 +130,25 @@ pub struct State {
     destinations: destinations::DestinationsState,
 }
 
+impl State {
+    /// Drops cached budget/policy snapshots when the operator has no unsaved edits, so external
+    /// updates (for example from `/config`) reload automatically on the next render.
+    pub fn reload_if_clean(&mut self) {
+        if let Some(edit) = &self.budget
+            && edit.draft == edit.saved
+        {
+            self.budget = None;
+            self.budget_inputs = None;
+        }
+        if let Some(edit) = &self.policy
+            && edit.draft == PolicyForm::from_policy(&edit.saved)
+        {
+            self.policy = None;
+            self.policy_inputs = None;
+        }
+    }
+}
+
 pub(crate) fn render_confirm(
     app: &SaioApp,
     index: usize,

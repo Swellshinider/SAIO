@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::Selectable;
 
-use super::actions::set_plan_mode;
+use super::actions::{set_chat_mode, set_plan_mode};
 use super::*;
 use crate::theme::px;
 
@@ -55,6 +55,68 @@ pub(super) fn render_plan_toggle(
         })
         .child(btn)
         .into_any_element()
+}
+
+/// Compact active-mode indicator pill for SAIO Config (`/config`) and SAIO Help (`/help`).
+/// Clicking exits back to normal project chat (`ChatMode::Project`).
+pub(super) fn render_chat_mode_pill(
+    id: &'static str,
+    mode: ChatMode,
+    disabled: bool,
+    locked_tip: Option<String>,
+    root: PathBuf,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    if !mode.is_saio_assistant() {
+        return None;
+    }
+    let (icon, label_key, tip_key) = match mode {
+        ChatMode::Config => (
+            theme::icon::SETTINGS,
+            "threads.chat_mode.config_pill",
+            "threads.chat_mode.config_tooltip",
+        ),
+        ChatMode::Help => (
+            theme::icon::INFO,
+            "threads.chat_mode.help_pill",
+            "threads.chat_mode.help_tooltip",
+        ),
+        ChatMode::Project => return None,
+    };
+    let info = theme::tone_colors(Tone::Info, cx);
+    let mut tip = locale.text(tip_key).to_owned();
+    if let Some(extra) = locked_tip {
+        tip.push('\n');
+        tip.push_str(&extra);
+    }
+
+    let btn = Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .ghost()
+        .xsmall()
+        .selected(true)
+        .toggled(true)
+        .icon(icon)
+        .label(locale.text(label_key).to_owned())
+        .tooltip(tip)
+        .disabled(disabled)
+        .text_color(info.fg)
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&root) {
+                set_chat_mode(app, i, ChatMode::Project, cx);
+            }
+        }));
+
+    Some(
+        div()
+            .rounded(px(6.0))
+            .bg(info.bg)
+            .border_1()
+            .border_color(info.border)
+            .child(btn)
+            .into_any_element(),
+    )
 }
 
 /// Renders an inline `ThreadItemKind::PlanProposal` item in the conversation stream.

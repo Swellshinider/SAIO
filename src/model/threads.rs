@@ -4,6 +4,39 @@ use super::*;
 
 // ---- Threads (interactive multi-turn conversations) ------------------------
 
+/// High-level conversation mode for an interactive thread.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMode {
+    /// Normal project conversation (Build or Plan depending on `permission_mode`).
+    #[default]
+    Project,
+    /// SAIO configuration assistant (`/config`): project is strictly read-only,
+    /// `saio_config` MCP server is attached.
+    Config,
+    /// SAIO help assistant (`/help`): project is strictly read-only,
+    /// embedded SAIO knowledge base is injected.
+    Help,
+}
+
+impl ChatMode {
+    #[cfg(test)]
+    pub const ALL: [Self; 3] = [Self::Project, Self::Config, Self::Help];
+
+    #[cfg(test)]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Config => "config",
+            Self::Help => "help",
+        }
+    }
+
+    pub const fn is_saio_assistant(self) -> bool {
+        !matches!(self, Self::Project)
+    }
+}
+
 /// How side effects are authorized during an interactive thread turn.
 /// Never grants permissions beyond the profile and project `ToolPolicy`.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -400,6 +433,8 @@ pub struct Thread {
     pub location: ExecutionLocation,
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub chat_mode: ChatMode,
     /// Per-conversation overrides on top of the profile's resolved global skills.
     #[serde(default)]
     pub skill_overrides: ThreadSkillOverrides,
@@ -466,6 +501,7 @@ pub struct ThreadCreate {
     pub skill_overrides: ThreadSkillOverrides,
     pub instruction_overrides: ThreadSkillOverrides,
     pub permission_mode: Option<PermissionMode>,
+    pub chat_mode: ChatMode,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

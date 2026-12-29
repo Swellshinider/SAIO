@@ -69,8 +69,9 @@ details.
 ## What you can do
 
 - **Chat with an agent** on a separate copy of your project — use `/plan` mode to inspect and
-  approve an approach before editing, check every changed file, then commit, merge or open a pull
-  request.
+  approve an approach before editing, `/config` to configure SAIO and build custom workflows
+  without touching project files, or `/help` to ask where features and settings live, then check
+  every changed file and commit, merge or open a pull request.
 - **Decide how far agents go:** push permission is set per agent, and each workflow step sets
   whether to push, open a pull request, wait for CI checks, merge and sync the local base branch
   with or without your approval.

@@ -20,14 +20,23 @@ impl SaioApp {
             soonest = Some(FAST_POLL);
         }
         let mut any_changed = false;
+        let mut any_config_changed = false;
         for entry in &mut self.projects {
-            let (cadence, refreshed) = entry.tick(&self.wake, self.locale, &mut self.toasts);
+            let (cadence, refreshed, config_changed) =
+                entry.tick(&self.wake, self.locale, &mut self.toasts);
             if let Some(cadence) = cadence {
                 soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
             }
             if refreshed {
                 any_changed = true;
             }
+            if config_changed {
+                any_config_changed = true;
+            }
+        }
+        if any_config_changed {
+            self.reload_external_config(cx);
+            any_changed = true;
         }
         if any_changed {
             self.bump_search_revision();
@@ -491,6 +500,52 @@ impl SaioApp {
                 automation.reload_config();
             }
         }
+    }
+
+    /// Reloads app preferences and refreshes all cached project/global views after an external
+    /// configuration update (for example from the `/config` assistant).
+    pub(crate) fn reload_external_config(&mut self, cx: &mut Context<Self>) {
+        if self.registry.reload_preferences() {
+            let next_locale = self
+                .registry
+                .locale
+                .as_deref()
+                .map(Locale::from_name)
+                .unwrap_or_else(Locale::from_environment);
+            if next_locale != self.locale {
+                self.locale = next_locale;
+                self.palette.invalidate_input();
+                self.sidebar_search_input = None;
+                self.inbox.invalidate_inputs();
+                self.instructions_ui.invalidate_inputs();
+                for entry in &mut self.projects {
+                    entry.screens.threads.invalidate_inputs();
+                    entry.screens.tasks.invalidate_inputs();
+                    entry.screens.runs.invalidate_inputs();
+                }
+                self.bump_search_revision();
+            }
+            theme::apply(self.registry.theme, None, cx);
+            theme::set_zoom(self.registry.zoom, cx);
+            self.sidebar_resize = None;
+            self.workflows_ui.reset_split();
+            for entry in &mut self.projects {
+                entry.screens.threads.reset_split();
+            }
+            self.conversation_inputs = None;
+            self.set_conversation_limits(|_| {});
+        }
+        self.global_config_changed();
+        self.providers_changed();
+        let locale = self.locale;
+        for entry in &mut self.projects {
+            entry.screens.policies.reload_if_clean();
+            entry.screens.runs.automation_changed();
+            entry.screens.runs.mark_stale();
+            entry.screens.tasks.refresh();
+            entry.refresh_summary(locale);
+        }
+        cx.notify();
     }
 
     pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {

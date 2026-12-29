@@ -511,6 +511,13 @@ impl Backend for RealBackend {
             } else {
                 None
             },
+            config_mcp: match config.config_mcp.as_deref() {
+                Some(config_dir) => Some(
+                    crate::config_mcp::Server::current(config_dir, &self.root)
+                        .ok_or("client_unsafe")?,
+                ),
+                None => None,
+            },
         };
         match client {
             Client::ClaudeCode => session_claude::open(launch, config, events),

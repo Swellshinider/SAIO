@@ -71,17 +71,18 @@ fn settings_allow_only_readers_and_ask_for_bash() {
     let all = controls(true, true, true, true);
     let tools = tools(&all, PermissionMode::Auto);
     let settings: Value =
-        serde_json::from_str(&settings_json(&tools, &all.deny, false, false)).unwrap();
+        serde_json::from_str(&settings_json(&tools, &all.deny, false, false, false)).unwrap();
     assert_eq!(
         settings,
         json!({"permissions": {"allow": ["Read", "Grep", "Glob"],
             "deny": ["Bash(git push)"], "ask": ["Bash"]}})
     );
     let readers: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false)).unwrap();
     assert_eq!(readers["permissions"]["ask"], json!([]));
     // With the operator's settings loaded, SAIO's file still sets the mode it checks for.
-    let user: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], true, false)).unwrap();
+    let user: Value =
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], true, false, false)).unwrap();
     assert_eq!(user["permissions"]["defaultMode"], "default");
 }
 
@@ -239,9 +240,10 @@ fn memory_adds_its_configuration_and_permissions_only_when_on() {
     without.drain(at..at + 2);
     assert_eq!(without, plain);
 
-    let off: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false)).unwrap();
+    let off: Value =
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false)).unwrap();
     let allowed: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, true)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, true, false)).unwrap();
     let allow = |v: &Value| -> Vec<String> {
         v["permissions"]["allow"]
             .as_array()
@@ -644,4 +646,101 @@ fn supports_mode_switch_only_allows_ask_and_auto_transitions() {
             "unexpected mode switch allowed: {from:?} -> {to:?}"
         );
     }
+}
+
+#[test]
+fn config_mcp_combines_with_memory_and_is_verified_on_init() {
+    let mem = crate::memory::Server::new(Path::new("/bin/saio"), Path::new("/proj")).unwrap();
+    let cfg = crate::config_mcp::Server::new(
+        Path::new("/bin/saio"),
+        Path::new("/cfg"),
+        Path::new("/proj"),
+    )
+    .unwrap();
+
+    assert!(mcp_config_json(None, None).is_none());
+
+    let only_cfg: Value =
+        serde_json::from_str(&mcp_config_json(None, Some(&cfg)).unwrap()).unwrap();
+    assert!(
+        only_cfg["mcpServers"]
+            .get(crate::config_mcp::SERVER)
+            .is_some()
+    );
+    assert!(only_cfg["mcpServers"].get(crate::memory::SERVER).is_none());
+
+    let both: Value =
+        serde_json::from_str(&mcp_config_json(Some(&mem), Some(&cfg)).unwrap()).unwrap();
+    assert!(both["mcpServers"].get(crate::config_mcp::SERVER).is_some());
+    assert!(both["mcpServers"].get(crate::memory::SERVER).is_some());
+
+    let cfg_settings: Value =
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, true)).unwrap();
+    let allow: Vec<&str> = cfg_settings["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(allow.contains(&"mcp__saio_config__saio_overview"));
+    assert!(!allow.contains(&"mcp__saio_memory__memory_list"));
+
+    // Init accepts saio_config tools and server only when config_mcp is enabled.
+    let init_cfg = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-cfg",
+        "tools": ["Read", "Grep", "Glob", "mcp__saio_config__saio_overview"],
+        "mcp_servers": [{"name": "saio_config"}],
+        "permissionMode": "default",
+    });
+
+    let mut s_off = State::new(
+        PathBuf::from("/work"),
+        "claude-code".into(),
+        None,
+        READ_TOOLS.to_vec(),
+    );
+    s_off.closed = false;
+    let outs = s_off.on_line(&init_cfg);
+    assert!(matches!(
+        outs.as_slice(),
+        [
+            Out::Event(SessionEvent::SessionClosed {
+                reason: Some("client_mismatch")
+            }),
+            Out::Stop
+        ]
+    ));
+
+    let mut s_on = State::new(
+        PathBuf::from("/work"),
+        "claude-code".into(),
+        None,
+        READ_TOOLS.to_vec(),
+    );
+    s_on.closed = false;
+    s_on.config_mcp = true;
+    let outs = events(s_on.on_line(&init_cfg));
+    assert!(matches!(outs.as_slice(), [SessionEvent::Started { .. }]));
+
+    // Unexpected server is still refused when config_mcp is on.
+    let init_extra = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-cfg",
+        "tools": ["Read"],
+        "mcp_servers": [{"name": "saio_config"}, {"name": "rogue"}],
+        "permissionMode": "default",
+    });
+    let outs = s_on.on_line(&init_extra);
+    assert!(matches!(
+        outs.as_slice(),
+        [
+            Out::Event(SessionEvent::SessionClosed {
+                reason: Some("client_mismatch")
+            }),
+            Out::Stop
+        ]
+    ));
 }

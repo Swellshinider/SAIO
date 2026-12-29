@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod config_mcp;
 mod defaults;
 mod error;
 mod flow;
@@ -11,6 +12,7 @@ mod model;
 mod project;
 mod providers;
 mod run;
+mod saio_help;
 mod secrets;
 mod skills;
 mod store;
@@ -37,14 +39,24 @@ enum Cli {
     /// Serve the memory tools of this project over standard input and output. Clients start
     /// it from their MCP configuration, so it is not in the usage text.
     MemoryMcp(PathBuf),
+    /// Serve the SAIO configuration tools over standard input and output. Clients start it
+    /// from their MCP configuration during `/config` sessions, so it is not in the usage text.
+    ConfigMcp {
+        config_dir: PathBuf,
+        project_root: PathBuf,
+    },
 }
 
-/// `saio`, `saio <path>`, `saio --version`, `saio --help` or `saio --memory-mcp <path>`.
-/// Anything else is a usage error.
+/// `saio`, `saio <path>`, `saio --version`, `saio --help`, `saio --memory-mcp <path>` or
+/// `saio --config-mcp <config_dir> <project_root>`. Anything else is a usage error.
 fn parse_args(args: &[String]) -> Option<Cli> {
     match args {
         [] => Some(Cli::Open(None)),
         [flag, path] if flag == "--memory-mcp" => Some(Cli::MemoryMcp(PathBuf::from(path))),
+        [flag, config_dir, project_root] if flag == "--config-mcp" => Some(Cli::ConfigMcp {
+            config_dir: PathBuf::from(config_dir),
+            project_root: PathBuf::from(project_root),
+        }),
         [flag] if flag == "--help" || flag == "-h" => Some(Cli::Help),
         [flag] if flag == "--version" || flag == "-V" => Some(Cli::Version),
         [flag] if flag.starts_with('-') => None,
@@ -79,8 +91,13 @@ fn attach_parent_console() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A client's tool server: no window, no registry, no project lock and no update cleanup.
-    if let Some(Cli::MemoryMcp(root)) = parse_args(&args) {
-        std::process::exit(memory::mcp::run(&root));
+    match parse_args(&args) {
+        Some(Cli::MemoryMcp(root)) => std::process::exit(memory::mcp::run(&root)),
+        Some(Cli::ConfigMcp {
+            config_dir,
+            project_root,
+        }) => std::process::exit(config_mcp::mcp::run(&config_dir, &project_root)),
+        _ => {}
     }
     update::cleanup_old_binary();
 
@@ -96,7 +113,7 @@ fn main() {
 
     let requested = match parse_args(&args) {
         Some(Cli::Open(path)) => path,
-        Some(Cli::MemoryMcp(_)) => return,
+        Some(Cli::MemoryMcp(_)) | Some(Cli::ConfigMcp { .. }) => return,
         Some(Cli::Help) => {
             attach_parent_console();
             let _ = writeln!(io::stdout(), "{}", locale.text("cli.usage"));
@@ -376,6 +393,13 @@ mod tests {
             parse_args(&args(&["--memory-mcp", "../demo"])),
             Some(Cli::MemoryMcp(PathBuf::from("../demo")))
         );
+        assert_eq!(
+            parse_args(&args(&["--config-mcp", "../cfg", "../demo"])),
+            Some(Cli::ConfigMcp {
+                config_dir: PathBuf::from("../cfg"),
+                project_root: PathBuf::from("../demo"),
+            })
+        );
     }
 
     #[test]
@@ -384,6 +408,9 @@ mod tests {
         assert_eq!(parse_args(&args(&["a", "b"])), None);
         assert_eq!(parse_args(&args(&["--memory-mcp"])), None);
         assert_eq!(parse_args(&args(&["--memory-mcp", "a", "b"])), None);
+        assert_eq!(parse_args(&args(&["--config-mcp"])), None);
+        assert_eq!(parse_args(&args(&["--config-mcp", "a"])), None);
+        assert_eq!(parse_args(&args(&["--config-mcp", "a", "b", "c"])), None);
     }
 
     /// A UI file that builds lengths with the pixels of `gpui_kit` would ignore the zoom.

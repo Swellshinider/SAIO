@@ -397,6 +397,7 @@ mod tests {
             effort: Default::default(),
             location: ExecutionLocation::Worktree,
             permission_mode: PermissionMode::Ask,
+            chat_mode: crate::model::ChatMode::Project,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             task_id: None,

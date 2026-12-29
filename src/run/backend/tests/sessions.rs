@@ -16,6 +16,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         permission_mode: PermissionMode::Ask,
         workdir: fx.work.clone(),
         memory: false,
+        config_mcp: None,
         endpoint: None,
     }
 }

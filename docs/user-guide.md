@@ -78,9 +78,9 @@ workspace are fixed. Hover over the workspace control or an option to read how i
 In the composer you can:
 
 - attach project files with `@file`;
-- type `/` to run **Commands** (`/plan`, `/build`), add **Skills** to the context or toggle
-  **Instructions** on and off, including instructions inherited from the agent; the selected
-  entry's description appears in a tooltip when using the mouse or arrow keys;
+- type `/` to run **Commands** (`/plan`, `/build`, `/config`, `/help`), add **Skills** to the
+  context or toggle **Instructions** on and off, including instructions inherited from the agent;
+  the selected entry's description appears in a tooltip when using the mouse or arrow keys;
 - remove a skill you added with the button on its chip;
 - queue follow-up messages while the agent is working;
 - start from an existing task.
@@ -106,6 +106,21 @@ conversation:
 - **Request changes** keeps you in Plan mode and focuses the composer so you can ask for revisions.
 - **Exit plan mode** (or `/build`, or clicking **Plan** again) leaves Plan mode without starting a
   turn.
+
+### Configure SAIO or get help in chat
+
+Use `/config` or `/help` from the `/` menu (or prefix a message with `/config` or `/help`) to
+switch the conversation into a SAIO assistant mode where your project files stay strictly
+read-only:
+
+- **`/config`** lets the assistant inspect and configure SAIO for you — creating or editing
+  agents, roles, skills, instructions, workflows, tasks, triggers, project policies, and safe
+  App Settings preferences — and reloads the interface automatically as changes are saved.
+- **`/help`** answers questions about where SAIO features, screens, settings, workflow steps, and
+  shortcuts live, tailored to your setup without exposing any secrets.
+
+Click the active mode pill in the composer toolbar or send `/build` to return to normal project
+chat.
 
 ### Choose where the agent works
 

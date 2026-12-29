@@ -77,7 +77,7 @@ Search, history and transcript export make no network call.
 ## Code layout
 
 ```text
-src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
+src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project> and --config-mcp <config_dir> <project_root>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards, window placement saved as it changes (placement.rs)
 src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, automations.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
@@ -120,6 +120,8 @@ src/run/fake.rs   scripted backend for tests outside the engine (screens and app
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
+src/config_mcp/   the `saio --config-mcp <config_dir> <project_root>` stdio MCP server (`mcp.rs`, `schema.rs`, `tools_app.rs`, `tools_project.rs`, `tools_workflows.rs`, `tests.rs`) for `/config` conversations
+src/saio_help.rs  embedded SAIO Help Reference, topic lookup, and live setup summary for `/help` conversations and `saio_help_reference` (anti-drift tests in `src/saio_help/tests.rs`)
 src/defaults.rs   first-install starter roles, agents and workflow seeded into the app database, plus custom tool examples
 src/providers.rs  provider catalog and the client check
 src/providers/local.rs  local model servers: the loopback address check, the model list and the client environment
@@ -181,6 +183,26 @@ tools are on when **Give agents a project memory** is on in
 [App Settings](agents/desktop-app.md#app-settings) (the default), in every permission mode.
 Changing the setting applies to the next run step and reopens a conversation's session.
 **Settings → Memory** lists the entries and removes them.
+
+## SAIO Config and Help
+
+`/config` and `/help` conversations run in read-only assistant modes (`ChatMode::Config` and
+`ChatMode::Help`) over the same interactive session harness ([Conversations](agents/conversations.md#saio-config-and-help-modes),
+[security rules](security/sessions.md#saio-config-and-help-modes)):
+
+- **`/config` stdio MCP server (`src/config_mcp/`).** Started by the native client as
+  `saio --config-mcp <config_dir> <project_root>` with no window and no project lock, it opens
+  `<config_dir>/saio.db` and `<project_root>/.saio/saio.db` through `Store` after symlink checks
+  and serves structured tools for app-wide configuration, workflows, project settings, and safe
+  App Settings preferences in `recent.json`. When a `/config` turn updates configuration,
+  `ThreadSupervisor` emits `ThreadNotice::SaioConfigChanged`, which triggers
+  `SaioApp::reload_external_config` and `Registry::reload_preferences` so the live UI reflects
+  the changes automatically.
+- **`/help` embedded reference (`src/saio_help.rs`).** Holds the built-in SAIO Help Reference,
+  topic lookup (also served by `saio_help_reference`), and a compact redacted summary of the
+  active setup injected into `/help` sessions. Automated anti-drift tests in
+  `src/saio_help/tests.rs` and `src/config_mcp/tests.rs` check coverage of SAIO's core enums and
+  tools.
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`). Losing it never blocks the app. It holds:

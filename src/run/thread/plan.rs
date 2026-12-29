@@ -48,7 +48,11 @@ impl Worker {
             } else {
                 false
             };
-            if thread.permission_mode != target_mode || dismissed {
+            if thread.permission_mode != target_mode
+                || thread.chat_mode != ChatMode::Project
+                || dismissed
+            {
+                thread.chat_mode = ChatMode::Project;
                 thread.permission_mode = target_mode;
                 thread.updated_at = now;
                 store.save_thread(&thread)?;
@@ -56,7 +60,71 @@ impl Worker {
             Ok(())
         })?;
 
-        self.close_session_if_mode_changed(thread_id, target_mode, "mode_changed");
+        self.close_session_if_mode_changed(
+            thread_id,
+            ChatMode::Project,
+            target_mode,
+            "mode_changed",
+        );
+        self.emit_changed(thread_id);
+        Ok(())
+    }
+
+    pub(super) fn set_chat_mode(&mut self, thread_id: &str, mode: ChatMode) -> Result<()> {
+        let thread = self.store.thread(thread_id)?;
+        self.ensure_thread_idle_for_plan(thread_id, &thread)?;
+        let target_permission_mode = if mode.is_saio_assistant() {
+            PermissionMode::ReadOnly
+        } else if thread.is_direct_chat() {
+            PermissionMode::default_for_provider(&thread.provider_id)
+        } else {
+            let app_store = self
+                .app_store
+                .as_ref()
+                .ok_or(Error::Validation("app_db_unavailable"))?;
+            let profile = app_store.agent(&thread.profile_id)?;
+            PermissionMode::default_for(&profile)
+        };
+
+        self.store.atomic(|store| {
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
+            }
+            if thread.status.is_active() {
+                return Err(Error::Validation("thread_active"));
+            }
+            if !matches!(
+                thread.status,
+                ThreadStatus::Idle | ThreadStatus::Interrupted
+            ) {
+                return Err(Error::Validation("invalid_state"));
+            }
+            let now = store.now()?;
+            let dismissed =
+                if mode.is_saio_assistant() || target_permission_mode != PermissionMode::Plan {
+                    update_pending_plan_proposals(
+                        store,
+                        thread_id,
+                        PlanProposalStatus::Dismissed,
+                        &now,
+                    )?
+                } else {
+                    false
+                };
+            if thread.chat_mode != mode
+                || thread.permission_mode != target_permission_mode
+                || dismissed
+            {
+                thread.chat_mode = mode;
+                thread.permission_mode = target_permission_mode;
+                thread.updated_at = now;
+                store.save_thread(&thread)?;
+            }
+            Ok(())
+        })?;
+
+        self.close_session_if_mode_changed(thread_id, mode, target_permission_mode, "mode_changed");
         self.emit_changed(thread_id);
         Ok(())
     }
@@ -229,7 +297,12 @@ impl Worker {
             Ok(())
         })?;
 
-        self.close_session_if_mode_changed(thread_id, target_mode, "mode_changed");
+        self.close_session_if_mode_changed(
+            thread_id,
+            ChatMode::Project,
+            target_mode,
+            "mode_changed",
+        );
         self.emit_changed(thread_id);
         Ok(())
     }
@@ -259,14 +332,16 @@ impl Worker {
     fn close_session_if_mode_changed(
         &mut self,
         thread_id: &str,
+        target_chat_mode: ChatMode,
         target_mode: PermissionMode,
         reason: &'static str,
     ) {
         let should_close = self.sessions.get(thread_id).is_some_and(|live| {
-            live.permission_mode != target_mode
-                && !live
-                    .session
-                    .supports_mode_switch(live.permission_mode, target_mode)
+            live.chat_mode != target_chat_mode
+                || (live.permission_mode != target_mode
+                    && !live
+                        .session
+                        .supports_mode_switch(live.permission_mode, target_mode))
         });
         if should_close && let Some(mut live) = self.sessions.remove(thread_id) {
             live.deny_pending_and_shutdown(reason);

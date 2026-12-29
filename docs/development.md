@@ -152,7 +152,12 @@ with its tests in `foo/tests.rs` or `foo/tests/`.
 
 Tests use temporary project folders and need no provider credentials or paid calls. The
 UI is exercised headless: tests run screens in every language and both themes without a
-window, and drive the app through runs and close guards on fake backends. For a shell
+window, and drive the app through runs and close guards on fake backends. Automated anti-drift
+tests in `src/saio_help/tests.rs` and `src/config_mcp/tests.rs` verify that the embedded `/help`
+guide (`src/saio_help.rs`) and `/config` tool registry (`src/config_mcp/`) cover SAIO's core
+enums, screens, workflow node kinds, triggers, and tools; review both whenever user-facing
+screens, settings, shortcuts, slash commands, workflow steps, triggers, or configuration schemas
+change. For a shell
 change, also use two scratch projects with one scratch `SAIO_CONFIG_DIR`. Open one with
 `cargo run -- <path>`, add the second in the sidebar, and launch another window with the
 first path to check the locked entry. Close that second window and use the first window to

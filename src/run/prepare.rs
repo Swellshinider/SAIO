@@ -537,6 +537,7 @@ fn create_run_thread(
             skill_overrides: ThreadSkillOverrides::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            chat_mode: crate::model::ChatMode::Project,
         },
         profile,
     )?;

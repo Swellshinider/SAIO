@@ -193,3 +193,28 @@ fn tools_preserve_assigned_global_agent_ids_on_save() {
         vec!["agent-1", "agent-2"]
     );
 }
+
+#[test]
+fn reload_if_clean_drops_clean_snapshots_and_keeps_dirty_edits() {
+    let (_dir, ws) = workspace("policies-reload-clean");
+    let mut state = State::default();
+    load(&mut state, &ws.store).unwrap();
+    assert!(state.budget.is_some());
+    assert!(state.policy.is_some());
+
+    // Clean state reloads both budget and policy.
+    state.reload_if_clean();
+    assert!(state.budget.is_none());
+    assert!(state.policy.is_none());
+
+    // Dirty edits are preserved while clean ones reload.
+    load(&mut state, &ws.store).unwrap();
+    state.budget.as_mut().unwrap().draft.max_agent_runs = Some(99);
+    state.reload_if_clean();
+    assert!(state.budget.is_some());
+    assert_eq!(
+        state.budget.as_ref().unwrap().draft.max_agent_runs,
+        Some(99)
+    );
+    assert!(state.policy.is_none());
+}

@@ -11,8 +11,12 @@ rules there apply to people and AI assistants alike.
    [docs/releasing.md](docs/releasing.md#branches); only they may target `main`. Short
    branches are deleted when their pull request merges.
 2. Keep the change small and limited to the task. No unrelated refactors.
-3. Run the format, lint and test [commands](docs/development.md#commands) before pushing.
-4. Open a pull request. Do not bypass branch protection or required checks.
+3. Check whether `/config` (`src/config_mcp/`) and `/help` (`src/saio_help.rs`) need updates
+   when screens, settings, shortcuts, slash commands, workflow steps, triggers, or configuration
+   schemas change. `cargo test` runs compile-time and unit drift checks over SAIO's core enums
+   and tool registry.
+4. Run the format, lint and test [commands](docs/development.md#commands) before pushing.
+5. Open a pull request. Do not bypass branch protection or required checks.
 
 ## Commits and pull requests
 
@@ -59,6 +63,10 @@ Documentation describes the current state only. Follow
 A decision with long-term impact is written, in its current state, into the
 [doc that owns its area](docs/documentation.md#owning-docs). The reasoning for the change goes
 in the pull request description.
+
+The embedded `/help` reference (`src/saio_help.rs`) and `/config` MCP tools (`src/config_mcp/`)
+stay in sync with SAIO's screens, settings, shortcuts, slash commands, workflow steps, triggers,
+and configuration schemas, and are verified by automated drift tests in `cargo test`.
 
 ## Security
 

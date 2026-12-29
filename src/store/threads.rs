@@ -29,10 +29,17 @@ impl Store {
             Some(t) if !t.is_empty() => (t, false),
             _ => (String::new(), true),
         };
-        let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
+        let permission_mode = if input.chat_mode.is_saio_assistant() {
+            PermissionMode::ReadOnly
+        } else if input.permission_mode == Some(PermissionMode::Plan) {
             PermissionMode::Plan
         } else {
             PermissionMode::default_for(profile)
+        };
+        let location = if input.chat_mode.is_saio_assistant() {
+            ExecutionLocation::Local
+        } else {
+            input.location
         };
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
@@ -46,8 +53,9 @@ impl Store {
             profile_model: profile.model_policy.model.clone(),
             model_override,
             effort: input.effort,
-            location: input.location,
+            location,
             permission_mode,
+            chat_mode: input.chat_mode,
             skill_overrides: clean_skill_overrides(input.skill_overrides),
             instruction_overrides: clean_skill_overrides(input.instruction_overrides),
             task_id: input.task_id,
@@ -83,10 +91,17 @@ impl Store {
             Some(t) if !t.is_empty() => (t, false),
             _ => (String::new(), true),
         };
-        let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
+        let permission_mode = if input.chat_mode.is_saio_assistant() {
+            PermissionMode::ReadOnly
+        } else if input.permission_mode == Some(PermissionMode::Plan) {
             PermissionMode::Plan
         } else {
             PermissionMode::default_for_provider(provider_id)
+        };
+        let location = if input.chat_mode.is_saio_assistant() {
+            ExecutionLocation::Local
+        } else {
+            input.location
         };
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
@@ -100,8 +115,9 @@ impl Store {
             profile_model: model,
             model_override: None,
             effort: input.effort,
-            location: input.location,
+            location,
             permission_mode,
+            chat_mode: input.chat_mode,
             skill_overrides: clean_skill_overrides(input.skill_overrides),
             instruction_overrides: clean_skill_overrides(input.instruction_overrides),
             task_id: input.task_id,

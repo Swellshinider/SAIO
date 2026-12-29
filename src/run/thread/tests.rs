@@ -4,6 +4,7 @@ use crate::run::fake::{Scripted, ScriptedTurn, wait};
 use crate::store::tests::agent_input;
 
 mod attachments;
+mod chat_modes;
 mod git;
 mod history;
 mod instructions;

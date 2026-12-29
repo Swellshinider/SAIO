@@ -318,8 +318,8 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
     );
     write_draft(&app, visual_cx, "Explain /");
     assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
-    // Commands (/plan, /build) appear first, followed by Alpha (2) and Beta (3).
-    for _ in 0..3 {
+    // Commands (/plan, /build, /config, /help) appear first, followed by Alpha (4) and Beta (5).
+    for _ in 0..5 {
         visual_cx.simulate_keystrokes("down");
         draw(visual_cx);
     }
@@ -1034,6 +1034,110 @@ fn draft_plan_mode_persists_across_failed_start_until_thread_created(cx: &mut Te
             // Only once thread creation succeeds does draft_plan_mode reset.
             state.on_thread_created("th-created".into());
             assert!(!state.draft_plan_mode);
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn slash_config_and_help_autocomplete_and_mode_pills_toggle(cx: &mut TestAppContext) {
+    init(cx);
+    let seed = seeded("composer-chat-modes", one_agent);
+    let root = seed.dir.0.clone();
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    draw(visual_cx);
+
+    // Typing `/` shows all 4 commands: /plan, /build, /config, /help.
+    write_draft(&app, visual_cx, "/");
+    assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
+    for row in [
+        "context-row-0",
+        "context-row-1",
+        "context-row-2",
+        "context-row-3",
+    ] {
+        assert!(
+            visual_cx.debug_bounds(row).is_some(),
+            "expected command row {row}"
+        );
+    }
+
+    // Filtering `/config` and pressing Enter activates ChatMode::Config and shows the mode pill.
+    write_draft(&app, visual_cx, "/config");
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert_eq!(state.draft_chat_mode, ChatMode::Config);
+        assert!(!state.draft_plan_mode);
+        assert!(state.prompt.is_empty());
+        assert!(!state.pending_start);
+    });
+    let pill = visual_cx
+        .debug_bounds("thread-composer-chat-mode")
+        .expect("SAIO Config pill must render")
+        .center();
+
+    // Clicking the active pill exits back to ChatMode::Project.
+    visual_cx.simulate_mouse_down(pill, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(pill, MouseButton::Left, Modifiers::default());
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).projects[0].screens.threads.draft_chat_mode,
+            ChatMode::Project
+        );
+    });
+    assert!(
+        visual_cx
+            .debug_bounds("thread-composer-chat-mode")
+            .is_none()
+    );
+
+    // Submitting `/help` directly switches to ChatMode::Help without starting a thread.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].screens.threads.prompt = "/help".into();
+            assert!(!send_new_thread(app, &root, Some(window), cx));
+            let state = &app.projects[0].screens.threads;
+            assert_eq!(state.draft_chat_mode, ChatMode::Help);
+            assert!(state.prompt.is_empty());
+            assert!(!state.pending_start);
+        })
+    });
+    draw(visual_cx);
+    assert!(
+        visual_cx
+            .debug_bounds("thread-composer-chat-mode")
+            .is_some()
+    );
+
+    // Submitting `/build` resets back to ChatMode::Project.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].screens.threads.prompt = "/build".into();
+            assert!(!send_new_thread(app, &root, Some(window), cx));
+            assert_eq!(
+                app.projects[0].screens.threads.draft_chat_mode,
+                ChatMode::Project
+            );
         })
     });
 }

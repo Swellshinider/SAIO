@@ -66,6 +66,11 @@ The processes SAIO can start are:
 - the SAIO executable itself as `saio --memory-mcp <project folder>`, the stdio server of the
   [project memory](architecture.md#project-memory) tools that a native client starts when the
   tool is on (see [Project memory](security/sessions.md#project-memory));
+- the SAIO executable itself as `saio --config-mcp <config_dir> <project_root>`, the stdio server
+  of the `/config` tools that a native client starts only in `/config` conversations (reads stdio
+  only, opens no socket, enforces symlink checks on the config and project directories, validates
+  every write through `Store`, and never reads or writes secret values; see
+  [SAIO Config and Help modes](security/sessions.md#saio-config-and-help-modes));
 - the updater's hand-off when the operator applies a staged update: the verified Windows
   installer with fixed arguments or the SAIO executable after a portable swap (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).

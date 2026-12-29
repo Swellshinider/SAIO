@@ -9,6 +9,10 @@ pub(super) enum SlashCommand<'a> {
     PlanPrompt(&'a str),
     BuildOnly,
     BuildPrompt(&'a str),
+    ConfigOnly,
+    ConfigPrompt(&'a str),
+    HelpOnly,
+    HelpPrompt(&'a str),
     None,
 }
 
@@ -32,6 +36,18 @@ pub(super) fn parse_slash_command(trimmed: &str) -> SlashCommand<'_> {
         } else {
             SlashCommand::BuildPrompt(tail)
         }
+    } else if cmd.eq_ignore_ascii_case("config") {
+        if tail.is_empty() {
+            SlashCommand::ConfigOnly
+        } else {
+            SlashCommand::ConfigPrompt(tail)
+        }
+    } else if cmd.eq_ignore_ascii_case("help") {
+        if tail.is_empty() {
+            SlashCommand::HelpOnly
+        } else {
+            SlashCommand::HelpPrompt(tail)
+        }
     } else {
         SlashCommand::None
     }
@@ -49,6 +65,7 @@ pub(super) fn set_plan_mode(
         if state.pending_start {
             return false;
         }
+        state.draft_chat_mode = ChatMode::Project;
         state.draft_plan_mode = plan;
         cx.notify();
         return true;
@@ -71,6 +88,7 @@ pub(super) fn set_plan_mode(
     }
     let thread_id = thread.id.clone();
     let profile_id = thread.profile_id.clone();
+    let was_assistant = thread.chat_mode.is_saio_assistant();
     let target_mode = if plan {
         PermissionMode::Plan
     } else if thread.is_direct_chat() {
@@ -89,13 +107,87 @@ pub(super) fn set_plan_mode(
         return false;
     }
     if let Some((thread, _, _)) = app.projects[index].screens.threads.cached_thread.as_mut() {
+        thread.chat_mode = ChatMode::Project;
         thread.permission_mode = target_mode;
     }
     if let Some(supervisor) = &app.projects[index].threads {
+        if was_assistant {
+            supervisor.send(ThreadCommand::SetChatMode {
+                thread_id: thread_id.clone(),
+                mode: ChatMode::Project,
+            });
+        }
         supervisor.send(ThreadCommand::SetPermissionMode {
             thread_id,
             mode: target_mode,
         });
+    }
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+/// Switches `ChatMode` (`/config`, `/help`, or `Project`) on the launcher draft or on an open
+/// idle/interrupted conversation.
+pub(super) fn set_chat_mode(
+    app: &mut SaioApp,
+    index: usize,
+    mode: ChatMode,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let state = &mut app.projects[index].screens.threads;
+    let Some(selected_id) = state.selected.clone() else {
+        if state.pending_start {
+            return false;
+        }
+        state.draft_chat_mode = mode;
+        if mode.is_saio_assistant() {
+            state.draft_plan_mode = false;
+        }
+        cx.notify();
+        return true;
+    };
+    let Some((thread, _, _)) = state
+        .cached_thread
+        .as_ref()
+        .filter(|(t, _, _)| t.id == selected_id)
+    else {
+        return false;
+    };
+    if thread.archived
+        || thread.status.is_active()
+        || !matches!(
+            thread.status,
+            ThreadStatus::Idle | ThreadStatus::Interrupted
+        )
+    {
+        return false;
+    }
+    let thread_id = thread.id.clone();
+    let profile_id = thread.profile_id.clone();
+    let target_perm = if mode.is_saio_assistant() {
+        PermissionMode::ReadOnly
+    } else if thread.is_direct_chat() {
+        PermissionMode::default_for_provider(&thread.provider_id)
+    } else {
+        state
+            .cached_agents
+            .as_deref()
+            .and_then(|agents| agents.iter().find(|a| a.id == profile_id))
+            .map_or(PermissionMode::Ask, PermissionMode::default_for)
+    };
+    if app.projects[index].threads.is_none() {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if let Some((thread, _, _)) = app.projects[index].screens.threads.cached_thread.as_mut() {
+        thread.chat_mode = mode;
+        thread.permission_mode = target_perm;
+    }
+    if let Some(supervisor) = &app.projects[index].threads {
+        supervisor.send(ThreadCommand::SetChatMode { thread_id, mode });
     }
     app.schedule_poll_if_needed(cx);
     cx.notify();
@@ -120,18 +212,29 @@ pub(crate) fn send_new_thread(
     ensure_data(app, index);
 
     let raw_prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
-    let (plan_mode, prompt) = match parse_slash_command(&raw_prompt) {
+    let (chat_mode, plan_mode, prompt) = match parse_slash_command(&raw_prompt) {
         SlashCommand::PlanOnly => {
-            clear_launcher_for_mode_switch(app, index, true, window, cx);
+            clear_launcher_for_mode_switch(app, index, ChatMode::Project, true, window, cx);
             return false;
         }
         SlashCommand::BuildOnly => {
-            clear_launcher_for_mode_switch(app, index, false, window, cx);
+            clear_launcher_for_mode_switch(app, index, ChatMode::Project, false, window, cx);
             return false;
         }
-        SlashCommand::PlanPrompt(rest) => (true, rest.to_owned()),
-        SlashCommand::BuildPrompt(rest) => (false, rest.to_owned()),
+        SlashCommand::ConfigOnly => {
+            clear_launcher_for_mode_switch(app, index, ChatMode::Config, false, window, cx);
+            return false;
+        }
+        SlashCommand::HelpOnly => {
+            clear_launcher_for_mode_switch(app, index, ChatMode::Help, false, window, cx);
+            return false;
+        }
+        SlashCommand::PlanPrompt(rest) => (ChatMode::Project, true, rest.to_owned()),
+        SlashCommand::BuildPrompt(rest) => (ChatMode::Project, false, rest.to_owned()),
+        SlashCommand::ConfigPrompt(rest) => (ChatMode::Config, false, rest.to_owned()),
+        SlashCommand::HelpPrompt(rest) => (ChatMode::Help, false, rest.to_owned()),
         SlashCommand::None => (
+            app.projects[index].screens.threads.draft_chat_mode,
             app.projects[index].screens.threads.draft_plan_mode,
             raw_prompt,
         ),
@@ -171,7 +274,11 @@ pub(crate) fn send_new_thread(
         app.registry.chat_effort = effort;
     }
     app.registry.save();
-    let location = app.projects[index].screens.threads.location;
+    let location = if chat_mode.is_saio_assistant() {
+        ExecutionLocation::Local
+    } else {
+        app.projects[index].screens.threads.location
+    };
     let task_id = app.projects[index]
         .screens
         .threads
@@ -213,7 +320,9 @@ pub(crate) fn send_new_thread(
                 .threads
                 .draft_instruction_overrides
                 .clone(),
-            permission_mode: plan_mode.then_some(PermissionMode::Plan),
+            permission_mode: (!chat_mode.is_saio_assistant() && plan_mode)
+                .then_some(PermissionMode::Plan),
+            chat_mode,
         };
         supervisor.send(ThreadCommand::StartThread {
             input,
@@ -243,12 +352,14 @@ pub(crate) fn send_new_thread(
 fn clear_launcher_for_mode_switch(
     app: &mut SaioApp,
     index: usize,
+    chat_mode: ChatMode,
     plan: bool,
     window: Option<&mut Window>,
     cx: &mut Context<SaioApp>,
 ) {
     let state = &mut app.projects[index].screens.threads;
-    state.draft_plan_mode = plan;
+    state.draft_chat_mode = chat_mode;
+    state.draft_plan_mode = !chat_mode.is_saio_assistant() && plan;
     state.prompt.clear();
     state.context_picker = Default::default();
     state.file_picker.close(None, false);
@@ -288,7 +399,12 @@ pub(crate) fn send_reply(
         cx.notify();
         return false;
     }
-    let (desired_plan, text) = match parse_slash_command(&raw_text) {
+    enum DesiredMode {
+        Plan(bool),
+        Chat(ChatMode),
+    }
+
+    let (desired_mode, text) = match parse_slash_command(&raw_text) {
         SlashCommand::PlanOnly => {
             if set_plan_mode(app, index, true, cx) {
                 clear_reply_for_mode_switch(app, index, &thread_id, window, cx);
@@ -309,8 +425,34 @@ pub(crate) fn send_reply(
             }
             return false;
         }
-        SlashCommand::PlanPrompt(rest) => (Some(true), rest.to_owned()),
-        SlashCommand::BuildPrompt(rest) => (Some(false), rest.to_owned()),
+        SlashCommand::ConfigOnly => {
+            if set_chat_mode(app, index, ChatMode::Config, cx) {
+                clear_reply_for_mode_switch(app, index, &thread_id, window, cx);
+            } else if app.projects[index].threads.is_some() {
+                app.toasts
+                    .push(app.locale.text("threads.chat_mode.locked"), Tone::Warning);
+                cx.notify();
+            }
+            return false;
+        }
+        SlashCommand::HelpOnly => {
+            if set_chat_mode(app, index, ChatMode::Help, cx) {
+                clear_reply_for_mode_switch(app, index, &thread_id, window, cx);
+            } else if app.projects[index].threads.is_some() {
+                app.toasts
+                    .push(app.locale.text("threads.chat_mode.locked"), Tone::Warning);
+                cx.notify();
+            }
+            return false;
+        }
+        SlashCommand::PlanPrompt(rest) => (Some(DesiredMode::Plan(true)), rest.to_owned()),
+        SlashCommand::BuildPrompt(rest) => (Some(DesiredMode::Plan(false)), rest.to_owned()),
+        SlashCommand::ConfigPrompt(rest) => {
+            (Some(DesiredMode::Chat(ChatMode::Config)), rest.to_owned())
+        }
+        SlashCommand::HelpPrompt(rest) => {
+            (Some(DesiredMode::Chat(ChatMode::Help)), rest.to_owned())
+        }
         SlashCommand::None => (None, raw_text),
     };
     if app.projects[index].threads.is_none() {
@@ -319,24 +461,47 @@ pub(crate) fn send_reply(
         cx.notify();
         return false;
     }
-    if let Some(want_plan) = desired_plan {
-        let already_in_desired_mode = app.projects[index]
-            .screens
-            .threads
-            .cached_thread
-            .as_ref()
-            .filter(|(t, _, _)| t.id == thread_id)
-            .is_some_and(|(t, _, _)| {
-                !t.archived
-                    && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Interrupted)
-                    && (t.permission_mode == PermissionMode::Plan) == want_plan
-            });
-        if !already_in_desired_mode && !set_plan_mode(app, index, want_plan, cx) {
-            app.toasts
-                .push(app.locale.text("threads.plan.locked"), Tone::Warning);
-            cx.notify();
-            return false;
+    match desired_mode {
+        Some(DesiredMode::Plan(want_plan)) => {
+            let already_in_desired_mode = app.projects[index]
+                .screens
+                .threads
+                .cached_thread
+                .as_ref()
+                .filter(|(t, _, _)| t.id == thread_id)
+                .is_some_and(|(t, _, _)| {
+                    !t.archived
+                        && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Interrupted)
+                        && t.chat_mode == ChatMode::Project
+                        && (t.permission_mode == PermissionMode::Plan) == want_plan
+                });
+            if !already_in_desired_mode && !set_plan_mode(app, index, want_plan, cx) {
+                app.toasts
+                    .push(app.locale.text("threads.plan.locked"), Tone::Warning);
+                cx.notify();
+                return false;
+            }
         }
+        Some(DesiredMode::Chat(want_mode)) => {
+            let already_in_desired_mode = app.projects[index]
+                .screens
+                .threads
+                .cached_thread
+                .as_ref()
+                .filter(|(t, _, _)| t.id == thread_id)
+                .is_some_and(|(t, _, _)| {
+                    !t.archived
+                        && matches!(t.status, ThreadStatus::Idle | ThreadStatus::Interrupted)
+                        && t.chat_mode == want_mode
+                });
+            if !already_in_desired_mode && !set_chat_mode(app, index, want_mode, cx) {
+                app.toasts
+                    .push(app.locale.text("threads.chat_mode.locked"), Tone::Warning);
+                cx.notify();
+                return false;
+            }
+        }
+        None => {}
     }
     let attachments = app.projects[index]
         .screens
@@ -881,4 +1046,36 @@ pub(super) fn commit_title_edit(app: &mut SaioApp, root: &Path, cx: &mut Context
     app.projects[index].screens.threads.title_input = None;
     app.schedule_poll_if_needed(cx);
     cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn parse_slash_commands_case_insensitive_with_and_without_prompt() {
+        assert_eq!(parse_slash_command("/plan"), SlashCommand::PlanOnly);
+        assert_eq!(
+            parse_slash_command("/PLAN   design this"),
+            SlashCommand::PlanPrompt("design this")
+        );
+        assert_eq!(parse_slash_command("/build"), SlashCommand::BuildOnly);
+        assert_eq!(
+            parse_slash_command("/Build ship it"),
+            SlashCommand::BuildPrompt("ship it")
+        );
+        assert_eq!(parse_slash_command("/config"), SlashCommand::ConfigOnly);
+        assert_eq!(
+            parse_slash_command("/CONFIG\tset theme dark"),
+            SlashCommand::ConfigPrompt("set theme dark")
+        );
+        assert_eq!(parse_slash_command("/help"), SlashCommand::HelpOnly);
+        assert_eq!(
+            parse_slash_command("/HeLp how do workflows work?"),
+            SlashCommand::HelpPrompt("how do workflows work?")
+        );
+        assert_eq!(parse_slash_command("/unknown foo"), SlashCommand::None);
+        assert_eq!(parse_slash_command("hello /config"), SlashCommand::None);
+    }
 }

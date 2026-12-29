@@ -70,8 +70,10 @@ Veja o guia do usuário para detalhes de configuração e política de fluxos de
 ## O que você pode fazer
 
 - **Conversar com um agente** em uma cópia separada do seu projeto — use o modo `/plan` para
-  inspecionar e aprovar uma abordagem antes de editar, conferir cada arquivo alterado e então
-  fazer commit, merge ou abrir um pull request.
+  inspecionar e aprovar uma abordagem antes de editar, `/config` para configurar o SAIO e criar
+  fluxos de trabalho personalizados sem tocar nos arquivos do projeto, ou `/help` para perguntar
+  onde ficam recursos e configurações, e então confira cada arquivo alterado e faça commit, merge
+  ou abra um pull request.
 - **Definir até onde os agentes vão:** a permissão de push é definida por agente, e cada etapa
   do fluxo de trabalho define se faz push, abre um pull request, aguarda as verificações de CI,
   faz merge e sincroniza a branch base local com ou sem a sua aprovação.
