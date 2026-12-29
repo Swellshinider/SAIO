@@ -105,9 +105,21 @@ fn an_open_conflict_is_explained_and_dropping_its_folder_is_asked_first(cx: &mut
     let step = run.flow.nodes.iter_mut().find(|n| n.id == node).unwrap();
     step.kind = crate::model::NodeKind::SourceControl;
     step.config.sc_action = crate::model::SourceControlAction::PublishPr;
+    run.nodes[0].publishing.reworded = true;
+    run.nodes[0].publishing.text = Some(crate::model::PublishText {
+        commit_message: "feat: publish run branch".into(),
+        title: "Publish run branch".into(),
+        body: "PR body text.".into(),
+    });
     s.ws.store.save_run(&run).unwrap();
     ask.id = "ap-push".into();
     ask.action = ApprovalAction::Push;
+    s.ws.store.save_approval(&ask).unwrap();
+    ask.id = "ap-pr".into();
+    ask.action = ApprovalAction::OpenPullRequest;
+    s.ws.store.save_approval(&ask).unwrap();
+    ask.id = "ap-merge".into();
+    ask.action = ApprovalAction::MergePullRequest;
     s.ws.store.save_approval(&ask).unwrap();
 
     let fake = Scripted::shared();
@@ -181,12 +193,28 @@ fn an_open_conflict_is_explained_and_dropping_its_folder_is_asked_first(cx: &mut
             format!("runs-conflict-retry-{node}"),
             "runs-conflict-changes-ap-review".to_owned(),
             "runs-publication-ap-push".to_owned(),
+            "runs-publication-ap-pr".to_owned(),
+            "runs-approval-step-ap-pr".to_owned(),
             "approve-ap-review".to_owned(),
             "approve-ap-push".to_owned(),
+            "approve-ap-pr".to_owned(),
+            "approve-ap-merge".to_owned(),
         ] {
             let id: &'static str = Box::leak(part.into_boxed_str());
             assert!(visual_cx.debug_bounds(id).is_some(), "{id} {locale:?}");
         }
+        // `seed_runs` records `PullRequestOpened` on `run-seed2`, so Push omits the step badge and
+        // next-step PR hint.
+        assert!(
+            visual_cx
+                .debug_bounds("runs-approval-step-ap-push")
+                .is_none()
+        );
+        assert!(
+            visual_cx
+                .debug_bounds("runs-approval-next-ap-push")
+                .is_none()
+        );
     }
 
     // Retry only asks: the folder and its edits stay until the operator confirms.

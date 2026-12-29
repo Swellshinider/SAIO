@@ -567,9 +567,12 @@ pending approvals, the result and the agents' questions.
   same way (its summary and items), any other as pretty-printed JSON folded under "Raw report"
   (its first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
   "The report is cut here"). A step that waits on others which produced nothing says so, and a
-  step with nothing before it says nothing. A push and a pull request show the commit message,
-  title and description about to be sent, a merge shows the pull request title, and a push, a
-  pull request, a merge and the budget show the cost so far against the cost limit. A step that
+  step with nothing before it says nothing. A push shows the commit message (and notes when
+  opening a pull request will ask separately), opening a pull request shows the pull request
+  title and description, a merge shows the pull request title and merge method, and a push, a
+  pull request, a merge and the budget show the cost so far against the cost limit. Primary
+  buttons name the source-control action (**Approve push**, **Approve & open PR**, **Approve &
+  merge**) and use **Approve** for other approvals. A step that
   waits also names its kind and agent. All of it is text an agent wrote, so it is plain labels
   cleaned like the log, never Markdown, a link or a command; a description is cut at 2000
   characters with a note, and the text scrolls inside the card (at most 320 points high) so the

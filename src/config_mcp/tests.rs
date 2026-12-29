@@ -366,6 +366,136 @@ fn workflow_tools_schema_validate_save_autolayout_and_delete() {
 }
 
 #[test]
+fn workflow_schema_documents_all_node_config_fields_and_roundtrips_source_control() {
+    let (_s, cfg, root) = setup("cfg-mcp-sc-schema");
+
+    let (schema, err) = call_tool(&cfg, &root, "saio_get_workflow_schema", json!({}));
+    assert!(!err);
+
+    // Every serialized NodeConfig field is documented under flow_node.config.
+    let documented = schema["flow_node"]["config"].as_object().unwrap();
+    let default_cfg = serde_json::to_value(crate::model::NodeConfig::default()).unwrap();
+    let actual_keys: BTreeSet<&str> = default_cfg
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let documented_keys: BTreeSet<&str> = documented.keys().map(String::as_str).collect();
+    assert_eq!(
+        documented_keys, actual_keys,
+        "flow_node.config in workflow_schema() must stay 1-to-1 with NodeConfig fields"
+    );
+
+    for key in [
+        "skip_approval",
+        "merge_pr",
+        "wait_for_ci",
+        "update_base_branch",
+        "force_push",
+        "ci_poll_seconds",
+        "ci_timeout_minutes",
+        "expiry_hours",
+        "prompt_template",
+        "on_conflict",
+        "conflict_profile_id",
+        "commands",
+        "options",
+    ] {
+        assert!(
+            documented.contains_key(key),
+            "expected flow_node.config to document {key}"
+        );
+    }
+
+    let conflict_policies = schema["enums"]["conflict_policies"].as_array().unwrap();
+    assert_eq!(conflict_policies.len(), 3);
+
+    // Find a writable agent profile to use for the build step and conflict resolution.
+    let (agents, _) = call_tool(&cfg, &root, "saio_list_agents", json!({}));
+    let writer_id = agents["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|a| {
+            let id = a["id"].as_str()?;
+            let (full, err) = call_tool(&cfg, &root, "saio_get_agent", json!({"id": id}));
+            (!err && full["permissions"]["filesystem"]["write"].as_bool() == Some(true))
+                .then(|| id.to_owned())
+        })
+        .expect("seeded agents include a writable profile");
+
+    let sc_flow = json!({
+        "name": "Source Control Roundtrip",
+        "description": "Verifies SourceControl NodeConfig fields round-trip cleanly",
+        "nodes": [
+            {
+                "id": "build",
+                "kind": "agent",
+                "profile_id": writer_id,
+                "depends_on": []
+            },
+            {
+                "id": "ship",
+                "kind": "source_control",
+                "profile_id": writer_id,
+                "depends_on": ["build"],
+                "approval_required": false,
+                "config": {
+                    "sc_action": "full",
+                    "skip_approval": true,
+                    "merge_pr": true,
+                    "merge_method": "squash",
+                    "wait_for_ci": true,
+                    "ci_poll_seconds": 15,
+                    "ci_timeout_minutes": 45,
+                    "update_base_branch": true,
+                    "force_push": true,
+                    "expiry_hours": 12,
+                    "prompt_template": "Summarize the changes concisely.",
+                    "on_conflict": "agent_review",
+                    "conflict_profile_id": writer_id
+                }
+            }
+        ]
+    });
+
+    let (val, err) = call_tool(&cfg, &root, "saio_validate_workflow", sc_flow.clone());
+    assert!(!err, "{val}");
+    assert_eq!(val["valid"], true, "validation errors: {val}");
+
+    let (saved, err) = call_tool(&cfg, &root, "saio_save_workflow", sc_flow);
+    assert!(!err, "{saved}");
+    let wf_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
+
+    let (fetched, err) = call_tool(&cfg, &root, "saio_get_workflow", json!({"id": wf_id}));
+    assert!(!err, "{fetched}");
+    let ship = fetched["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "ship")
+        .unwrap();
+    let cfg_out = &ship["config"];
+    assert_eq!(cfg_out["sc_action"], "full");
+    assert_eq!(cfg_out["skip_approval"], true);
+    assert_eq!(cfg_out["merge_pr"], true);
+    assert_eq!(cfg_out["merge_method"], "squash");
+    assert_eq!(cfg_out["wait_for_ci"], true);
+    assert_eq!(cfg_out["ci_poll_seconds"], 15);
+    assert_eq!(cfg_out["ci_timeout_minutes"], 45);
+    assert_eq!(cfg_out["update_base_branch"], true);
+    assert_eq!(cfg_out["force_push"], true);
+    assert_eq!(cfg_out["expiry_hours"], 12);
+    assert_eq!(
+        cfg_out["prompt_template"],
+        "Summarize the changes concisely."
+    );
+    assert_eq!(cfg_out["on_conflict"], "agent_review");
+    assert_eq!(cfg_out["conflict_profile_id"], writer_id);
+}
+
+#[test]
 fn project_tools_and_secret_redaction_end_to_end() {
     let (_s, cfg, root) = setup("cfg-mcp-proj");
 

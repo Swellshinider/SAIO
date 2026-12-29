@@ -19,6 +19,13 @@ pub(super) fn render_approvals(
 
     let s = theme::surfaces(cx);
     let warn = theme::tone_colors(Tone::Warning, cx);
+    let events: &[RunEvent] = app.projects[index]
+        .screens
+        .runs
+        .data
+        .as_ref()
+        .filter(|d| d.shown_id() == Some(run.id.as_str()))
+        .map_or(&[], |d| d.events.as_slice());
     let mut cards = Vec::with_capacity(approvals.len());
 
     for approval in approvals.iter().cloned() {
@@ -30,7 +37,35 @@ pub(super) fn render_approvals(
             ),
             None => action,
         };
-        let subject = build_approval_subject(locale, run, &approval);
+        let subject = build_approval_subject(locale, run, events, &approval);
+
+        let mut header_row = h_flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(warn.fg)
+                    .child(locale.text("runs.approvals.title").to_owned()),
+            );
+        if let Some(badge) = subject.step_badge {
+            let badge_id = format!("runs-approval-step-{}", approval.id);
+            header_row = header_row.child(
+                div()
+                    .debug_selector(move || badge_id.clone())
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .text_xs()
+                    .text_color(s.secondary)
+                    .child(badge),
+            );
+        }
 
         let mut card = v_flex()
             .w_full()
@@ -40,19 +75,7 @@ pub(super) fn render_approvals(
             .bg(s.surface)
             .border_1()
             .border_color(warn.border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(warn.fg)
-                            .child(locale.text("runs.approvals.title").to_owned()),
-                    ),
-            )
+            .child(header_row)
             .child(
                 div()
                     .text_size(px(16.0))
@@ -95,6 +118,16 @@ pub(super) fn render_approvals(
                             .overflow_y_scrollbar()
                             .child(text),
                     ),
+            );
+        }
+        if let Some(note) = subject.next_step_note {
+            let note_id = format!("runs-approval-next-{}", approval.id);
+            card = card.child(
+                div()
+                    .debug_selector(move || note_id.clone())
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(note),
             );
         }
         if approval.action == ApprovalAction::ReviewConflict {
@@ -414,7 +447,7 @@ pub(super) fn render_approvals(
                             .primary()
                             .small()
                             .disabled(!allowed)
-                            .label(locale.text("runs.action.approve").to_owned())
+                            .label(approve_button_label(locale, approval.action))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 dispatch_act(
                                     app,

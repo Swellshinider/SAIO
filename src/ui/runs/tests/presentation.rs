@@ -362,7 +362,7 @@ fn approval_plan_is_sanitized_bounded_and_preserves_transitive_and_multi_reports
     run.nodes[1].reports = vec![plan.to_string()];
     let ap = make_approval(&run.id, ApprovalAction::Gate, "gate");
     for locale in Locale::ALL {
-        let view = build_approval_subject(locale, &run, &ap);
+        let view = build_approval_subject(locale, &run, &[], &ap);
         assert_eq!(view.blocks.len(), 1);
         let ApprovalBlock::Plan { summary, items, .. } = &view.blocks[0] else {
             panic!("expected plan block");
@@ -390,7 +390,7 @@ fn approval_plan_is_sanitized_bounded_and_preserves_transitive_and_multi_reports
         description: "x".into(),
         paths: vec![],
     }];
-    let view = build_approval_subject(Locale::English, &run, &ap);
+    let view = build_approval_subject(Locale::English, &run, &[], &ap);
     assert!(matches!(
         &view.blocks[0],
         ApprovalBlock::Plan { items, .. } if items[0].title == "1. Fan-out item"
@@ -400,7 +400,7 @@ fn approval_plan_is_sanitized_bounded_and_preserves_transitive_and_multi_reports
     run.nodes[1].items.clear();
     run.nodes[1].reports = vec![plan_json("Behind the gate", "Transitive item")];
     let join_ap = make_approval(&run.id, ApprovalAction::StartNode, "join");
-    let view = build_approval_subject(Locale::English, &run, &join_ap);
+    let view = build_approval_subject(Locale::English, &run, &[], &join_ap);
     assert!(view.no_output.is_none());
     assert!(matches!(
         &view.blocks[0],
@@ -413,7 +413,7 @@ fn approval_plan_is_sanitized_bounded_and_preserves_transitive_and_multi_reports
         plan_json("First plan", "One"),
         plan_json("Second plan", "Two"),
     ];
-    let view = build_approval_subject(Locale::English, &run, &ap);
+    let view = build_approval_subject(Locale::English, &run, &[], &ap);
     assert_eq!(view.blocks.len(), 2);
 }
 
@@ -435,7 +435,7 @@ fn an_unlimited_run_says_what_was_spent_without_a_limit() {
     run.budget.max_cost_per_task = None;
     run.flow.settings.budget_usd = None;
     let ap = make_approval(&run.id, ApprovalAction::Budget, "gate");
-    let view = build_approval_subject(Locale::English, &run, &ap);
+    let view = build_approval_subject(Locale::English, &run, &[], &ap);
     assert_eq!(
         view.budget_used,
         Some(format!("Cost so far: {}", money(run.totals.cost_usd)))
@@ -457,7 +457,7 @@ fn what_else_waits_for_an_approval_shows_what_it_asks_and_what_was_spent() {
         (ApprovalAction::StartNode, "a"),
     ] {
         let ap = make_approval(&run.id, action, node);
-        let view = build_approval_subject(Locale::English, &run, &ap);
+        let view = build_approval_subject(Locale::English, &run, &[], &ap);
         let waits = matches!(action, ApprovalAction::StartNode | ApprovalAction::Gate);
         assert_eq!(
             view.budget_used.as_deref() == Some(spent.as_str()),
@@ -495,7 +495,7 @@ fn a_report_that_is_not_a_plan_is_folded_and_a_blank_one_is_not_a_plan_to_review
         run.nodes[1].reports = vec![report.into()];
         let ap = make_approval(&run.id, ApprovalAction::Gate, "gate");
         for locale in Locale::ALL {
-            let view = build_approval_subject(locale, &run, &ap);
+            let view = build_approval_subject(locale, &run, &[], &ap);
             assert_eq!(view.no_output.is_some(), !raw, "{report:?}");
             if raw {
                 let ApprovalBlock::RawReport {
@@ -840,14 +840,219 @@ fn publishing_shows_the_text_and_a_conflict_review_never_does() {
     let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
     step.kind = NodeKind::SourceControl;
     step.config.sc_action = crate::model::SourceControlAction::PublishPr;
+    step.config.merge_method = crate::model::MergeMethod::Squash;
+    let node_state = run.nodes.iter_mut().find(|n| n.node_id == "gate").unwrap();
+    node_state.publishing.reworded = true;
+    node_state.publishing.text = Some(crate::model::PublishText {
+        commit_message: "feat: tighten approval cards".into(),
+        title: "Tighten approval cards".into(),
+        body: "Scope push and PR previews separately.".into(),
+    });
+
     for locale in Locale::ALL {
-        let ap = make_approval(&run.id, ApprovalAction::Push, "gate");
-        let view = build_approval_subject(locale, &run, &ap);
-        assert!(view.pr_title.is_some(), "{locale:?}");
-        assert!(!view.publication.is_empty(), "{locale:?}");
-        let ap = make_approval(&run.id, ApprovalAction::ReviewConflict, "gate");
-        let view = build_approval_subject(locale, &run, &ap);
-        assert!(view.publication.is_empty() && view.pr_title.is_none());
+        // Push on PublishPr shows commit message + next-step hint, never PR title or PR body.
+        let ap_push = make_approval(&run.id, ApprovalAction::Push, "gate");
+        let push_view = build_approval_subject(locale, &run, &[], &ap_push);
+        assert!(push_view.pr_title.is_none(), "{locale:?}");
+        assert_eq!(push_view.publication.len(), 1, "{locale:?}");
+        assert_eq!(
+            push_view.publication[0].0,
+            locale.text("runs.approvals.commit_message")
+        );
+        assert_eq!(push_view.publication[0].1, "feat: tighten approval cards");
+        assert!(push_view.step_badge.is_some(), "{locale:?}");
+        assert_eq!(
+            push_view.next_step_note.as_deref(),
+            Some(locale.text("runs.approvals.push_next_pr")),
+            "{locale:?}"
+        );
+
+        // OpenPullRequest shows PR title and PR body, never repeating the commit message.
+        let ap_pr = make_approval(&run.id, ApprovalAction::OpenPullRequest, "gate");
+        let pr_view = build_approval_subject(locale, &run, &[], &ap_pr);
+        assert!(
+            pr_view
+                .pr_title
+                .as_deref()
+                .is_some_and(|t| t.contains("Tighten approval cards")),
+            "{locale:?}"
+        );
+        assert_eq!(pr_view.publication.len(), 1, "{locale:?}");
+        assert_eq!(
+            pr_view.publication[0].0,
+            locale.text("runs.approvals.pr_body")
+        );
+        assert!(
+            pr_view.publication[0]
+                .1
+                .contains("Scope push and PR previews separately."),
+            "{locale:?}"
+        );
+        assert!(pr_view.step_badge.is_some(), "{locale:?}");
+        assert!(pr_view.next_step_note.is_none(), "{locale:?}");
+
+        // MergePullRequest shows PR title and merge method.
+        let ap_merge = make_approval(&run.id, ApprovalAction::MergePullRequest, "gate");
+        let merge_view = build_approval_subject(locale, &run, &[], &ap_merge);
+        assert!(
+            merge_view
+                .pr_title
+                .as_deref()
+                .is_some_and(|t| t.contains("Tighten approval cards")),
+            "{locale:?}"
+        );
+        assert!(
+            merge_view
+                .step_line
+                .as_deref()
+                .is_some_and(|line| line.contains(locale.text("workflows.merge_method.squash"))),
+            "{locale:?}"
+        );
+        assert!(merge_view.publication.is_empty(), "{locale:?}");
+
+        // ReviewConflict never shows publication fields.
+        let ap_conflict = make_approval(&run.id, ApprovalAction::ReviewConflict, "gate");
+        let conflict_view = build_approval_subject(locale, &run, &[], &ap_conflict);
+        assert!(
+            conflict_view.publication.is_empty()
+                && conflict_view.pr_title.is_none()
+                && conflict_view.next_step_note.is_none()
+        );
+    }
+
+    // PushOnly has no PR step after it, so no step badge or next-step note.
+    let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
+    step.config.sc_action = crate::model::SourceControlAction::Push;
+    let ap_push_only = make_approval(&run.id, ApprovalAction::Push, "gate");
+    let push_only_view = build_approval_subject(Locale::English, &run, &[], &ap_push_only);
+    assert!(push_only_view.pr_title.is_none());
+    assert!(push_only_view.step_badge.is_none());
+    assert!(push_only_view.next_step_note.is_none());
+    assert_eq!(push_only_view.publication.len(), 1);
+    assert_eq!(push_only_view.publication[0].0, "Commit message");
+}
+
+#[test]
+fn publishing_step_badges_follow_node_config_and_events() {
+    use crate::model::SourceControlAction as A;
+    let s = seed("runs-approval-steps");
+    let mut run = s.ws.store.run("run-seed2").unwrap();
+    let event = |kind: EventKind, detail: Option<&str>| RunEvent {
+        id: "ev".into(),
+        run_id: run.id.clone(),
+        at: "2026-01-01T00:00:00Z".into(),
+        actor: Actor::System,
+        kind,
+        node_id: Some("gate".into()),
+        detail: detail.map(str::to_owned),
+    };
+    let check = |run: &Run, events: &[RunEvent], action: ApprovalAction| {
+        let ap = make_approval(&run.id, action, "gate");
+        build_approval_subject(Locale::English, run, events, &ap)
+    };
+
+    // Full with merge_pr=true: realistic 3-step event progression (Push -> Open PR -> Merge).
+    let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
+    step.kind = NodeKind::SourceControl;
+    step.config.sc_action = A::Full;
+    step.config.merge_pr = true;
+    let push_v = check(&run, &[], ApprovalAction::Push);
+    assert_eq!(push_v.step_badge.as_deref(), Some("Step 1 of 3"));
+    assert!(push_v.next_step_note.is_some());
+    let after_push = [event(EventKind::BranchPushed, None)];
+    assert_eq!(
+        check(&run, &after_push, ApprovalAction::OpenPullRequest)
+            .step_badge
+            .as_deref(),
+        Some("Step 2 of 3")
+    );
+    let after_open = [
+        event(EventKind::BranchPushed, None),
+        event(EventKind::PullRequestOpened, None),
+    ];
+    assert_eq!(
+        check(&run, &after_open, ApprovalAction::MergePullRequest)
+            .step_badge
+            .as_deref(),
+        Some("Step 3 of 3")
+    );
+
+    // Rework round where PR already exists: Push omits push_next_pr and counts only Push + Merge.
+    let rework_push = check(&run, &after_open, ApprovalAction::Push);
+    assert_eq!(rework_push.step_badge.as_deref(), Some("Step 1 of 2"));
+    assert!(rework_push.next_step_note.is_none());
+    let after_rework_push = [
+        event(EventKind::BranchPushed, None),
+        event(EventKind::PullRequestOpened, None),
+        event(EventKind::BranchPushed, None),
+    ];
+    assert_eq!(
+        check(&run, &after_rework_push, ApprovalAction::MergePullRequest)
+            .step_badge
+            .as_deref(),
+        Some("Step 2 of 2")
+    );
+
+    // Reconciled PR (already existed before this run): counts only Push + Merge.
+    let pr_reconciled = [event(EventKind::Reconciled, Some("pull_request"))];
+    let rec_push = check(&run, &pr_reconciled, ApprovalAction::Push);
+    assert_eq!(rec_push.step_badge.as_deref(), Some("Step 1 of 2"));
+    assert!(rec_push.next_step_note.is_none());
+    assert_eq!(
+        check(&run, &pr_reconciled, ApprovalAction::MergePullRequest)
+            .step_badge
+            .as_deref(),
+        Some("Step 2 of 2")
+    );
+
+    // Rework round on PublishPr where PR already exists: only Push remains, no badge or note.
+    let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
+    step.config.sc_action = A::PublishPr;
+    let pr_opened = [event(EventKind::PullRequestOpened, None)];
+    let rework_publish = check(&run, &pr_opened, ApprovalAction::Push);
+    assert!(rework_publish.step_badge.is_none());
+    assert!(rework_publish.next_step_note.is_none());
+
+    // Pre-pushed reconciled branch on PublishPr: OpenPullRequest is not labeled Step 2 of 2.
+    let push_reconciled = [event(EventKind::Reconciled, Some("push"))];
+    assert!(
+        check(&run, &push_reconciled, ApprovalAction::OpenPullRequest)
+            .step_badge
+            .is_none()
+    );
+
+    // WaitCiAndMerge has only Merge: no step badge.
+    let step = run.flow.nodes.iter_mut().find(|n| n.id == "gate").unwrap();
+    step.config.sc_action = A::WaitCiAndMerge;
+    assert!(
+        check(&run, &[], ApprovalAction::MergePullRequest)
+            .step_badge
+            .is_none()
+    );
+}
+
+#[test]
+fn approval_buttons_name_source_control_actions() {
+    assert_eq!(
+        approve_button_label(Locale::English, ApprovalAction::Push),
+        "Approve push"
+    );
+    assert_eq!(
+        approve_button_label(Locale::English, ApprovalAction::OpenPullRequest),
+        "Approve & open PR"
+    );
+    assert_eq!(
+        approve_button_label(Locale::English, ApprovalAction::MergePullRequest),
+        "Approve & merge"
+    );
+    for other in [
+        ApprovalAction::Gate,
+        ApprovalAction::StartNode,
+        ApprovalAction::Budget,
+        ApprovalAction::ApplyFiles,
+        ApprovalAction::ReviewConflict,
+    ] {
+        assert_eq!(approve_button_label(Locale::English, other), "Approve");
     }
 }
 
@@ -875,6 +1080,6 @@ fn a_conflict_review_says_how_many_files_it_does_not_list() {
         by_agent: true,
     });
     let ap = make_approval(&run.id, ApprovalAction::ReviewConflict, "gate");
-    let line = build_approval_subject(Locale::English, &run, &ap).step_line;
+    let line = build_approval_subject(Locale::English, &run, &[], &ap).step_line;
     assert!(line.unwrap().ends_with("and 3 more"));
 }

@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::model::{
-    Escalation, FailureAction, FileOp, FileOutputPolicy, FlowNode, GitHubOp, MergeMethod,
-    NetworkMode, NodeKind, SkillActivation, SourceControlAction, SpawnPolicy, TransformOp,
-    TriggerSpec,
+    ConflictPolicy, Escalation, FailureAction, FileOp, FileOutputPolicy, FlowNode, GitHubOp,
+    MergeMethod, NetworkMode, NodeKind, SkillActivation, SourceControlAction, SpawnPolicy,
+    TransformOp, TriggerSpec,
 };
 
 /// Canvas coordinates `[x, y]` in canvas points matching `WorkflowDefinition::layout`.
@@ -209,6 +209,24 @@ fn merge_method_info(method: MergeMethod) -> Value {
     json!({"merge_method": method.key(), "description": desc})
 }
 
+fn conflict_policy_info(policy: ConflictPolicy) -> Value {
+    let (key, desc) = match policy {
+        ConflictPolicy::Ask => (
+            "ask",
+            "Pause and wait for the operator to resolve conflicts.",
+        ),
+        ConflictPolicy::AgentReview => (
+            "agent_review",
+            "An agent resolves conflicts and the operator approves before committing.",
+        ),
+        ConflictPolicy::AgentAuto => (
+            "agent_auto",
+            "An agent resolves conflicts and commits automatically.",
+        ),
+    };
+    json!({"on_conflict": key, "description": desc})
+}
+
 fn file_output_policy_info(policy: FileOutputPolicy) -> Value {
     let desc = match policy {
         FileOutputPolicy::RunOnly => "Keep produced files inside run artifact storage only.",
@@ -314,6 +332,14 @@ pub fn workflow_schema() -> Value {
         .into_iter()
         .map(merge_method_info)
         .collect();
+    let conflict_policies: Vec<Value> = [
+        ConflictPolicy::Ask,
+        ConflictPolicy::AgentReview,
+        ConflictPolicy::AgentAuto,
+    ]
+    .into_iter()
+    .map(conflict_policy_info)
+    .collect();
     let file_output_policies: Vec<Value> = FileOutputPolicy::ALL
         .into_iter()
         .map(file_output_policy_info)
@@ -358,7 +384,7 @@ pub fn workflow_schema() -> Value {
         "flow_node": {
             "id": "unique string id",
             "kind": "one of node_kinds[*].kind",
-            "profile_id": "required for agent nodes, optional for condition (agent_decision) and source_control",
+            "profile_id": "required for agent nodes; optional for condition (agent_decision) and source_control (agent that drafts commit/PR text)",
             "depends_on": ["upstream node ids"],
             "spawn": {
                 "policy": "fixed | orchestrator | per_plan_item | conditional",
@@ -368,9 +394,13 @@ pub fn workflow_schema() -> Value {
             },
             "timeout_seconds": "optional u32",
             "on_failure": { "action": "retry | block | await_decision", "max_retries": "u32" },
-            "approval_required": "bool",
+            "approval_required": "bool (default false; pauses for operator approval before starting the step itself — distinct from config.skip_approval, which controls publishing approvals on source_control steps)",
             "start_when": "all | first",
             "config": {
+                "expiry_hours": "optional u32 (hours before an approval prompt expires; applies to human_approval, approval_required gates, source_control publishing/text approvals, and conflict reviews)",
+                "commands": "array of strings (local test commands run sequentially by test_pipeline steps)",
+                "options": "array of strings (decision choice slugs for orchestrator_decision steps)",
+                "prompt_template": "string (optional extra instruction template supporting {{step.field}}; appended to agent prompts, or used as commit/PR text instructions on source_control steps when profile_id is set)",
                 "condition": {
                     "mode": "rule | agent_decision",
                     "rule": "review_approved | checks_passed | decision_choice | expression",
@@ -385,10 +415,19 @@ pub fn workflow_schema() -> Value {
                 "http": { "destination_id": "dst-...", "method": "get | post | put | patch | delete", "path": "relative path", "headers": {}, "body_template": "string" },
                 "github": { "op": "get_issue | create_issue | update_issue | add_comment | create_branch | open_pr | get_pr_checks | merge_pr", "number": "string", "title_template": "string", "body_template": "string", "branch": "string", "labels": [], "state": "string" },
                 "discord": { "destination_id": "dst-...", "message_template": "string (<= 2000 chars)" },
-                "sc_action": "full | publish_pr | wait_ci_and_merge | commit | push | wait_ci",
-                "merge_method": "merge | squash | rebase",
-                "file_output": "run_only | auto_write | await_diff_review",
-                "interval_seconds": "u32 (10..=86400, for task_picker)"
+                "sc_action": "full | publish_pr | wait_ci_and_merge | commit | push | wait_ci (default full; source_control stage)",
+                "skip_approval": "bool (default false; on source_control steps that publish — publish_pr, push, wait_ci_and_merge, full — false asks for separate operator approvals before each external GitHub action such as Push, Open pull request, and Merge, whereas true runs those publishing actions without prompting; distinct from flow_node.approval_required, which asks before starting the step itself)",
+                "merge_pr": "bool (default false; on source_control with sc_action == full, merges the PR into the repository's default branch)",
+                "force_push": "bool (default false; on source_control steps that push, pushes with --force-with-lease against the remote tip it saw)",
+                "merge_method": "merge | squash | rebase (default merge; how source_control merges its pull request)",
+                "wait_for_ci": "bool (default false; on source_control full or wait_ci_and_merge, waits for GitHub PR CI checks to pass before merging; wait_ci always waits)",
+                "ci_poll_seconds": "u32 (default 30, max 3600; seconds between gh pr checks polls while waiting for CI)",
+                "ci_timeout_minutes": "optional u32 (max 1440; maximum minutes to wait for CI checks before timing out; default 30 when omitted, null = no limit)",
+                "update_base_branch": "bool (default false; fast-forwards the local base branch from the remote after merging the pull request)",
+                "on_conflict": "ask | agent_review | agent_auto (default ask; what integration or committing source_control steps do when parallel branches conflict)",
+                "conflict_profile_id": "optional string (agent profile id with write/delete permissions that resolves conflicts when on_conflict is agent_review or agent_auto; null uses the agent whose branch conflicted)",
+                "file_output": "run_only | auto_write | await_diff_review (default run_only; how file-producing steps write to the project folder)",
+                "interval_seconds": "u32 (10..=86400, default 60; polling interval for task_picker steps)"
             }
         },
         "enums": {
@@ -397,6 +436,7 @@ pub fn workflow_schema() -> Value {
             "failure_actions": failure_actions,
             "source_control_actions": sc_actions,
             "merge_methods": merge_methods,
+            "conflict_policies": conflict_policies,
             "file_output_policies": file_output_policies,
             "file_ops": file_ops,
             "transform_ops": transform_ops,
