@@ -30,17 +30,22 @@ A sent message is saved and shown before the client starts, which can take sever
 the client does not start, the conversation shows the error and the next message tries again.
 Stop pressed while the client starts ends the turn without sending it.
 
-- **Chat** mode: choose a model, agent profile, workspace (`Local`, preselected, or `Worktree`) and optional
-  **Plan** mode toggle, in that toolbar order. Hover over each option in the workspace menu for a
-  tooltip explaining its effects. The draft is optionally pre-filled and linked from an existing
-  task with editable title, description and acceptance criteria.
+- **Chat** mode: choose a model from any enabled and available provider (discovered from each
+  native client without running a turn, with effort-suffixed Antigravity variants grouped under
+  their base model), reasoning **effort** (showing only the levels supported by the selected
+  model — such as `Low`, `Medium`, `High`, `Extra high` or `Max` — and hidden for models without
+  effort support), workspace (`Local`, preselected, or `Worktree`) and optional **Plan** mode
+  toggle, in that toolbar order. Chat runs directly on the selected provider and model without
+  choosing an agent profile. Hover over each option in the workspace menu for a tooltip
+  explaining its effects. The draft is optionally pre-filled and linked from an existing task
+  with editable title, description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked `Worktree` thread with an embedded live run card.
 
-The profile determines default permissions. One without file-write, file-delete, Git commit or Git
-push permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and
-`Auto` on Claude Code, within the profile and project policy. Turning on **Plan** mode keeps turns
-read-only (`Plan`) until the operator approves a plan or exits Plan mode.
+Direct chat uses writable permissions with a guarded shell bounded by the project's tool policy:
+`Ask` on Codex and Antigravity and `Auto` on Claude Code (prompting on destructive commands).
+Turning on **Plan** mode keeps turns read-only (`Plan`) until the operator approves a plan or
+exits Plan mode.
 
 ## Thread view
 
@@ -85,13 +90,14 @@ Tasks, and budget meters. A conversation with a run card also has a
 
 ## Composer
 
-An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, agent, workspace,
-**Plan** toggle and **Run workflow**. The toolbar ends with the
+An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, effort, workspace,
+**Plan** toggle and **Run workflow** (legacy agent-backed threads also display their agent
+indicator). The toolbar ends with the
 [subscription usage](../architecture.md#providers) of the conversation's provider, when that
 native client is enabled.
-The model and Plan mode can be changed while the conversation is idle; the workspace identifies the
-conversation's fixed choice, and approving a plan from a read-only agent profile can switch the
-conversation to a chosen writable agent profile.
+The model (across any enabled and available provider in direct chat), effort and Plan mode can be
+changed while the conversation is idle; changing provider, model or effort reopens the session
+with bounded conversation history. The workspace identifies the conversation's fixed choice.
 
 `Enter` sends by default, `Ctrl+Enter` (`Cmd+Enter` on macOS) adds a line, and `Shift+Enter`
 adds a line. App Settings → Conversations can invert the Enter and Ctrl/Cmd+Enter actions

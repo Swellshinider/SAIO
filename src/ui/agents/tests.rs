@@ -147,7 +147,7 @@ fn provider_change_picks_first_catalog_model_and_clears_invalid_fallbacks() {
     );
     assert_eq!(
         form::model_after_provider_change("claude-code", "antigravity"),
-        Some("default".into())
+        Some("gemini-4-neon".into())
     );
     assert_eq!(form::model_after_provider_change("codex", "codex"), None);
 }

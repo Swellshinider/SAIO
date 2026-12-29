@@ -18,6 +18,7 @@ pub mod expr;
 pub(crate) mod file_context;
 pub mod git;
 pub mod logs;
+pub mod models;
 pub mod nodes;
 mod prepare;
 pub mod process;

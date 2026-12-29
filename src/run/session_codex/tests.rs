@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::ReasoningEffort;
 
 const TURN: &str = "turn-1";
 
@@ -17,6 +18,7 @@ fn in_turn() -> State {
             turn: 3,
             text: "hi".into(),
             permission_mode: PermissionMode::Ask,
+            effort: ReasoningEffort::Default,
         })
         .unwrap();
     assert_eq!(start["method"], "turn/start");
@@ -507,6 +509,7 @@ fn interrupt_waits_for_the_turn_id_and_ends_the_turn() {
         turn: 1,
         text: "go".into(),
         permission_mode: PermissionMode::Auto,
+        effort: ReasoningEffort::Default,
     };
     let start = state.start_turn(&turn).unwrap();
     assert_eq!(state.start_turn(&turn), Err("invalid_state"));
@@ -539,6 +542,7 @@ fn failures_end_the_turn_with_a_clean_detail() {
             turn: 1,
             text: "go".into(),
             permission_mode: PermissionMode::Ask,
+            effort: ReasoningEffort::Default,
         })
         .unwrap();
     let events = emitted(feed(
@@ -684,6 +688,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         thread_id: "th-1".into(),
         profile: profile.clone(),
         model_override: None,
+        effort: ReasoningEffort::Default,
         policy: ToolPolicy::default(),
         permission_mode: mode,
         workdir: std::path::PathBuf::from("/work"),
@@ -695,6 +700,27 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         thread_start_params(&open_for(PermissionMode::Plan), "default", &controls, None);
     assert_eq!(plan_params["sandbox"], "read-only");
     assert_eq!(plan_params["config"]["web_search"], "disabled");
+    assert!(
+        plan_params["config"]
+            .get("model_reasoning_effort")
+            .is_none()
+    );
+
+    let mut high_open = open_for(PermissionMode::Ask);
+    high_open.effort = ReasoningEffort::Max;
+    let high_params = thread_start_params(&high_open, "default", &controls, None);
+    assert_eq!(high_params["config"]["model_reasoning_effort"], "xhigh");
+
+    let mut state = fresh();
+    let start = state
+        .start_turn(&SessionTurn {
+            turn: 1,
+            text: "think".into(),
+            permission_mode: PermissionMode::Ask,
+            effort: ReasoningEffort::High,
+        })
+        .unwrap();
+    assert_eq!(start["params"]["effort"], "high");
 
     let ro_params = thread_start_params(
         &open_for(PermissionMode::ReadOnly),

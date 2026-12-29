@@ -166,6 +166,9 @@ fn thread_start_params(
     if model != "default" {
         params["model"] = json!(model);
     }
+    if let Some(effort) = config.effort.codex_value() {
+        params["config"]["model_reasoning_effort"] = json!(effort);
+    }
     // Its tools are approved by the client's own setting: they only reach the project's memory.
     if let Some(server) = memory {
         params["config"]["mcp_servers"] = server.codex_table();
@@ -322,12 +325,15 @@ impl State {
         if self.turn.is_some() {
             return Err("invalid_state");
         }
-        let params = json!({
+        let mut params = json!({
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": turn.text}],
             "approvalPolicy": "untrusted",
             "approvalsReviewer": "user",
         });
+        if let Some(effort) = turn.effort.codex_value() {
+            params["effort"] = json!(effort);
+        }
         let (id, message) = self.request("turn/start", params);
         self.turn = Some(Turn {
             number: turn.turn,

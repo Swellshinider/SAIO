@@ -49,8 +49,10 @@ The processes SAIO can start are:
 - a provider client's `--version`, with a fixed argument, no input and a timeout (it runs from
   a neutral folder and finds the client only on the PATH, because the project folder is
   untrusted and may hold a script with the client's name), and the call that stops it;
-- a native client asked for its subscription limits, with fixed arguments, no model turn and a
-  timeout (see [Subscription usage query](security/agent-processes.md#subscription-usage-query));
+- a native client asked for its subscription limits or available model catalog, with fixed
+  arguments, no model turn and a timeout (see
+  [Subscription usage query](security/agent-processes.md#subscription-usage-query) and
+  [Model catalog discovery](security/agent-processes.md#model-catalog-discovery));
 - the runner's `git` and `gh`, listed under [Git and gh](security/git.md#git-and-gh);
 - hardened `Command` and `GitHub` workflow nodes started through `src/run/process.rs` with PATH
   filtering excluding the project folder, an allowlisted environment, `GIT_TERMINAL_PROMPT=0`

@@ -291,7 +291,8 @@ impl Store {
     }
 
     pub fn create_agent(&self, input: AgentInput) -> Result<AgentProfile> {
-        let input = clean_agent(input)?;
+        let providers = self.providers().unwrap_or_default();
+        let input = clean_agent(input, &providers)?;
         let now = self.now()?;
         let profile = AgentProfile {
             id: self.new_id(&slug(&input.name, "agent"))?,
@@ -323,7 +324,8 @@ impl Store {
 
     /// Saves an edit. A save that changes nothing creates no version.
     pub fn update_agent(&self, id: &str, input: AgentInput) -> Result<AgentProfile> {
-        let input = clean_agent(input)?;
+        let providers = self.providers().unwrap_or_default();
+        let input = clean_agent(input, &providers)?;
         let mut profile = self.agent(id)?;
         if AgentInput::from_profile(&profile) == input {
             return Ok(profile);
@@ -641,6 +643,17 @@ impl Store {
             checked_at: self.now()?,
         });
         self.put(PROVIDER, id, &provider)?;
+        Ok(provider)
+    }
+
+    /// Stores the dynamically discovered models for a native client provider.
+    /// An empty catalog is ignored so transient discovery failures preserve the last known list.
+    pub fn record_models(&self, id: &str, model_catalog: Vec<ProviderModel>) -> Result<Provider> {
+        let mut provider = self.provider(id)?;
+        if !model_catalog.is_empty() && provider.model_catalog != model_catalog {
+            provider.model_catalog = model_catalog;
+            self.put(PROVIDER, id, &provider)?;
+        }
         Ok(provider)
     }
 

@@ -58,8 +58,9 @@ Remove SAIO the way you remove any app on your system. Your project data stays o
 3. Open **Settings → Providers** and enable the native clients you use under **Subscription**.
 4. Review or customize your global agents, roles, skills and instructions under **Agents**, and
    your global workflows under **Workflows**.
-5. Click **New conversation**, pick an agent, describe what you want and press **Send**. To run
-   a workflow instead, choose **Workflow** and press **Run**.
+5. Click **New conversation**, pick a model and reasoning effort from your active providers,
+   describe what you want and press **Send**. To run a workflow instead, choose **Workflow** and
+   press **Run**.
 
 See the user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) and
 [Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code) setup and workflow policy

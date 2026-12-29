@@ -10,7 +10,7 @@ use super::RECENT_LIMIT;
 #[cfg(test)]
 use super::is_initialized;
 use crate::error::Result;
-use crate::model::Project;
+use crate::model::{Project, ReasoningEffort};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Recent {
@@ -145,6 +145,15 @@ pub struct Registry {
     /// Agents get the project memory tool (`.saio/memory/`).
     #[serde(default = "default_true")]
     pub project_memory: bool,
+    /// Last-chosen Chat provider id.
+    #[serde(default)]
+    pub chat_provider: Option<String>,
+    /// Last-chosen Chat model name.
+    #[serde(default)]
+    pub chat_model: Option<String>,
+    /// Last-chosen Chat reasoning effort.
+    #[serde(default)]
+    pub chat_effort: ReasoningEffort,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     pub(super) file: Option<PathBuf>,
@@ -174,6 +183,9 @@ impl Default for Registry {
             idle_timeout_minutes: default_idle_minutes(),
             send_with_enter: true,
             project_memory: true,
+            chat_provider: None,
+            chat_model: None,
+            chat_effort: ReasoningEffort::default(),
             file: None,
         }
     }

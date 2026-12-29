@@ -16,46 +16,198 @@ fn render_reply_model_selector(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let locale = app.locale;
-    let current_override = thread.model_override.clone();
-    let mut models = vec![(
-        locale.format(
-            "threads.composer.model_profile",
-            &[("model", &thread.profile_model)],
-        ),
-        None,
-    )];
     let listed = app.projects[index]
         .screens
         .threads
         .cached_providers
         .as_deref()
         .unwrap_or_default();
-    models.extend(
-        providers::model_names(listed, &thread.provider_id)
-            .into_iter()
-            .filter(|model| {
-                *model != thread.profile_model
-                    || current_override.as_deref() == Some(model.as_str())
-            })
-            .map(|model| (model.clone(), Some(model))),
-    );
     let handle = cx.entity().clone();
     let root = app.projects[index].root.clone();
     let thread_id = thread.id.clone();
+    let current_effort = thread.effort;
+    let disabled =
+        thread.status.is_active() || thread.archived || app.projects[index].threads.is_none();
+
+    if thread.is_direct_chat() {
+        let active_groups = providers::active_chat_models(listed);
+        let current_provider = thread.provider_id.clone();
+        let current_model = thread.effective_model().to_owned();
+        let current_label = providers::find_model(listed, &current_provider, &current_model)
+            .map(|m| m.display_name)
+            .unwrap_or_else(|| current_model.clone());
+        let none_label = locale.text("common.none").to_owned();
+        return Button::new("thread-reply-model")
+            .debug_selector(|| "thread-reply-model".into())
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::PROVIDER)
+            .label(current_label)
+            .dropdown_caret(true)
+            .disabled(disabled)
+            .dropdown_menu(move |mut menu, window, cx| {
+                if active_groups.is_empty() {
+                    return menu.label(none_label.clone());
+                }
+                #[allow(clippy::too_many_arguments)]
+                fn append_models(
+                    mut target: gpui_kit::component::menu::PopupMenu,
+                    group: &providers::ActiveProviderModels,
+                    current_provider: &str,
+                    current_model: &str,
+                    current_effort: ReasoningEffort,
+                    handle: &Entity<SaioApp>,
+                    root: &std::path::Path,
+                    thread_id: &str,
+                ) -> gpui_kit::component::menu::PopupMenu {
+                    for model in &group.models {
+                        let h = handle.clone();
+                        let r = root.to_path_buf();
+                        let tid = thread_id.to_owned();
+                        let pid = group.provider_id.clone();
+                        let chosen = model.clone();
+                        let checked = current_provider == group.provider_id
+                            && chosen.matches_model_id(current_model);
+                        target = target.item(
+                            PopupMenuItem::new(model.display_name.clone())
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    let next_effort = chosen
+                                        .effective_effort(
+                                            Some(current_effort)
+                                                .filter(|e| *e != ReasoningEffort::Default),
+                                        )
+                                        .unwrap_or(ReasoningEffort::Default);
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r)
+                                            && let Some(sup) = &app.projects[i].threads
+                                        {
+                                            sup.send(ThreadCommand::UpdateControls {
+                                                thread_id: tid.clone(),
+                                                provider_id: Some(pid.clone()),
+                                                model_override: Some(chosen.id.clone()),
+                                                effort: next_effort,
+                                            });
+                                            app.projects[i].screens.threads.selected_provider =
+                                                Some(pid.clone());
+                                            app.projects[i].screens.threads.selected_model =
+                                                Some(chosen.id.clone());
+                                            if next_effort != ReasoningEffort::Default {
+                                                app.projects[i].screens.threads.selected_effort =
+                                                    Some(next_effort);
+                                                app.registry.chat_effort = next_effort;
+                                            }
+                                            app.registry.chat_provider = Some(pid.clone());
+                                            app.registry.chat_model = Some(chosen.id.clone());
+                                            app.registry.save();
+                                            app.schedule_poll_if_needed(cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    target.scrollable(true).max_h(gpui_kit::px(360.0))
+                }
+
+                if active_groups.len() == 1 {
+                    let group = &active_groups[0];
+                    menu = menu.label(group.provider_name.clone());
+                    return append_models(
+                        menu,
+                        group,
+                        &current_provider,
+                        &current_model,
+                        current_effort,
+                        &handle,
+                        &root,
+                        &thread_id,
+                    );
+                }
+
+                for group in &active_groups {
+                    let group = group.clone();
+                    let current_provider = current_provider.clone();
+                    let current_model = current_model.clone();
+                    let handle = handle.clone();
+                    let root = root.clone();
+                    let thread_id = thread_id.clone();
+                    let label = group.provider_name.clone();
+                    menu = menu.submenu(label, window, cx, move |sub, _, _| {
+                        append_models(
+                            sub,
+                            &group,
+                            &current_provider,
+                            &current_model,
+                            current_effort,
+                            &handle,
+                            &root,
+                            &thread_id,
+                        )
+                    });
+                }
+                menu
+            })
+            .into_any_element();
+    }
+
+    let current_override = thread.model_override.clone();
+    let profile_meta = providers::find_model(listed, &thread.provider_id, &thread.profile_model);
+    let profile_display = profile_meta
+        .as_ref()
+        .map(|m| m.display_name.as_str())
+        .unwrap_or(&thread.profile_model);
+    let mut models: Vec<(String, Option<String>, Option<crate::model::ProviderModel>)> = vec![(
+        locale.format(
+            "threads.composer.model_profile",
+            &[("model", profile_display)],
+        ),
+        None,
+        profile_meta,
+    )];
+    models.extend(
+        providers::provider_models(listed, &thread.provider_id)
+            .into_iter()
+            .filter(|model| {
+                !model.matches_model_id(&thread.profile_model)
+                    || current_override
+                        .as_deref()
+                        .is_some_and(|o| model.matches_model_id(o))
+            })
+            .map(|model| {
+                (
+                    model.display_name.clone(),
+                    Some(model.id.clone()),
+                    Some(model),
+                )
+            }),
+    );
+    let current_label =
+        providers::find_model(listed, &thread.provider_id, thread.effective_model())
+            .map(|m| m.display_name)
+            .unwrap_or_else(|| thread.effective_model().to_owned());
     Button::new("thread-reply-model")
         .debug_selector(|| "thread-reply-model".into())
         .ghost()
         .xsmall()
         .icon(theme::icon::PROVIDER)
-        .label(thread.effective_model().to_owned())
+        .label(current_label)
         .dropdown_caret(true)
-        .disabled(thread.status.is_active() || app.projects[index].threads.is_none())
+        .disabled(disabled)
         .dropdown_menu(move |mut menu, _, _| {
-            for (label, model) in &models {
+            for (label, model, meta) in &models {
                 let h = handle.clone();
                 let r = root.clone();
                 let tid = thread_id.clone();
                 let selected = model.clone();
+                let next_effort = meta
+                    .as_ref()
+                    .and_then(|m| {
+                        m.effective_effort(
+                            Some(current_effort).filter(|e| *e != ReasoningEffort::Default),
+                        )
+                    })
+                    .unwrap_or(ReasoningEffort::Default);
                 menu = menu.item(
                     PopupMenuItem::new(label.clone())
                         .checked(current_override == *model)
@@ -66,7 +218,9 @@ fn render_reply_model_selector(
                                 {
                                     sup.send(ThreadCommand::UpdateControls {
                                         thread_id: tid.clone(),
+                                        provider_id: None,
                                         model_override: selected.clone(),
+                                        effort: next_effort,
                                     });
                                     app.schedule_poll_if_needed(cx);
                                     cx.notify();
@@ -78,6 +232,83 @@ fn render_reply_model_selector(
             menu
         })
         .into_any_element()
+}
+
+#[inline(never)]
+fn render_reply_effort_selector(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let listed = app.projects[index]
+        .screens
+        .threads
+        .cached_providers
+        .as_deref()
+        .unwrap_or_default();
+    let model = providers::find_model(listed, &thread.provider_id, thread.effective_model())?;
+    let current =
+        model.effective_effort(Some(thread.effort).filter(|e| *e != ReasoningEffort::Default))?;
+    let supported = model.supported_efforts;
+    let locale = app.locale;
+    let label = locale
+        .text(&format!("threads.effort.{}", current.key()))
+        .to_owned();
+    let handle = cx.entity().clone();
+    let root = app.projects[index].root.clone();
+    let thread_id = thread.id.clone();
+    let current_override = thread.model_override.clone();
+    let disabled =
+        thread.status.is_active() || thread.archived || app.projects[index].threads.is_none();
+    Some(
+        Button::new("thread-reply-effort")
+            .debug_selector(|| "thread-reply-effort".into())
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::SPARKLES)
+            .label(label)
+            .tooltip(locale.text("threads.composer.effort").to_owned())
+            .dropdown_caret(true)
+            .disabled(disabled)
+            .dropdown_menu(move |mut menu, _, _| {
+                for &level in &supported {
+                    let h = handle.clone();
+                    let r = root.clone();
+                    let tid = thread_id.clone();
+                    let mo = current_override.clone();
+                    let item_label = locale
+                        .text(&format!("threads.effort.{}", level.key()))
+                        .to_owned();
+                    menu = menu.item(
+                        PopupMenuItem::new(item_label)
+                            .checked(current == level)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&r)
+                                        && let Some(sup) = &app.projects[i].threads
+                                    {
+                                        sup.send(ThreadCommand::UpdateControls {
+                                            thread_id: tid.clone(),
+                                            provider_id: None,
+                                            model_override: mo.clone(),
+                                            effort: level,
+                                        });
+                                        app.projects[i].screens.threads.selected_effort =
+                                            Some(level);
+                                        app.registry.chat_effort = level;
+                                        app.registry.save();
+                                        app.schedule_poll_if_needed(cx);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element(),
+    )
 }
 
 #[inline(never)]
@@ -320,35 +551,38 @@ pub(super) fn render_reply_composer_card(
     let context_summary = render_context_summary(app, index, cx);
     let char_hint = render_char_limit_hint(draft_len, locale, cx);
     let model_selector = render_reply_model_selector(app, index, thread, cx);
-    let profile = app.projects[index]
-        .screens
-        .threads
-        .cached_agents
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .find(|p| p.id == thread.profile_id);
-    let agent_tip = profile
-        .map(|profile| {
-            let capabilities = format_profile_capabilities(
-                profile,
-                app.projects[index].screens.threads.cached_policy.as_ref(),
-                locale,
-            );
-            if profile.description.is_empty() {
-                capabilities
-            } else {
-                format!("{}\n{capabilities}", profile.description)
-            }
-        })
-        .unwrap_or_else(|| thread.profile_name.clone());
-    let agent_indicator = Button::new("thread-reply-agent")
-        .debug_selector(|| "thread-reply-agent".into())
-        .ghost()
-        .xsmall()
-        .icon(theme::icon::ROBOT)
-        .label(thread.profile_name.clone())
-        .tooltip(agent_tip);
+    let effort_selector = render_reply_effort_selector(app, index, thread, cx);
+    let agent_indicator = (!thread.is_direct_chat()).then(|| {
+        let profile = app.projects[index]
+            .screens
+            .threads
+            .cached_agents
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .find(|p| p.id == thread.profile_id);
+        let agent_tip = profile
+            .map(|profile| {
+                let capabilities = format_profile_capabilities(
+                    profile,
+                    app.projects[index].screens.threads.cached_policy.as_ref(),
+                    locale,
+                );
+                if profile.description.is_empty() {
+                    capabilities
+                } else {
+                    format!("{}\n{capabilities}", profile.description)
+                }
+            })
+            .unwrap_or_else(|| thread.profile_name.clone());
+        Button::new("thread-reply-agent")
+            .debug_selector(|| "thread-reply-agent".into())
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::ROBOT)
+            .label(thread.profile_name.clone())
+            .tooltip(agent_tip)
+    });
     let location_indicator = Button::new("thread-reply-location")
         .debug_selector(|| "thread-reply-location".into())
         .ghost()
@@ -425,7 +659,8 @@ pub(super) fn render_reply_composer_card(
                         .gap(px(4.0))
                         .min_w_0()
                         .child(model_selector)
-                        .child(agent_indicator)
+                        .when_some(effort_selector, |row, el| row.child(el))
+                        .when_some(agent_indicator, |row, ind| row.child(ind))
                         .child(location_indicator)
                         .child(plan_toggle)
                         .child(workflow_selector)

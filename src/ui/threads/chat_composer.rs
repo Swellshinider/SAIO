@@ -5,7 +5,7 @@ use super::composer::{
     render_char_limit_hint, render_composer_attachments, render_file_picker_popover,
 };
 use super::context_picker::{render_context_picker, render_context_summary};
-use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
+use super::inputs::{resolved_chat_effort, resolved_chat_target, send_tooltip};
 use super::plan_card::render_plan_toggle;
 use super::*;
 use crate::theme::px;
@@ -20,36 +20,26 @@ pub(super) fn render_chat_launcher_composer(
     let locale = app.locale;
     let root = app.projects[index].root.clone();
 
-    let agents: Vec<AgentProfile> = app.projects[index]
-        .screens
-        .threads
-        .cached_agents
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|a| a.enabled)
-        .cloned()
-        .collect();
     let providers_list = app.projects[index]
         .screens
         .threads
         .cached_providers
         .clone()
         .unwrap_or_default();
-    let picked = resolved_profile(&app.projects[index].screens.threads);
-    if let Some(ref p) = picked {
-        app.projects[index].screens.threads.selected_profile = Some(p.id.clone());
+    let active_groups = providers::active_chat_models(&providers_list);
+    let picked = resolved_chat_target(&app.projects[index].screens.threads, &app.registry);
+    if let Some((ref pid, _, ref model)) = picked {
+        app.projects[index].screens.threads.selected_provider = Some(pid.clone());
+        app.projects[index].screens.threads.selected_model = Some(model.id.clone());
     }
+    let picked_model = picked.as_ref().map(|(_, _, m)| m);
+    let effort = resolved_chat_effort(
+        &app.projects[index].screens.threads,
+        &app.registry,
+        picked_model,
+    );
     let draft_plan_mode = app.projects[index].screens.threads.draft_plan_mode;
-    let effective_mode = if draft_plan_mode {
-        PermissionMode::Plan
-    } else {
-        picked
-            .as_ref()
-            .map_or(PermissionMode::ReadOnly, PermissionMode::default_for)
-    };
     let location = app.projects[index].screens.threads.location;
-    let model_override = app.projects[index].screens.threads.model_override.clone();
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
     let pending_start = app.projects[index].screens.threads.pending_start;
     let has_supervisor = app.projects[index].threads.is_some();
@@ -57,89 +47,25 @@ pub(super) fn render_chat_launcher_composer(
         Some(locale.text("threads.unavailable").to_owned())
     } else if pending_start {
         Some(locale.text("threads.status.running").to_owned())
-    } else if let Some(ref p) = picked {
-        if let Some(why) = profile_block_reason(p, &providers_list, locale) {
-            Some(why)
-        } else if !prompt_ready {
-            Some(locale.text("error.empty_message").to_owned())
-        } else {
-            None
-        }
+    } else if picked.is_none() {
+        Some(locale.text("threads.composer.no_providers").to_owned())
+    } else if !prompt_ready {
+        Some(locale.text("error.empty_message").to_owned())
     } else {
-        Some(locale.text("threads.composer.no_agents").to_owned())
+        None
     };
 
-    // Profile selector dropdown
-    let profile_label = picked
+    // Model selector across all active providers (grouped by provider)
+    let model_label = picked
         .as_ref()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| locale.text("threads.composer.agent").to_owned());
-    let current_pid = picked.as_ref().map(|p| p.id.clone());
-    let app_for_agent = cx.entity().clone();
-    let root_for_agent = root.clone();
-    let agent_items: Vec<(String, String)> = agents
-        .iter()
-        .map(|a| (a.id.clone(), a.name.clone()))
-        .collect();
-    let none_label = locale.text("common.none").to_owned();
-
-    let agent_selector = Button::new("thread-composer-agent")
-        .ghost()
-        .xsmall()
-        .icon(theme::icon::ROBOT)
-        .label(profile_label)
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            if agent_items.is_empty() {
-                return menu.label(none_label.clone());
-            }
-            for (aid, name) in &agent_items {
-                let h = app_for_agent.clone();
-                let r = root_for_agent.clone();
-                let id = aid.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(current_pid.as_deref() == Some(aid.as_str()))
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r) {
-                                    app.projects[i].screens.threads.selected_profile =
-                                        Some(id.clone());
-                                    app.projects[i].screens.threads.model_override = None;
-                                    app.projects[i].screens.threads.file_picker.loaded_for = None;
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                );
-            }
-            menu
-        });
-
-    // Model override selector
-    let provider_id = picked
+        .map(|(_, _, model)| model.display_name.clone())
+        .unwrap_or_else(|| locale.text("threads.composer.model_default").to_owned());
+    let current_pair = picked
         .as_ref()
-        .map(|p| p.model_policy.provider.clone())
-        .unwrap_or_default();
-    let default_model_name = picked
-        .as_ref()
-        .map(|p| p.model_policy.model.clone())
-        .unwrap_or_default();
-    let model_label = model_override.clone().unwrap_or_else(|| {
-        if default_model_name.is_empty() {
-            locale.text("threads.composer.model_default").to_owned()
-        } else {
-            default_model_name.clone()
-        }
-    });
-    let catalog_models = providers::model_names(&providers_list, &provider_id);
+        .map(|(pid, _, m)| (pid.clone(), m.id.clone()));
     let app_for_model = cx.entity().clone();
     let root_for_model = root.clone();
-    let current_override = model_override.clone();
-    let default_item_label = locale.format(
-        "threads.composer.model_profile",
-        &[("model", &default_model_name)],
-    );
+    let none_label = locale.text("common.none").to_owned();
 
     let model_selector = Button::new("thread-composer-model")
         .debug_selector(|| "thread-composer-model".into())
@@ -148,46 +74,119 @@ pub(super) fn render_chat_launcher_composer(
         .icon(theme::icon::PROVIDER)
         .label(model_label)
         .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            let h = app_for_model.clone();
-            let r = root_for_model.clone();
-            menu = menu.item(
-                PopupMenuItem::new(default_item_label.clone())
-                    .checked(current_override.is_none())
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r) {
-                                app.projects[i].screens.threads.model_override = None;
-                                cx.notify();
-                            }
+        .dropdown_menu(move |mut menu, window, cx| {
+            if active_groups.is_empty() {
+                return menu.label(none_label.clone());
+            }
+            let append_models =
+                |mut target: gpui_kit::component::menu::PopupMenu,
+                 group: &providers::ActiveProviderModels,
+                 current_pair: &Option<(String, String)>,
+                 app_for_model: &Entity<SaioApp>,
+                 root_for_model: &std::path::PathBuf| {
+                    for model in &group.models {
+                        let h = app_for_model.clone();
+                        let r = root_for_model.clone();
+                        let pid = group.provider_id.clone();
+                        let chosen = model.clone();
+                        let checked = current_pair.as_ref().is_some_and(|(cp, cm)| {
+                            cp == &group.provider_id && chosen.matches_model_id(cm)
                         });
-                    }),
-            );
-            for model in &catalog_models {
-                if *model == default_model_name
-                    && current_override.as_deref() != Some(model.as_str())
-                {
-                    continue;
-                }
-                let h = app_for_model.clone();
-                let r = root_for_model.clone();
-                let m = model.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(model.clone())
-                        .checked(current_override.as_deref() == Some(model.as_str()))
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r) {
-                                    app.projects[i].screens.threads.model_override =
-                                        Some(m.clone());
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                );
+                        target = target.item(
+                            PopupMenuItem::new(model.display_name.clone())
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        let clamped = chosen.effective_effort(
+                                            Some(app.registry.chat_effort)
+                                                .filter(|e| *e != ReasoningEffort::Default),
+                                        );
+                                        if let Some(i) = app.entry_index(&r) {
+                                            app.projects[i].screens.threads.selected_provider =
+                                                Some(pid.clone());
+                                            app.projects[i].screens.threads.selected_model =
+                                                Some(chosen.id.clone());
+                                            app.projects[i].screens.threads.selected_effort =
+                                                clamped;
+                                        }
+                                        app.registry.chat_provider = Some(pid.clone());
+                                        app.registry.chat_model = Some(chosen.id.clone());
+                                        app.registry.save();
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    target.scrollable(true).max_h(gpui_kit::px(360.0))
+                };
+
+            if active_groups.len() == 1 {
+                let group = &active_groups[0];
+                menu = menu.label(group.provider_name.clone());
+                return append_models(menu, group, &current_pair, &app_for_model, &root_for_model);
+            }
+
+            for group in &active_groups {
+                let group = group.clone();
+                let current_pair = current_pair.clone();
+                let app_for_model = app_for_model.clone();
+                let root_for_model = root_for_model.clone();
+                let label = group.provider_name.clone();
+                menu = menu.submenu(label, window, cx, move |sub, _, _| {
+                    append_models(sub, &group, &current_pair, &app_for_model, &root_for_model)
+                });
             }
             menu
         });
+
+    // Reasoning effort selector — shown only when the selected model supports effort levels.
+    let effort_selector = picked_model.and_then(|model| {
+        let current = effort?;
+        let supported = model.supported_efforts.clone();
+        if supported.is_empty() {
+            return None;
+        }
+        let effort_label = locale
+            .text(&format!("threads.effort.{}", current.key()))
+            .to_owned();
+        let app_for_effort = cx.entity().clone();
+        let root_for_effort = root.clone();
+        Some(
+            Button::new("thread-composer-effort")
+                .debug_selector(|| "thread-composer-effort".into())
+                .ghost()
+                .xsmall()
+                .icon(theme::icon::SPARKLES)
+                .label(effort_label)
+                .tooltip(locale.text("threads.composer.effort").to_owned())
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for &level in &supported {
+                        let h = app_for_effort.clone();
+                        let r = root_for_effort.clone();
+                        let label = locale
+                            .text(&format!("threads.effort.{}", level.key()))
+                            .to_owned();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(current == level)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r) {
+                                            app.projects[i].screens.threads.selected_effort =
+                                                Some(level);
+                                        }
+                                        app.registry.chat_effort = level;
+                                        app.registry.save();
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+    });
 
     // Location selector (Local default, Worktree explicit)
     let loc_label = locale
@@ -356,33 +355,6 @@ pub(super) fn render_chat_launcher_composer(
     let context_summary = render_context_summary(app, index, cx);
     let char_hint = render_char_limit_hint(prompt_len, locale, cx);
 
-    let shell_disabled_hint = should_show_shell_disabled_hint(picked.as_ref(), effective_mode)
-        .then(|| {
-            h_flex()
-                .w_full()
-                .px(px(4.0))
-                .items_start()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .pt(px(2.0))
-                        .flex_shrink_0()
-                        .child(Icon::new(theme::icon::INFO).xsmall().text_color(s.muted)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(
-                            locale
-                                .text("threads.composer.shell_disabled_hint")
-                                .to_owned(),
-                        ),
-                )
-        });
-
     let r_down = root.clone();
     let r_up = root.clone();
     let r_enter = root.clone();
@@ -463,7 +435,7 @@ pub(super) fn render_chat_launcher_composer(
                                 .gap(px(4.0))
                                 .min_w_0()
                                 .child(model_selector)
-                                .child(agent_selector)
+                                .when_some(effort_selector, |row, el| row.child(el))
                                 .child(loc_selector)
                                 .child(plan_toggle),
                         )
@@ -477,6 +449,5 @@ pub(super) fn render_chat_launcher_composer(
                         ),
                 ),
         )
-        .when_some(shell_disabled_hint, |col, hint| col.child(hint))
         .into_any_element()
 }

@@ -9,7 +9,8 @@ mod assignments;
 mod permissions;
 
 /// Returns the default available model for `new_provider` when switching away from `old_provider`.
-pub(super) fn model_after_provider_change(
+pub(super) fn model_after_provider_change_in(
+    providers: &[Provider],
     old_provider: &str,
     new_provider: &str,
 ) -> Option<String> {
@@ -17,12 +18,19 @@ pub(super) fn model_after_provider_change(
         return None;
     }
     Some(
-        providers::models_for(new_provider)
-            .first()
-            .map(|m| m.name)
-            .unwrap_or("")
-            .to_owned(),
+        providers::model_names(providers, new_provider)
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
     )
+}
+
+#[cfg(test)]
+pub(super) fn model_after_provider_change(
+    old_provider: &str,
+    new_provider: &str,
+) -> Option<String> {
+    model_after_provider_change_in(&[], old_provider, new_provider)
 }
 
 fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) {
@@ -206,7 +214,8 @@ pub(super) fn render_form(
                 .small()
                 .label(locale.text("common.save").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    let input = app.agents_ui.form.to_input();
+                    let list = app.providers().unwrap_or_default();
+                    let input = app.agents_ui.form.to_input_in(&list);
                     let result = match (&app.app_store, &edit_save) {
                         (Some(store), Some(id)) => store.update_agent(id, input),
                         (Some(store), None) => store.create_agent(input),
@@ -334,10 +343,13 @@ pub(super) fn render_form(
                         .checked(cur_prov == p.id)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
+                                let all_providers = app.providers().unwrap_or_default();
                                 let form = &mut app.agents_ui.form;
-                                if let Some(next_model) =
-                                    model_after_provider_change(&form.provider, &pid)
-                                {
+                                if let Some(next_model) = model_after_provider_change_in(
+                                    &all_providers,
+                                    &form.provider,
+                                    &pid,
+                                ) {
                                     form.model = next_model;
                                     form.fallbacks.clear();
                                 }

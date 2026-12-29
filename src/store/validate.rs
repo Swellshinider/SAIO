@@ -52,7 +52,7 @@ pub(super) fn clean_role(mut input: RoleInput) -> Result<RoleInput> {
     Ok(input)
 }
 
-pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
+pub(super) fn clean_agent(mut input: AgentInput, providers: &[Provider]) -> Result<AgentInput> {
     input.name = input.name.trim().to_owned();
     input.description = input.description.trim().to_owned();
     input.role = input.role.trim().to_lowercase();
@@ -81,7 +81,11 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     if input.model_policy.provider.is_empty() || input.model_policy.model.is_empty() {
         return Err(Error::Validation("model_required"));
     }
-    if !providers::is_known_model(&input.model_policy.provider, &input.model_policy.model) {
+    if !providers::is_known_model_in(
+        providers,
+        &input.model_policy.provider,
+        &input.model_policy.model,
+    ) {
         return Err(Error::Validation("model_invalid"));
     }
     input
@@ -92,7 +96,7 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
         .model_policy
         .fallbacks
         .iter()
-        .all(|m| providers::is_known_model(&input.model_policy.provider, m))
+        .all(|m| providers::is_known_model_in(providers, &input.model_policy.provider, m))
     {
         return Err(Error::Validation("model_invalid"));
     }

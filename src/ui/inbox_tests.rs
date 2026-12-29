@@ -79,6 +79,7 @@ fn inbox_open_tasks_filter_and_open_a_linked_conversation(cx: &mut TestAppContex
         skill_overrides: Default::default(),
         instruction_overrides: Default::default(),
         permission_mode: None,
+        ..Default::default()
     })
     .unwrap();
     let root = seed.dir.0.clone();

@@ -121,10 +121,11 @@ pub(super) fn render(
         .cached_agents
         .as_deref()
         .unwrap_or(&[]);
-    let current_can_write = agents
-        .iter()
-        .find(|a| a.id == thread.profile_id)
-        .is_some_and(|p| p.permissions.can_write());
+    let current_can_write = thread.is_direct_chat()
+        || agents
+            .iter()
+            .find(|a| a.id == thread.profile_id)
+            .is_some_and(|p| p.permissions.can_write());
 
     let writable_profiles: Vec<(String, String)> = if current_can_write {
         Vec::new()

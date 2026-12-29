@@ -317,6 +317,7 @@ fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     thread.queued_messages.push(QueuedMessage {
@@ -375,6 +376,7 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let items = vec![
@@ -479,6 +481,7 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -773,6 +776,7 @@ fn plan_proposal_card_renders_pending_writable_readonly_and_resolved_states(
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: Some(PermissionMode::Plan),
+            ..Default::default()
         })
         .unwrap();
     let proposal_item = |id: &str, status: PlanProposalStatus, build: Option<&str>| ThreadItem {

@@ -85,6 +85,8 @@ pub struct ScriptedSessions {
     pub opened_modes: Mutex<Vec<PermissionMode>>,
     /// The profile ID of each session opened, in order.
     pub opened_profiles: Mutex<Vec<String>>,
+    /// The `(provider, model, effort)` of each session opened, in order.
+    pub opened_targets: Mutex<Vec<(String, String, ReasoningEffort)>>,
     /// Whether each session opened, in order, was given the project memory tool.
     pub memory: Mutex<Vec<bool>>,
     /// The backend cannot open sessions at all, as the real one today.

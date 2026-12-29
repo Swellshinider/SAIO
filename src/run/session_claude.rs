@@ -61,6 +61,7 @@ pub(super) fn open(
     let relative = |path: &Path| relative_to(path, &config.workdir).replace('\\', "/");
     let args = args(
         model,
+        config.effort.claude_value(),
         &relative(&settings),
         &tools.join(","),
         user_config,
@@ -188,6 +189,7 @@ fn settings_json(tools: &[&str], deny: &[String], user_config: bool, memory: boo
 /// `mcp` is the memory tool's configuration file, relative to the workdir.
 fn args(
     model: &str,
+    effort: Option<&str>,
     settings: &str,
     tools: &str,
     user_config: bool,
@@ -223,6 +225,9 @@ fn args(
         "--settings",
         settings,
     ]);
+    if let Some(effort) = effort {
+        args.extend(["--effort", effort]);
+    }
     // The option takes several values, so a flag follows it.
     if let Some(mcp) = mcp {
         args.extend(["--mcp-config", mcp]);

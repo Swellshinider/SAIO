@@ -111,6 +111,7 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let mut items = vec![

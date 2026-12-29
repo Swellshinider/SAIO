@@ -466,6 +466,7 @@ fn legacy_api_providers_are_purged_on_open_app() {
                     usage: None,
                     endpoint: None,
                     models: Vec::new(),
+                    model_catalog: Vec::new(),
                 },
             )
             .unwrap();

@@ -50,6 +50,7 @@ fn create_input(profile_id: String, location: ExecutionLocation) -> ThreadCreate
         skill_overrides: Default::default(),
         instruction_overrides: Default::default(),
         permission_mode: None,
+        ..Default::default()
     }
 }
 
@@ -116,7 +117,9 @@ fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work(
 
     sup.send(ThreadCommand::UpdateControls {
         thread_id: thread.id.clone(),
+        provider_id: None,
         model_override: Some("opus".into()),
+        effort: ReasoningEffort::Default,
     });
     failure_code(&sup, "app_db_unavailable");
 

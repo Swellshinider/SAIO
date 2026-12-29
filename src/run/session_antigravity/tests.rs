@@ -50,6 +50,7 @@ fn turn(number: u32) -> SessionTurn {
         turn: number,
         text: "hi".into(),
         permission_mode: PermissionMode::Ask,
+        effort: ReasoningEffort::Default,
     }
 }
 
@@ -136,9 +137,52 @@ fn scripted(mode: &str, model: &str) -> (Result<String, Failure>, Vec<(String, V
         },
         Path::new("/w"),
         model,
+        ReasoningEffort::Default,
         json!([]),
     );
     (result, seen)
+}
+
+#[test]
+fn handshake_sets_effort_when_thought_level_option_is_advertised() {
+    let mut seen = Vec::new();
+    let id = handshake(
+        |method, params| {
+            seen.push((method.to_owned(), params));
+            Ok(match method {
+                "initialize" => json!({"protocolVersion": 1}),
+                "session/new" => json!({
+                    "sessionId": "abc-2",
+                    "modes": {"currentModeId": "default"},
+                    "configOptions": [{
+                        "id": "thought_level",
+                        "category": "thought_level",
+                        "options": [
+                            {"value": "low"},
+                            {"value": "medium"},
+                            {"value": "high"},
+                            {"value": "xhigh"}
+                        ]
+                    }]
+                }),
+                _ => json!({}),
+            })
+        },
+        Path::new("/w"),
+        "default",
+        ReasoningEffort::Max,
+        json!([]),
+    );
+    assert_eq!(id, Ok("abc-2".into()));
+    let methods: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "session/new", "session/set_config_option"]
+    );
+    assert_eq!(
+        seen[2].1,
+        json!({"sessionId": "abc-2", "configId": "thought_level", "value": "xhigh"})
+    );
 }
 
 #[test]
@@ -165,6 +209,7 @@ fn the_handshake_offers_no_client_capability_and_checks_the_mode() {
         |_, _| Err("session_closed"),
         Path::new("/w"),
         "default",
+        ReasoningEffort::Default,
         json!([]),
     );
     assert_eq!(failed, Err("session_closed"));

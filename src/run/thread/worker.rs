@@ -212,7 +212,9 @@ impl Worker {
             }
             ThreadCommand::UpdateControls {
                 thread_id,
+                provider_id,
                 model_override,
+                effort,
             } => {
                 if self
                     .sessions
@@ -228,12 +230,31 @@ impl Worker {
                         .as_ref()
                         .ok_or(Error::Validation("app_db_unavailable"))?;
                     let thread = self.store.thread(&thread_id)?;
-                    let profile = app_store.agent(&thread.profile_id)?;
-                    self.store.update_thread_controls_with_profile(
-                        &thread_id,
-                        model_override,
-                        &profile,
-                    )?;
+                    if thread.is_direct_chat() {
+                        let target_provider = provider_id
+                            .as_deref()
+                            .unwrap_or(thread.provider_id.as_str());
+                        let target_model = model_override
+                            .as_deref()
+                            .unwrap_or_else(|| thread.effective_model());
+                        let (_, provider_name, _) =
+                            self.validate_direct_chat_target(target_provider, target_model)?;
+                        self.store.update_direct_chat_controls(
+                            &thread_id,
+                            target_provider,
+                            &provider_name,
+                            target_model,
+                            effort,
+                        )?;
+                    } else {
+                        let profile = app_store.agent(&thread.profile_id)?;
+                        self.store.update_thread_controls_with_profile(
+                            &thread_id,
+                            model_override,
+                            effort,
+                            &profile,
+                        )?;
+                    }
                     Ok(())
                 })();
                 match updated {

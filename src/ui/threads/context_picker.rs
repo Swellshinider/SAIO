@@ -92,15 +92,7 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
             inherited: false,
         },
     ];
-    let profile = if let Some(thread) = thread {
-        state
-            .cached_agents
-            .as_ref()
-            .and_then(|agents| agents.iter().find(|a| a.id == thread.profile_id))
-            .cloned()
-    } else {
-        inputs::resolved_profile(state)
-    };
+    let profile = inputs::effective_chat_profile(state, &app.registry, thread);
     let Some(profile) = profile else {
         return list;
     };

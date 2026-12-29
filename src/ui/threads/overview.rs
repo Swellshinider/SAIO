@@ -7,6 +7,7 @@ use crate::theme::px;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_thread_overview(
     thread: &Thread,
+    model_meta: Option<&crate::model::ProviderModel>,
     profile: Option<&AgentProfile>,
     policy: Option<&ToolPolicy>,
     linked_task: Option<&Task>,
@@ -196,11 +197,13 @@ pub(super) fn render_thread_overview(
                 .bg(s.surface)
                 .border_1()
                 .border_color(s.border)
-                .child(meta_row(
-                    locale.text("threads.composer.agent"),
-                    &thread.profile_name,
-                    cx,
-                ))
+                .when(!thread.is_direct_chat(), |col| {
+                    col.child(meta_row(
+                        locale.text("threads.composer.agent"),
+                        &thread.profile_name,
+                        cx,
+                    ))
+                })
                 .child(meta_row(
                     locale.text("threads.inspector.provider"),
                     &thread.provider_id,
@@ -208,9 +211,25 @@ pub(super) fn render_thread_overview(
                 ))
                 .child(meta_row(
                     locale.text("threads.inspector.model"),
-                    thread.effective_model(),
+                    model_meta
+                        .map(|m| m.display_name.as_str())
+                        .unwrap_or_else(|| thread.effective_model()),
                     cx,
                 ))
+                .when_some(
+                    model_meta.and_then(|m| {
+                        m.effective_effort(
+                            Some(thread.effort).filter(|e| *e != ReasoningEffort::Default),
+                        )
+                    }),
+                    |col, level| {
+                        col.child(meta_row(
+                            locale.text("threads.inspector.effort"),
+                            locale.text(&format!("threads.effort.{}", level.key())),
+                            cx,
+                        ))
+                    },
+                )
                 .child(meta_row(
                     locale.text("threads.inspector.permission"),
                     locale.text(&format!(

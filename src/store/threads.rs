@@ -45,6 +45,61 @@ impl Store {
             provider_id: profile.model_policy.provider.clone(),
             profile_model: profile.model_policy.model.clone(),
             model_override,
+            effort: input.effort,
+            location: input.location,
+            permission_mode,
+            skill_overrides: clean_skill_overrides(input.skill_overrides),
+            instruction_overrides: clean_skill_overrides(input.instruction_overrides),
+            task_id: input.task_id,
+            status: ThreadStatus::Idle,
+            active_turn: 0,
+            session: None,
+            usage: ThreadUsage::default(),
+            budget,
+            worktree_branch: None,
+            base_commit: None,
+            base_branch: None,
+            worktree_checkpoint: None,
+            queued_messages: Vec::new(),
+            archived: false,
+            created_at: now.clone(),
+            updated_at: now,
+            last_turn_at: None,
+        })
+    }
+
+    /// Builds a direct-chat thread backed directly by a provider and model, without an `AgentProfile`.
+    pub fn build_direct_chat_thread(
+        &self,
+        id: String,
+        input: ThreadCreate,
+        provider_id: &str,
+        provider_name: &str,
+        model: &str,
+    ) -> Result<Thread> {
+        let model = clean_model_override(Some(model.to_owned()))?
+            .ok_or(Error::Validation("model_required"))?;
+        let (title, title_is_default) = match input.title.as_deref().map(clean_thread_title) {
+            Some(t) if !t.is_empty() => (t, false),
+            _ => (String::new(), true),
+        };
+        let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
+            PermissionMode::Plan
+        } else {
+            PermissionMode::default_for_provider(provider_id)
+        };
+        let budget = ThreadBudget::from_project_budget(&self.budget()?);
+        let now = self.now()?;
+        Ok(Thread {
+            id,
+            title,
+            title_is_default,
+            profile_id: String::new(),
+            profile_name: provider_name.to_owned(),
+            provider_id: provider_id.to_owned(),
+            profile_model: model,
+            model_override: None,
+            effort: input.effort,
             location: input.location,
             permission_mode,
             skill_overrides: clean_skill_overrides(input.skill_overrides),
@@ -216,11 +271,12 @@ impl Store {
         Ok(thread)
     }
 
-    /// Updates the model between turns, keeping permissions bound to the agent profile.
+    /// Updates the model and effort between turns, keeping permissions bound to the agent profile.
     pub fn update_thread_controls_with_profile(
         &self,
         id: &str,
         model_override: Option<String>,
+        effort: ReasoningEffort,
         profile: &AgentProfile,
     ) -> Result<Thread> {
         let model_override = clean_model_override(model_override)?;
@@ -232,8 +288,43 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         thread.model_override = model_override;
+        thread.effort = effort;
         if thread.permission_mode != PermissionMode::Plan {
             thread.permission_mode = PermissionMode::default_for(profile);
+        }
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    /// Updates provider, model, and effort between turns for a direct-chat thread.
+    pub fn update_direct_chat_controls(
+        &self,
+        id: &str,
+        provider_id: &str,
+        provider_name: &str,
+        model: &str,
+        effort: ReasoningEffort,
+    ) -> Result<Thread> {
+        let model = clean_model_override(Some(model.to_owned()))?
+            .ok_or(Error::Validation("model_required"))?;
+        let mut thread = self.thread(id)?;
+        if !thread.is_direct_chat() {
+            return Err(Error::Validation("invalid_state"));
+        }
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        thread.provider_id = provider_id.to_owned();
+        thread.profile_name = provider_name.to_owned();
+        thread.profile_model = model;
+        thread.model_override = None;
+        thread.effort = effort;
+        if thread.permission_mode != PermissionMode::Plan {
+            thread.permission_mode = PermissionMode::default_for_provider(provider_id);
         }
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
@@ -248,7 +339,7 @@ impl Store {
     ) -> Result<Thread> {
         let thread = self.thread(id)?;
         let profile = self.agent(&thread.profile_id)?;
-        self.update_thread_controls_with_profile(id, model_override, &profile)
+        self.update_thread_controls_with_profile(id, model_override, thread.effort, &profile)
     }
 
     /// Updates per-conversation global skill overrides while the thread is idle and unarchived.

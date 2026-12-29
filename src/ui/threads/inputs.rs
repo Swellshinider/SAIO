@@ -29,7 +29,10 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         return;
     }
 
-    let providers = needs_providers.then(|| app.providers().unwrap_or_default());
+    let providers = needs_providers.then(|| {
+        app.ensure_provider_models();
+        app.providers().unwrap_or_default()
+    });
     let agents = needs_agents.then(|| app.agents().unwrap_or_default());
     let flows = needs_flows.then(|| {
         app.app_store
@@ -215,16 +218,15 @@ pub(super) fn request_workspace_files(
     cx: &mut Context<SaioApp>,
 ) {
     let target = app.projects[index].screens.threads.selected.clone();
-    let profile_id = if target.is_some() {
+    let profile_id = target.as_ref().and_then(|_| {
         app.projects[index]
             .screens
             .threads
             .cached_thread
             .as_ref()
+            .filter(|(th, _, _)| !th.is_direct_chat())
             .map(|(th, _, _)| th.profile_id.clone())
-    } else {
-        resolved_profile(&app.projects[index].screens.threads).map(|p| p.id)
-    };
+    });
     let key = (target.clone(), profile_id.clone());
     if !force
         && app.projects[index]
@@ -526,29 +528,99 @@ pub(super) fn ensure_split(app: &mut SaioApp, index: usize, cx: &mut Context<Sai
     }
 }
 
-/// Picks the active profile for a new thread (selected or first enabled profile).
-pub(super) fn resolved_profile(state: &State) -> Option<AgentProfile> {
-    let agents = state.cached_agents.as_deref().unwrap_or(&[]);
-    let enabled: Vec<&AgentProfile> = agents.iter().filter(|a| a.enabled).collect();
-    if enabled.is_empty() {
+/// Resolves the `(provider_id, provider_name, model)` for a new direct-chat conversation
+/// from the launcher state, falling back to the user's saved registry choice, then to the
+/// first active (enabled and available) provider's first model.
+pub(super) fn resolved_chat_target(
+    state: &State,
+    registry: &crate::project::Registry,
+) -> Option<(String, String, crate::model::ProviderModel)> {
+    let list = state.cached_providers.as_deref().unwrap_or(&[]);
+    let active = providers::active_chat_models(list);
+    if active.is_empty() {
         return None;
     }
-    state
-        .selected_profile
-        .as_deref()
-        .and_then(|id| enabled.iter().find(|a| a.id == id).copied())
-        .or_else(|| enabled.first().copied())
-        .cloned()
+    let find_pair = |pid: Option<&str>,
+                     model: Option<&str>|
+     -> Option<(String, String, crate::model::ProviderModel)> {
+        let pid = pid?;
+        let group = active.iter().find(|g| g.provider_id == pid)?;
+        let chosen = model
+            .and_then(|m| group.models.iter().find(|cand| cand.matches_model_id(m)))
+            .or_else(|| group.models.first())?
+            .clone();
+        Some((
+            group.provider_id.clone(),
+            group.provider_name.clone(),
+            chosen,
+        ))
+    };
+    find_pair(
+        state.selected_provider.as_deref(),
+        state.selected_model.as_deref(),
+    )
+    .or_else(|| {
+        find_pair(
+            registry.chat_provider.as_deref(),
+            registry.chat_model.as_deref(),
+        )
+    })
+    .or_else(|| {
+        let first = active.first()?;
+        let model = first.models.first()?.clone();
+        Some((
+            first.provider_id.clone(),
+            first.provider_name.clone(),
+            model,
+        ))
+    })
 }
 
-/// Checks whether a profile's provider is ready to run interactively.
-pub(super) fn profile_block_reason(
-    profile: &AgentProfile,
-    providers_list: &[Provider],
-    locale: Locale,
-) -> Option<String> {
-    providers::not_ready(providers_list, &profile.model_policy.provider)
-        .map(|code| locale.text(&format!("error.{code}")).to_owned())
+/// Resolves the active effort level for the new-chat launcher, clamped to the selected
+/// model's supported effort levels. Returns `None` when the model does not support effort.
+pub(super) fn resolved_chat_effort(
+    state: &State,
+    registry: &crate::project::Registry,
+    model: Option<&crate::model::ProviderModel>,
+) -> Option<ReasoningEffort> {
+    let model = model?;
+    let preferred = state
+        .selected_effort
+        .or(Some(registry.chat_effort))
+        .filter(|e| *e != ReasoningEffort::Default);
+    model.effective_effort(preferred)
+}
+
+/// Synthesizes a direct-chat `AgentProfile` for UI context resolution (skills, instructions,
+/// inspector capabilities) when a thread has no configured `AgentProfile`.
+pub(super) fn effective_chat_profile(
+    state: &State,
+    registry: &crate::project::Registry,
+    thread: Option<&Thread>,
+) -> Option<AgentProfile> {
+    let policy = state.cached_policy.clone().unwrap_or_default();
+    if let Some(thread) = thread {
+        if !thread.is_direct_chat() {
+            return state
+                .cached_agents
+                .as_deref()
+                .and_then(|agents| agents.iter().find(|a| a.id == thread.profile_id))
+                .cloned();
+        }
+        return Some(crate::run::thread::direct_chat_profile(
+            &thread.provider_id,
+            &thread.profile_name,
+            thread.effective_model(),
+            &policy,
+        ));
+    }
+    let (provider_id, provider_name, model) = resolved_chat_target(state, registry)?;
+    Some(crate::run::thread::direct_chat_profile(
+        &provider_id,
+        &provider_name,
+        &model.id,
+        &policy,
+    ))
 }
 
 /// The shortcut preference belongs to the composer, never to other multiline forms.
@@ -635,4 +707,89 @@ pub(super) fn send_tooltip(locale: Locale, send_with_enter: bool, action: &str) 
         "threads.send_tooltip",
         &[("action", action), ("send", send), ("newline", newline)],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{EffortModelVariant, ProviderModel, ProviderStatus};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn resolved_chat_effort_clamps_to_model_and_hides_when_unsupported() {
+        let reasoning = ProviderModel {
+            id: "gpt-5.4".into(),
+            display_name: "GPT-5.4".into(),
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::High),
+            effort_models: Vec::new(),
+        };
+        let non_reasoning = ProviderModel {
+            id: "qwen3-coder".into(),
+            display_name: "qwen3-coder".into(),
+            supported_efforts: Vec::new(),
+            default_effort: None,
+            effort_models: Vec::new(),
+        };
+        let state = State::default();
+        let mut registry = crate::project::Registry::default();
+
+        // Default registry effort resolves to model's default_effort (never Default).
+        assert_eq!(
+            resolved_chat_effort(&state, &registry, Some(&reasoning)),
+            Some(ReasoningEffort::High)
+        );
+        // Supported preference is respected.
+        registry.chat_effort = ReasoningEffort::Low;
+        assert_eq!(
+            resolved_chat_effort(&state, &registry, Some(&reasoning)),
+            Some(ReasoningEffort::Low)
+        );
+        // Unsupported preference clamps to model's default_effort.
+        registry.chat_effort = ReasoningEffort::Medium;
+        assert_eq!(
+            resolved_chat_effort(&state, &registry, Some(&reasoning)),
+            Some(ReasoningEffort::High)
+        );
+        // Model without effort support returns None so UI hides the dropdown.
+        assert_eq!(
+            resolved_chat_effort(&state, &registry, Some(&non_reasoning)),
+            None
+        );
+    }
+
+    #[test]
+    fn resolved_chat_target_maps_legacy_suffixed_model_to_grouped_base() {
+        let mut list = providers::catalog();
+        list[2].enabled = true;
+        list[2].status = ProviderStatus::Available;
+        list[2].model_catalog = vec![ProviderModel {
+            id: "gemini-4-neon".into(),
+            display_name: "Gemini 4 Neon".into(),
+            supported_efforts: vec![ReasoningEffort::Medium, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::Medium),
+            effort_models: vec![
+                EffortModelVariant {
+                    effort: ReasoningEffort::Medium,
+                    model_id: "gemini-4-neon-medium".into(),
+                },
+                EffortModelVariant {
+                    effort: ReasoningEffort::High,
+                    model_id: "gemini-4-neon-high".into(),
+                },
+            ],
+        }];
+        let state = State {
+            cached_providers: Some(list),
+            ..Default::default()
+        };
+        let mut registry = crate::project::Registry::default();
+        registry.chat_provider = Some("antigravity".into());
+        registry.chat_model = Some("gemini-4-neon-medium".into());
+
+        let (pid, _, model) = resolved_chat_target(&state, &registry).expect("target");
+        assert_eq!(pid, "antigravity");
+        assert_eq!(model.id, "gemini-4-neon");
+        assert_eq!(model.display_name, "Gemini 4 Neon");
+    }
 }

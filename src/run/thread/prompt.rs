@@ -30,10 +30,17 @@ pub(super) fn build_session_preamble_with_guidance(
     memory: bool,
     redactor: &Redactor,
 ) -> String {
-    let name = sanitize_line(redactor, &profile.name, MAX_NAME_CHARS);
-    let role = sanitize_line(redactor, &profile.role, MAX_NAME_CHARS);
-    let mut text = format!("# Session context\nProfile: {name} (role: {role})");
-    text.push_str("\nFollow SAIO runtime rules first, then the profile's custom instructions, then custom instructions from the library, then skills.");
+    let mut text = if profile.id.is_empty() {
+        String::from(
+            "# Session context\nFollow SAIO runtime rules first, then custom instructions from the library, then skills.",
+        )
+    } else {
+        let name = sanitize_line(redactor, &profile.name, MAX_NAME_CHARS);
+        let role = sanitize_line(redactor, &profile.role, MAX_NAME_CHARS);
+        format!(
+            "# Session context\nProfile: {name} (role: {role})\nFollow SAIO runtime rules first, then the profile's custom instructions, then custom instructions from the library, then skills."
+        )
+    };
     let preset = sanitize_line(
         redactor,
         &profile.instructions.preset,

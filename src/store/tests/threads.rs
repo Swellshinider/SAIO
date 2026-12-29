@@ -21,6 +21,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
@@ -43,6 +44,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
@@ -217,6 +219,7 @@ fn a_stored_stage_card_is_left_out_of_the_transcript_and_deleted_with_it() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let row = serde_json::json!({
@@ -260,6 +263,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let th_a2 = store
@@ -272,6 +276,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     store.archive_thread(&th_a2.id).unwrap();
@@ -285,6 +290,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -307,6 +313,7 @@ fn queued_messages_backward_compat_preserved_on_interrupt_and_cleared_on_archive
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(th.queued_messages.is_empty());
@@ -362,6 +369,7 @@ fn unarchive_restores_idle_or_budget_exceeded_and_refuses_active_threads() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -433,6 +441,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let archived_th = store
@@ -445,6 +454,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     store
@@ -526,6 +536,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let expanding = format!("{} needle AÇÃO", "İ".repeat(130));
@@ -573,6 +584,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     store.archive_thread(&old_archived.id).unwrap();
@@ -587,6 +599,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             })
             .unwrap();
     }
@@ -619,6 +632,7 @@ fn delete_removes_the_thread_and_its_transcript_only() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             })
             .unwrap()
     };
@@ -678,6 +692,7 @@ fn build_thread_respects_plan_mode_and_stays_fail_closed_for_read_only_profiles(
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: Some(PermissionMode::Plan),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(th_plan.permission_mode, PermissionMode::Plan);
@@ -699,6 +714,7 @@ fn build_thread_respects_plan_mode_and_stays_fail_closed_for_read_only_profiles(
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: Some(PermissionMode::Auto),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(th_auto_attempt.permission_mode, PermissionMode::ReadOnly);

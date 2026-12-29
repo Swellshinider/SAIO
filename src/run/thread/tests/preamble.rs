@@ -291,6 +291,7 @@ fn toggling_project_memory_reopens_the_session_and_reaches_it() {
                 skill_overrides: ThreadSkillOverrides::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();

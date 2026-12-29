@@ -394,6 +394,7 @@ mod tests {
             provider_id: "claude-code".into(),
             profile_model: "claude-sonnet-4-5".into(),
             model_override: None,
+            effort: Default::default(),
             location: ExecutionLocation::Worktree,
             permission_mode: PermissionMode::Ask,
             skill_overrides: Default::default(),
