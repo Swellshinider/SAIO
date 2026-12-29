@@ -96,6 +96,7 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+    #[serde(rename = "xhigh", alias = "x_high")]
     XHigh,
     Max,
 }

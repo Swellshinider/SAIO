@@ -1292,6 +1292,15 @@ fn agents_can_be_deleted_and_validate_reasoning_effort() {
         Err(Error::Validation("effort_invalid"))
     );
 
+    // Setting an explicit effort on an effort-suffixed grouped model normalizes to the base ID.
+    let mut suffixed_agy = agent_input("Neon", "worker");
+    suffixed_agy.model_policy.provider = "antigravity".into();
+    suffixed_agy.model_policy.model = "gemini-4-neon-high".into();
+    suffixed_agy.model_policy.effort = ReasoningEffort::Low;
+    let suffixed_saved = store.create_agent(suffixed_agy).unwrap();
+    assert_eq!(suffixed_saved.model_policy.model, "gemini-4-neon");
+    assert_eq!(suffixed_saved.model_policy.effort, ReasoningEffort::Low);
+
     // Profile-backed thread inherits profile effort when input effort is Default.
     let thread = store
         .build_thread_with_profile(

@@ -340,7 +340,7 @@ pub fn find_model(list: &[Provider], provider_id: &str, model_id: &str) -> Optio
 /// Resolves `(native_model_id, effort_encoded_in_model)` for launching a client session.
 /// When a grouped Antigravity model resolves to an effort-suffixed variant ID, the second
 /// return value is `true` so callers do not also send a conflicting effort config option.
-/// Preserves legacy effort-suffixed model IDs when `effort` is `Default`.
+/// Preserves an effort-suffixed model ID when `effort` is `Default`.
 pub fn resolve_native_model(
     list: &[Provider],
     provider_id: &str,
@@ -348,12 +348,12 @@ pub fn resolve_native_model(
     effort: ReasoningEffort,
 ) -> (String, bool) {
     let trimmed = model_id.trim();
-    if effort == ReasoningEffort::Default && crate::run::models::has_effort_suffix(trimmed) {
-        return (trimmed.to_owned(), true);
-    }
     if let Some(meta) = find_model(list, provider_id, trimmed)
         && !meta.effort_models.is_empty()
     {
+        if effort == ReasoningEffort::Default && crate::run::models::has_effort_suffix(trimmed) {
+            return (trimmed.to_owned(), true);
+        }
         return (meta.resolve_model_id(effort).to_owned(), true);
     }
     (trimmed.to_owned(), false)
@@ -824,9 +824,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_native_model_preserves_legacy_suffix_and_expands_grouped_efforts() {
+    fn resolve_native_model_preserves_effort_suffix_and_expands_grouped_efforts() {
         let list = catalog();
-        // Legacy suffixed ID with Default effort stays as-is instead of downgrading.
+        // An effort-suffixed model ID with Default effort stays as-is instead of downgrading.
         assert_eq!(
             resolve_native_model(
                 &list,
@@ -846,7 +846,7 @@ mod tests {
             ),
             ("gemini-4-neon-xhigh".into(), true)
         );
-        // Explicit effort overrides a legacy suffixed ID too.
+        // Explicit effort overrides an effort-suffixed model ID too.
         assert_eq!(
             resolve_native_model(
                 &list,
@@ -860,6 +860,16 @@ mod tests {
         assert_eq!(
             resolve_native_model(&list, "claude-code", "opus", ReasoningEffort::Max),
             ("opus".into(), false)
+        );
+        // Non-grouped models whose names end in `-max` are not treated as effort-encoded.
+        assert_eq!(
+            resolve_native_model(
+                &list,
+                "codex",
+                "gpt-5.1-codex-max",
+                ReasoningEffort::Default
+            ),
+            ("gpt-5.1-codex-max".into(), false)
         );
     }
 

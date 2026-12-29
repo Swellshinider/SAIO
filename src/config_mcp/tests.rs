@@ -268,6 +268,35 @@ fn app_wide_tools_end_to_end() {
     assert!(!err, "{switched}");
     assert_eq!(switched["model_policy"]["effort"], "default");
 
+    // Switching from gemini-4-neon (xhigh) to gemini-4-carbon (no xhigh) without passing effort
+    // adjusts cleanly instead of failing with effort_invalid.
+    let (neon_agent, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "id": agent_id,
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "effort": "xhigh"
+        }),
+    );
+    assert!(!err, "{neon_agent}");
+    assert_eq!(neon_agent["model_policy"]["effort"], "xhigh");
+
+    let (carbon_agent, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "id": agent_id,
+            "model": "gemini-4-carbon"
+        }),
+    );
+    assert!(!err, "{carbon_agent}");
+    assert_eq!(carbon_agent["model_policy"]["model"], "gemini-4-carbon");
+    assert_eq!(carbon_agent["model_policy"]["effort"], "medium");
+
     let (renamed, err) = call_tool(
         &cfg,
         &root,

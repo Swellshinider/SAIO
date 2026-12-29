@@ -94,6 +94,16 @@ pub(super) fn clean_agent(mut input: AgentInput, providers: &[Provider]) -> Resu
         &input.model_policy.model,
         input.model_policy.effort,
     )?;
+    if input.model_policy.effort != ReasoningEffort::Default
+        && let Some(meta) = providers::find_model(
+            providers,
+            &input.model_policy.provider,
+            &input.model_policy.model,
+        )
+        && !meta.effort_models.is_empty()
+    {
+        input.model_policy.model = meta.id;
+    }
     input
         .model_policy
         .fallbacks

@@ -574,16 +574,17 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
         && input.model_policy.effort != ReasoningEffort::Default
     {
         let provider_list = app.providers().unwrap_or_default();
-        if providers::is_local(&input.model_policy.provider)
-            || providers::find_model(
+        input.model_policy.effort = if providers::is_local(&input.model_policy.provider) {
+            ReasoningEffort::Default
+        } else {
+            providers::find_model(
                 &provider_list,
                 &input.model_policy.provider,
                 &input.model_policy.model,
             )
-            .is_none_or(|m| !m.supports_effort())
-        {
-            input.model_policy.effort = ReasoningEffort::Default;
-        }
+            .and_then(|m| m.effective_effort(Some(input.model_policy.effort)))
+            .unwrap_or(ReasoningEffort::Default)
+        };
     }
     if let Some(v) = opt_str_vec(args, "fallbacks")? {
         input.model_policy.fallbacks = v;
