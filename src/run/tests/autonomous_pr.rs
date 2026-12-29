@@ -348,3 +348,145 @@ fn base_sync_warnings_never_fail_a_merged_pr() {
         );
     }
 }
+
+#[test]
+fn ci_wait_tolerates_initial_no_checks_then_succeeds_when_checks_appear() {
+    let mut rig = Rig::new();
+    let w = writer(rig.store());
+    let mut sc = plain("ship", NodeKind::SourceControl, &["merge"]);
+    sc.config.sc_action = SourceControlAction::WaitCiAndMerge;
+    sc.config.wait_for_ci = true;
+    sc.config.merge_pr = true;
+    sc.config.skip_approval = true;
+    sc.config.ci_poll_seconds = 0;
+
+    rig.fake.vcs.pushed.store(true, Ordering::SeqCst);
+    rig.fake.vcs.pull_request.store(true, Ordering::SeqCst);
+    *rig.fake.vcs.pr_checks_results.lock().unwrap() = VecDeque::from([
+        Ok(PrChecksStatus::NoChecks),
+        Ok(PrChecksStatus::NoChecks),
+        Ok(PrChecksStatus::Pending),
+        Ok(PrChecksStatus::Passed),
+    ]);
+
+    let id = rig.start_with(
+        vec![agent("work", &w, &[]), published(), sc],
+        vec![],
+        automatic(),
+    );
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(rig.node(&id, "ship").ci_passed, Some(true));
+    assert_eq!(rig.fake.vcs.pr_checks_calls.lock().unwrap().len(), 4);
+    assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ci_wait_fails_closed_when_no_checks_persist_past_grace_period() {
+    // Even with ci_timeout_minutes unset, persistent NoChecks fails closed once grace expires.
+    let mut rig = Rig::new();
+    let w = writer(rig.store());
+    let mut sc = plain("ship", NodeKind::SourceControl, &["merge"]);
+    sc.config.sc_action = SourceControlAction::WaitCiAndMerge;
+    sc.config.wait_for_ci = true;
+    sc.config.merge_pr = true;
+    sc.config.skip_approval = true;
+    sc.config.ci_poll_seconds = 1;
+    sc.config.ci_timeout_minutes = None;
+
+    rig.fake.vcs.pushed.store(true, Ordering::SeqCst);
+    rig.fake.vcs.pull_request.store(true, Ordering::SeqCst);
+    *rig.fake.vcs.pr_checks_results.lock().unwrap() =
+        VecDeque::from([Ok(PrChecksStatus::NoChecks), Ok(PrChecksStatus::NoChecks)]);
+
+    let fake_clock = rig.fake.clone();
+    let id = rig.prepare(
+        vec![agent("work", &w, &[]), published(), sc],
+        vec![],
+        automatic(),
+    );
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|r| !r.fake.vcs.pr_checks_calls.lock().unwrap().is_empty());
+    fake_clock.clock.fetch_add(65, Ordering::SeqCst);
+    rig.pump();
+
+    assert_eq!(rig.node(&id, "ship").status, NodeStatus::Blocked);
+    assert_eq!(
+        rig.node(&id, "ship").failure.as_deref(),
+        Some("ci_check_failed")
+    );
+    assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn ci_wait_fails_closed_immediately_when_checks_disappear_after_pending() {
+    let mut rig = Rig::new();
+    let w = writer(rig.store());
+    let mut sc = plain("ship", NodeKind::SourceControl, &["merge"]);
+    sc.config.sc_action = SourceControlAction::WaitCiAndMerge;
+    sc.config.wait_for_ci = true;
+    sc.config.merge_pr = true;
+    sc.config.skip_approval = true;
+    sc.config.ci_poll_seconds = 0;
+    sc.config.ci_timeout_minutes = None;
+
+    rig.fake.vcs.pushed.store(true, Ordering::SeqCst);
+    rig.fake.vcs.pull_request.store(true, Ordering::SeqCst);
+    *rig.fake.vcs.pr_checks_results.lock().unwrap() = VecDeque::from([
+        Ok(PrChecksStatus::Pending),
+        Ok(PrChecksStatus::NoChecks),
+        Ok(PrChecksStatus::Passed),
+    ]);
+
+    let id = rig.start_with(
+        vec![agent("work", &w, &[]), published(), sc],
+        vec![],
+        automatic(),
+    );
+    assert_eq!(rig.node(&id, "ship").status, NodeStatus::Blocked);
+    assert_eq!(
+        rig.node(&id, "ship").failure.as_deref(),
+        Some("ci_check_failed")
+    );
+    assert_eq!(rig.fake.vcs.pr_checks_calls.lock().unwrap().len(), 2);
+    assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn ci_wait_no_checks_grace_period_is_capped_with_ci_timeout_minutes() {
+    // Even with a longer ci_timeout_minutes, persistent NoChecks fails closed at the 60s grace cap.
+    for timeout_minutes in [1u32, 10u32] {
+        let mut rig = Rig::new();
+        let w = writer(rig.store());
+        let mut sc = plain("ship", NodeKind::SourceControl, &["merge"]);
+        sc.config.sc_action = SourceControlAction::WaitCiAndMerge;
+        sc.config.wait_for_ci = true;
+        sc.config.merge_pr = true;
+        sc.config.skip_approval = true;
+        sc.config.ci_poll_seconds = 1;
+        sc.config.ci_timeout_minutes = Some(timeout_minutes);
+
+        rig.fake.vcs.pushed.store(true, Ordering::SeqCst);
+        rig.fake.vcs.pull_request.store(true, Ordering::SeqCst);
+        *rig.fake.vcs.pr_checks_results.lock().unwrap() =
+            VecDeque::from([Ok(PrChecksStatus::NoChecks), Ok(PrChecksStatus::NoChecks)]);
+
+        let fake_clock = rig.fake.clone();
+        let id = rig.prepare(
+            vec![agent("work", &w, &[]), published(), sc],
+            vec![],
+            automatic(),
+        );
+        rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+        rig.until(|r| !r.fake.vcs.pr_checks_calls.lock().unwrap().is_empty());
+        fake_clock.clock.fetch_add(60, Ordering::SeqCst);
+        rig.pump();
+
+        assert_eq!(rig.node(&id, "ship").status, NodeStatus::Blocked);
+        assert_eq!(
+            rig.node(&id, "ship").failure.as_deref(),
+            Some("ci_check_failed"),
+            "timeout_minutes={timeout_minutes} must fail closed with ci_check_failed at 60s"
+        );
+        assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 0);
+    }
+}

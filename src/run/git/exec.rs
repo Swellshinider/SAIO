@@ -147,6 +147,14 @@ impl Git {
         input: Option<&str>,
         timeout: Duration,
     ) -> Result<Done, Why> {
+        fn append_bounded(target: &Arc<Mutex<(Vec<u8>, bool)>>, limit: usize, chunk: &[u8]) {
+            let mut state = target.lock().unwrap_or_else(|e| e.into_inner());
+            let room = limit.saturating_sub(state.0.len());
+            let take = room.min(chunk.len());
+            state.0.extend_from_slice(&chunk[..take]);
+            state.1 |= take < chunk.len();
+        }
+
         let gh = program.file_stem().is_some_and(|name| name == "gh");
         let extra: &[&str] = if gh { INHERIT_GH } else { &[] };
         let mut vars = process::inherit(&[INHERIT, extra].concat(), &|name| std::env::var_os(name));
@@ -156,9 +164,11 @@ impl Git {
         vars.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
         vars.extend(self.env.iter().cloned());
         vars.extend(env.iter().cloned());
-        // Only the first `OUTPUT_LIMIT` bytes are kept, and what is past them is noted.
+        // Only the first `OUTPUT_LIMIT` bytes of stdout (and `STDERR_LIMIT` bytes of stderr for
+        // `gh`) are kept, and what is past them is noted.
         let kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
         let sink = kept.clone();
+        let err_kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
         let spec = Spec {
             program,
             args,
@@ -170,13 +180,18 @@ impl Git {
             drain: None,
             stop: &|| None,
         };
-        let ran = process::run(&spec, move |chunk| {
-            let mut state = sink.lock().unwrap_or_else(|e| e.into_inner());
-            let room = (OUTPUT_LIMIT as usize).saturating_sub(state.0.len());
-            let take = room.min(chunk.len());
-            state.0.extend_from_slice(&chunk[..take]);
-            state.1 |= take < chunk.len();
-        });
+        let ran = if gh {
+            let err_sink = err_kept.clone();
+            process::run_with_stderr(
+                &spec,
+                move |chunk| append_bounded(&sink, OUTPUT_LIMIT as usize, chunk),
+                move |chunk| append_bounded(&err_sink, STDERR_LIMIT, chunk),
+            )
+        } else {
+            process::run(&spec, move |chunk| {
+                append_bounded(&sink, OUTPUT_LIMIT as usize, chunk);
+            })
+        };
         match ran.end {
             End::NotStarted => Err(Why::Spawn),
             End::Timeout | End::Stopped(_) => Err(Why::Timeout),
@@ -187,9 +202,17 @@ impl Git {
                 } else {
                     Default::default()
                 };
+                let stderr = if gh && ran.drained {
+                    let (err_bytes, _) =
+                        std::mem::take(&mut *err_kept.lock().unwrap_or_else(|e| e.into_inner()));
+                    String::from_utf8_lossy(&err_bytes).into_owned()
+                } else {
+                    String::new()
+                };
                 Ok(Done {
                     code,
                     stdout: String::from_utf8_lossy(&bytes).into_owned(),
+                    stderr,
                     truncated,
                 })
             }

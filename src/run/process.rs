@@ -155,16 +155,93 @@ pub struct Ran {
 /// Runs the program. The output arrives in chunks on a reader thread, which
 /// may still be running after this returns if a grandchild holds the pipe, so
 /// `on_chunk` must be safe to call late.
-pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran {
+pub fn run(spec: &Spec, on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran {
+    run_inner::<_, fn(&[u8])>(spec, on_chunk, None)
+}
+
+/// Runs the program, delivering standard output and standard error to separate
+/// callbacks on independent reader threads (ignoring `spec.merge_stderr`).
+/// Like [`run`], callbacks may still be called late if a grandchild holds a pipe.
+pub fn run_with_stderr(
+    spec: &Spec,
+    on_stdout: impl FnMut(&[u8]) + Send + 'static,
+    on_stderr: impl FnMut(&[u8]) + Send + 'static,
+) -> Ran {
+    run_inner(spec, on_stdout, Some(on_stderr))
+}
+
+struct PipeDrain {
+    finished: mpsc::Receiver<()>,
+    clock: Instant,
+    waiting: Arc<AtomicU64>,
+}
+
+impl PipeDrain {
+    fn spawn(
+        mut reader: std::io::PipeReader,
+        mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
+    ) -> Self {
+        let (done, finished) = mpsc::channel();
+        // When the reader began to wait for more (milliseconds since `clock`, plus one), or 0
+        // while it is busy. A reader that waits and gets nothing has read all that was written.
+        let clock = Instant::now();
+        let waiting = Arc::new(AtomicU64::new(0));
+        let marker = waiting.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                marker.store(clock.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
+                let read = reader.read(&mut buffer);
+                marker.store(0, Ordering::SeqCst);
+                match read {
+                    Ok(0) => break,
+                    Ok(n) => on_chunk(&buffer[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = done.send(());
+        });
+        Self {
+            finished,
+            clock,
+            waiting,
+        }
+    }
+
+    fn drain(&self, limit: Instant, idle: Duration) -> bool {
+        loop {
+            match self.finished.recv_timeout(Duration::from_millis(25)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                _ => return true,
+            }
+            let since = self.waiting.load(Ordering::SeqCst);
+            let now = self.clock.elapsed().as_millis() as u64 + 1;
+            if since != 0 && now.saturating_sub(since) >= idle.as_millis() as u64 {
+                return true;
+            }
+            if Instant::now() >= limit {
+                return false;
+            }
+        }
+    }
+}
+
+fn run_inner<F, G>(spec: &Spec, on_stdout: F, on_stderr: Option<G>) -> Ran
+where
+    F: FnMut(&[u8]) + Send + 'static,
+    G: FnMut(&[u8]) + Send + 'static,
+{
     let ended = |end| Ran { end, drained: true };
     if let Some(reason) = (spec.stop)() {
         return ended(End::Stopped(reason));
     }
+    let capture_stderr = on_stderr.is_some();
     // A program that was just installed or updated can be held for a moment by a
     // scanner or the updater. That is worth a few tries, and nothing else is.
     let mut tries = 0;
-    let (mut child, mut reader) = loop {
-        match start(spec) {
+    let (mut child, stdout_reader, stderr_reader) = loop {
+        match start_pipes(spec, capture_stderr) {
             Ok(started) => break started,
             Err(e) if tries < 20 && transient(&e) && (spec.stop)().is_none() => {
                 tries += 1;
@@ -179,27 +256,10 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
             let _ = stdin.write_all(text.as_bytes());
         });
     }
-    let (done, finished) = mpsc::channel();
-    // When the reader began to wait for more (milliseconds since `clock`, plus one), or 0 while
-    // it is busy. A reader that waits and gets nothing has read all that was written.
-    let clock = Instant::now();
-    let waiting = Arc::new(AtomicU64::new(0));
-    let marker = waiting.clone();
-    std::thread::spawn(move || {
-        let mut buffer = [0u8; 16 * 1024];
-        loop {
-            marker.store(clock.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
-            let read = reader.read(&mut buffer);
-            marker.store(0, Ordering::SeqCst);
-            match read {
-                Ok(0) => break,
-                Ok(n) => on_chunk(&buffer[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        let _ = done.send(());
-    });
+    let stdout_drain = PipeDrain::spawn(stdout_reader, on_stdout);
+    let stderr_drain = stderr_reader
+        .zip(on_stderr)
+        .map(|(reader, on_err)| PipeDrain::spawn(reader, on_err));
 
     let deadline = spec.timeout.map(|timeout| Instant::now() + timeout);
     let end = loop {
@@ -241,20 +301,10 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
         _ => Duration::from_millis(500),
     };
     let limit = Instant::now() + wait;
-    let drained = loop {
-        match finished.recv_timeout(Duration::from_millis(25)) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            _ => break true,
-        }
-        let since = waiting.load(Ordering::SeqCst);
-        let now = clock.elapsed().as_millis() as u64 + 1;
-        if since != 0 && now.saturating_sub(since) >= idle.as_millis() as u64 {
-            break true;
-        }
-        if Instant::now() >= limit {
-            break false;
-        }
-    };
+    let mut drained = stdout_drain.drain(limit, idle);
+    if let Some(stderr_drain) = stderr_drain {
+        drained &= stderr_drain.drain(limit, idle);
+    }
     Ran { end, drained }
 }
 
@@ -362,26 +412,40 @@ impl Drop for Live {
     }
 }
 
-/// Starts the program, with the read end of the pipe its output goes into.
-fn start(spec: &Spec) -> std::io::Result<(std::process::Child, std::io::PipeReader)> {
-    let (reader, writer) = std::io::pipe()?;
+/// Starts the program, with the read end(s) of the pipe(s) its output goes into.
+fn start_pipes(
+    spec: &Spec,
+    capture_stderr: bool,
+) -> std::io::Result<(
+    std::process::Child,
+    std::io::PipeReader,
+    Option<std::io::PipeReader>,
+)> {
+    let (stdout_reader, stdout_writer) = std::io::pipe()?;
     let mut process = command(spec.program, spec.args, spec.dir, spec.env);
     process.stdin(if spec.input.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     });
-    process.stdout(writer.try_clone()?);
-    process.stderr(if spec.merge_stderr {
-        Stdio::from(writer)
+    let stderr_reader = if capture_stderr {
+        let (err_reader, err_writer) = std::io::pipe()?;
+        process.stdout(Stdio::from(stdout_writer));
+        process.stderr(Stdio::from(err_writer));
+        Some(err_reader)
+    } else if spec.merge_stderr {
+        process.stdout(stdout_writer.try_clone()?);
+        process.stderr(Stdio::from(stdout_writer));
+        None
     } else {
-        drop(writer);
-        Stdio::null()
-    });
+        process.stdout(Stdio::from(stdout_writer));
+        process.stderr(Stdio::null());
+        None
+    };
     let child = spawn_quiet(&mut process)?;
-    // Our copies of the write end go with the command, or the reader never sees the end.
+    // Our copies of the write ends go with the command, or the readers never see the end.
     drop(process);
-    Ok((child, reader))
+    Ok((child, stdout_reader, stderr_reader))
 }
 
 /// Starts `process`. On Windows, suppresses OS critical-error dialogs on the calling

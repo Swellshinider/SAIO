@@ -246,9 +246,13 @@ pub enum Merged {
 /// Outcome of polling GitHub CI checks on a pull request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrChecksStatus {
+    /// The pull request exists, but GitHub has not reported any check runs yet.
+    NoChecks,
     Pending,
     Passed,
-    Failed { summary: String },
+    Failed {
+        summary: String,
+    },
 }
 
 /// Outcome of safely fast-forwarding the local base branch after a PR merge.

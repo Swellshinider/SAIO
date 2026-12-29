@@ -459,7 +459,9 @@ after. A node that starts again starts without them.
     with the **merge method** (`merge_method`: `merge`, the default, `squash` or `rebase`);
     **wait for CI** (`wait_for_ci`), polling `gh pr checks` every `ci_poll_seconds` (default 30,
     max 3600) up to `ci_timeout_minutes` (max 1440; unset, the wait lasts until the checks finish or the
-    run is cancelled, and a flow document without the key waits 30); **update base branch**
+    run is cancelled, and a flow document without the key waits 30); when a newly opened pull request
+    reports no checks yet, polling waits up to 60 seconds (capped by `ci_timeout_minutes`) for the
+    first check to appear before failing with `ci_check_failed`; **update base branch**
     (`update_base_branch`), fast-forwarding the local `base_branch` from the remote after a
     merge when it is clean and not diverged; **force push** (`force_push`); and the expiry of
     its approvals (`expiry_hours`).

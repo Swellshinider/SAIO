@@ -473,7 +473,8 @@ lists the runs; a run is followed and controlled [in its conversation](#followin
   `Running`, `Paused`), **Start** / **Resume** or **Pause**, **Check now** and **Configure**. With
   no workflow chosen the sentence asks for one, and **Start** and **Check now** are disabled. When
   paused (including on project reopen, run failure, cancellation or pending approval), a warning
-  says why, alongside any other recorded error. **Configure** opens the **Task automation** form:
+  says why, alongside any other recorded error; a pause caused by a pending approval clears
+  automatically once the run resumes or succeeds. **Configure** opens the **Task automation** form:
   **Workflow**, **Interval (minutes)** (1 to 1440; a workflow with a **Task Picker** step shows
   the step's seconds instead), **How to choose the task** (**Highest priority (automatic)** or
   **Chosen by an AI agent** with an enabled **Picker agent** and optional **Picker instructions**),

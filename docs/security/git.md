@@ -91,7 +91,9 @@ Every one of them:
   `gh auth login`, which keeps the sign-in in `gh`'s own configuration. `GIT_TERMINAL_PROMPT=0`,
   an empty `GIT_ASKPASS` and `GH_PROMPT_DISABLED=1` mean no credential prompt. Standard
   input is null, except for a thread commit message or the body of `gh pr create`. Standard
-  error is dropped and standard output is read to a limit (where an answer depends on all of
+  error is dropped for `git` and read to an 8 KiB limit on a separate pipe for `gh` (so
+  `gh pr checks` can recognize when no checks have been reported yet without mixing stderr
+  into JSON output), standard output is read to a limit (where an answer depends on all of
   it, output beyond the limit is a failure, never a guess), and
   raw process output is never stored: events carry codes and numbers only, Git job details
   contain short sanitized codes or PR/branch notes, and Changes exposes only bounded,

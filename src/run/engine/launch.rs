@@ -424,23 +424,40 @@ pub(in crate::run) fn execute(
             poll_seconds,
             timeout_seconds,
         } => Outcome::CiWait((|| {
+            const NO_CHECKS_GRACE_SECONDS: u64 = 60;
             let started = Instant::now();
             let start_clock = backend.seconds();
+            let no_checks_limit = timeout_seconds.map_or(NO_CHECKS_GRACE_SECONDS, |max| {
+                max.min(NO_CHECKS_GRACE_SECONDS)
+            });
+            let mut saw_checks = false;
             loop {
                 if stopped() {
                     return Err("cancelled");
                 }
-                match vcs.pr_checks(&branch)? {
+                let no_checks = match vcs.pr_checks(&branch)? {
                     PrChecksStatus::Passed => return Ok(PrChecksStatus::Passed),
                     PrChecksStatus::Failed { summary } => {
                         return Ok(PrChecksStatus::Failed { summary });
                     }
-                    PrChecksStatus::Pending => {}
-                }
+                    PrChecksStatus::Pending => {
+                        saw_checks = true;
+                        false
+                    }
+                    PrChecksStatus::NoChecks => {
+                        if saw_checks {
+                            return Err("ci_check_failed");
+                        }
+                        true
+                    }
+                };
                 let elapsed = started
                     .elapsed()
                     .as_secs()
                     .max(backend.seconds().saturating_sub(start_clock));
+                if no_checks && elapsed >= no_checks_limit {
+                    return Err("ci_check_failed");
+                }
                 if timeout_seconds.is_some_and(|max| elapsed >= max) {
                     return Err("ci_timeout");
                 }
@@ -448,7 +465,12 @@ pub(in crate::run) fn execute(
                     thread::yield_now();
                     continue;
                 }
-                let remaining = timeout_seconds.map_or(u64::MAX, |max| max.saturating_sub(elapsed));
+                let limit = if no_checks {
+                    Some(no_checks_limit)
+                } else {
+                    timeout_seconds
+                };
+                let remaining = limit.map_or(u64::MAX, |max| max.saturating_sub(elapsed));
                 let wait = Duration::from_secs(u64::from(poll_seconds).min(remaining));
                 let wake = Instant::now() + wait;
                 while Instant::now() < wake {
@@ -456,7 +478,10 @@ pub(in crate::run) fn execute(
                         return Err("cancelled");
                     }
                     let waited = backend.seconds().saturating_sub(start_clock);
-                    if timeout_seconds.is_some_and(|max| waited >= max) {
+                    if no_checks && waited >= no_checks_limit {
+                        break;
+                    }
+                    if !no_checks && timeout_seconds.is_some_and(|max| waited >= max) {
                         return Err("ci_timeout");
                     }
                     let slice = wake

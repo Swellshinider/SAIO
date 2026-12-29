@@ -79,6 +79,7 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// What a start of a run waits for Git, so the caller is not held for minutes.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LIMIT: u64 = 64 * 1024;
+const STDERR_LIMIT: usize = 8 * 1024;
 /// Untracked files whose added lines are counted in `changes`, one Git process each.
 const UNTRACKED_STAT_LIMIT: usize = 32;
 const MAX_WORKTREE_POINTER: u64 = 32 * 1024;
@@ -166,6 +167,8 @@ const INHERIT_GH: &[&str] = &["GH_HOST", "GH_CONFIG_DIR"];
 struct Done {
     code: Option<i32>,
     stdout: String,
+    /// Bounded standard error, captured for `gh` calls.
+    stderr: String,
     /// There was more output than was kept.
     truncated: bool,
 }
