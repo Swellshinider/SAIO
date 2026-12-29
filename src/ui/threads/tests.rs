@@ -63,6 +63,7 @@ fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
         model_policy: ModelPolicy {
             provider: "claude-code".into(),
             model: "sonnet".into(),
+            effort: ReasoningEffort::Default,
             fallbacks: vec![],
         },
         instructions: Instructions {

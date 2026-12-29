@@ -489,6 +489,7 @@ mod tests {
             model_policy: ModelPolicy {
                 provider: "claude-code".into(),
                 model: "sonnet".into(),
+                effort: crate::model::ReasoningEffort::Default,
                 fallbacks: vec![],
             },
             instructions: Instructions {

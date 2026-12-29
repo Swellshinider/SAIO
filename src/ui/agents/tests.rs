@@ -21,6 +21,7 @@ fn sample() -> AgentInput {
 #[test]
 fn form_round_trips_the_input() {
     let mut input = sample();
+    input.model_policy.effort = ReasoningEffort::High;
     input.permissions.writable_roots = vec!["C:/cache".into(), "/tmp/x".into()];
     input.permissions.git.pull_request = true;
     input.permissions.guarded_shell = true;
@@ -29,6 +30,39 @@ fn form_round_trips_the_input() {
     input.instruction_ids = vec!["instruction-assigned".into()];
     input.excluded_instruction_ids = vec!["instruction-global".into()];
     assert_eq!(Form::from_input(&input).to_input(), input);
+}
+
+#[test]
+fn effort_adjusts_when_changing_provider_or_model() {
+    let list = providers::catalog();
+    // Default stays Default.
+    assert_eq!(
+        form::effort_after_model_change_in(&list, "claude-code", "opus", ReasoningEffort::Default),
+        ReasoningEffort::Default
+    );
+    // Max on Claude maps to XHigh on Codex and Antigravity Neon.
+    assert_eq!(
+        form::effort_after_model_change_in(&list, "codex", "default", ReasoningEffort::Max),
+        ReasoningEffort::XHigh
+    );
+    assert_eq!(
+        form::effort_after_model_change_in(
+            &list,
+            "antigravity",
+            "gemini-4-neon",
+            ReasoningEffort::Max
+        ),
+        ReasoningEffort::XHigh
+    );
+    // Switching to Haiku or a local server resets effort to Default.
+    assert_eq!(
+        form::effort_after_model_change_in(&list, "claude-code", "haiku", ReasoningEffort::High),
+        ReasoningEffort::Default
+    );
+    assert_eq!(
+        form::effort_after_model_change_in(&list, "llama-cpp", "qwen3", ReasoningEffort::High),
+        ReasoningEffort::Default
+    );
 }
 
 #[test]
@@ -430,6 +464,84 @@ fn assert_profile_layout(cx: &mut TestAppContext, editing: bool) {
             "{name:?}"
         );
     }
+
+    visual.update(|window, cx| {
+        window.remove_window();
+        app.update(cx, |app, _| app.app_store = None);
+    });
+}
+
+#[gpui_kit::test]
+fn detail_delete_requires_confirmation_and_removes_agent(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("agent-delete-modal");
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let store = Store::open_app(&app_db).unwrap();
+    let mut input = sample();
+    input.name = "Disposable Agent".into();
+    input.model_policy.effort = ReasoningEffort::High;
+    let agent = store.create_agent(input).unwrap();
+    let fake = Scripted::shared();
+    let factory: BackendFactory = Arc::new(move |_| fake.clone());
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            dir.0.clone(),
+            None,
+            Locale::English,
+            Registry::default(),
+            factory,
+            app_db,
+            cx,
+        )
+    });
+    let (_, visual) = cx.add_window_view(|window, cx| Root::new(app.clone(), window, cx));
+    visual.simulate_resize(size(gpui_kit::px(1_400.0), gpui_kit::px(900.0)));
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_agents_hub(AgentsHubTab::Agents, cx);
+            app.agents_ui.view = View::Detail(agent.id.clone());
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+
+    // Clicking the delete button opens the confirmation modal.
+    let del_btn = visual.debug_bounds("agent-delete").expect("agent-delete");
+    visual.simulate_click(del_btn.center(), gpui_kit::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("agent-delete-confirm").is_some());
+
+    // Cancelling leaves the agent intact.
+    let cancel_btn = visual
+        .debug_bounds("agent-delete-cancel")
+        .expect("agent-delete-cancel");
+    visual.simulate_click(cancel_btn.center(), gpui_kit::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("agent-delete-confirm").is_none());
+    assert!(store.agent(&agent.id).is_ok());
+
+    // Re-open modal and confirm deletion.
+    let del_btn = visual.debug_bounds("agent-delete").expect("agent-delete");
+    visual.simulate_click(del_btn.center(), gpui_kit::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let confirm_btn = visual
+        .debug_bounds("agent-delete-confirm")
+        .expect("agent-delete-confirm");
+    visual.simulate_click(confirm_btn.center(), gpui_kit::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert_eq!(store.agent(&agent.id), Err(Error::NotFound));
+    app.read_with(visual, |app, _| {
+        assert!(matches!(app.agents_ui.view, View::List));
+        assert!(app.agents_ui.confirm_delete.is_none());
+    });
 
     visual.update(|window, cx| {
         window.remove_window();

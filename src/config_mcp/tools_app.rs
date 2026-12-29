@@ -56,7 +56,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool_def(
             "saio_list_providers",
-            "List configured SAIO providers (native clients and local servers), their status, and available models.",
+            "List configured SAIO providers (native clients and local servers), their status, available models, and per-model supported reasoning effort levels.",
             schema(json!({}), &[]),
         ),
         tool_def(
@@ -112,9 +112,14 @@ pub(super) fn definitions() -> Vec<Value> {
                     "name": {"type": "string"},
                     "description": {"type": "string"},
                     "role": {"type": "string"},
-                    "model_policy": {"type": "object"},
+                    "model_policy": {"type": "object", "description": "{ provider, model, effort, fallbacks }"},
                     "provider": {"type": "string"},
                     "model": {"type": "string"},
+                    "effort": {
+                        "type": "string",
+                        "enum": ["default", "low", "medium", "high", "xhigh", "max"],
+                        "description": "Reasoning effort for models that support it (use \"default\" to let the client decide)."
+                    },
                     "fallbacks": {"type": "array", "items": {"type": "string"}},
                     "instructions": {"type": "object"},
                     "custom_instructions": {"type": "string"},
@@ -139,6 +144,11 @@ pub(super) fn definitions() -> Vec<Value> {
                 }),
                 &["id", "enabled"],
             ),
+        ),
+        tool_def(
+            "saio_delete_agent",
+            "Delete an app-wide agent profile by id. Past runs keep their own snapshots; returns any workflows referencing the deleted agent.",
+            schema(json!({"id": {"type": "string"}}), &["id"]),
         ),
         tool_def(
             "saio_list_skills",
@@ -245,6 +255,7 @@ pub(super) fn call(ctx: &Context<'_>, name: &str, args: &Value) -> Option<Result
         "saio_get_agent" => get_agent(ctx, args),
         "saio_save_agent" => save_agent(ctx, args),
         "saio_set_agent_enabled" => set_agent_enabled(ctx, args),
+        "saio_delete_agent" => delete_agent(ctx, args),
         "saio_list_skills" => list_skills(ctx),
         "saio_save_skill" => save_skill(ctx, args),
         "saio_set_skill_enabled" => set_skill_enabled(ctx, args),
@@ -334,7 +345,8 @@ fn overview(ctx: &Context<'_>) -> Result<Value> {
         "roles": roles.iter().map(|r| json!({"id": r.id, "name": r.name})).collect::<Vec<_>>(),
         "agents": agents.iter().map(|a| json!({
             "id": a.id, "name": a.name, "role": a.role, "enabled": a.enabled,
-            "provider": a.model_policy.provider, "model": a.model_policy.model
+            "provider": a.model_policy.provider, "model": a.model_policy.model,
+            "effort": a.model_policy.effort.key()
         })).collect::<Vec<_>>(),
         "workflows": flows.iter().map(|f| json!({
             "id": f.id, "name": f.name, "version": f.version, "nodes": f.nodes.len()
@@ -392,6 +404,17 @@ fn list_providers(ctx: &Context<'_>) -> Result<Value> {
     let items: Vec<Value> = list
         .iter()
         .map(|p| {
+            let models: Vec<Value> = providers::provider_models(&list, &p.id)
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "display_name": m.display_name,
+                        "supported_efforts": m.supported_efforts.iter().map(|e| e.key()).collect::<Vec<_>>(),
+                        "default_effort": m.default_effort.map(ReasoningEffort::key),
+                    })
+                })
+                .collect();
             json!({
                 "id": p.id,
                 "name": p.name,
@@ -401,6 +424,7 @@ fn list_providers(ctx: &Context<'_>) -> Result<Value> {
                 "version": p.version,
                 "endpoint": p.endpoint,
                 "available_models": providers::model_names(&list, &p.id),
+                "models": models,
                 "last_checked_at": p.last_checked_at,
             })
         })
@@ -460,6 +484,7 @@ fn list_agents(ctx: &Context<'_>) -> Result<Value> {
                 "version": a.version,
                 "provider": a.model_policy.provider,
                 "model": a.model_policy.model,
+                "effort": a.model_policy.effort.key(),
                 "output_schema": a.output_schema,
             })
         })
@@ -493,6 +518,7 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
             model_policy: ModelPolicy {
                 provider: default_provider,
                 model: default_model,
+                effort: ReasoningEffort::Default,
                 fallbacks: Vec::new(),
             },
             instructions: Instructions {
@@ -521,6 +547,13 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
             input.instructions.preset = v.to_lowercase();
         }
     }
+    let prev_provider = input.model_policy.provider.clone();
+    let prev_model = input.model_policy.model.clone();
+    let explicit_effort = args.get("effort").is_some()
+        || args
+            .get("model_policy")
+            .and_then(|v| v.get("effort"))
+            .is_some();
     if let Some(mp) = parse_json_field::<ModelPolicy>(args, "model_policy", "model_required")? {
         input.model_policy = mp;
     }
@@ -529,6 +562,29 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
     }
     if let Some(v) = opt_str(args, "model") {
         input.model_policy.model = v.to_owned();
+    }
+    if let Some(raw) = args.get("effort") {
+        let Some(text) = raw.as_str() else {
+            return Err(Error::Validation("effort_invalid"));
+        };
+        input.model_policy.effort = parse_effort_arg(text)?;
+    }
+    if !explicit_effort
+        && (input.model_policy.provider != prev_provider || input.model_policy.model != prev_model)
+        && input.model_policy.effort != ReasoningEffort::Default
+    {
+        let provider_list = app.providers().unwrap_or_default();
+        input.model_policy.effort = if providers::is_local(&input.model_policy.provider) {
+            ReasoningEffort::Default
+        } else {
+            providers::find_model(
+                &provider_list,
+                &input.model_policy.provider,
+                &input.model_policy.model,
+            )
+            .and_then(|m| m.effective_effort(Some(input.model_policy.effort)))
+            .unwrap_or(ReasoningEffort::Default)
+        };
     }
     if let Some(v) = opt_str_vec(args, "fallbacks")? {
         input.model_policy.fallbacks = v;
@@ -570,11 +626,40 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
     Ok(serde_json::to_value(saved)?)
 }
 
+fn parse_effort_arg(raw: &str) -> Result<ReasoningEffort> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return Ok(ReasoningEffort::Default);
+    }
+    ReasoningEffort::from_wire(trimmed).ok_or(Error::Validation("effort_invalid"))
+}
+
 fn set_agent_enabled(ctx: &Context<'_>, args: &Value) -> Result<Value> {
     let id = req_str(args, "id", "name_required")?;
     let enabled = opt_bool(args, "enabled").ok_or(Error::Validation("policy_invalid"))?;
     let saved = ctx.open_app_store()?.set_agent_enabled(id, enabled)?;
     Ok(serde_json::to_value(saved)?)
+}
+
+fn delete_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
+    let id = req_str(args, "id", "name_required")?;
+    let app = ctx.open_app_store()?;
+    let affected_workflows: Vec<Value> = app
+        .flows()?
+        .into_iter()
+        .filter(|flow| {
+            flow.nodes.iter().any(|n| {
+                n.profile_id.as_deref() == Some(id)
+                    || n.config.conflict_profile_id.as_deref() == Some(id)
+            })
+        })
+        .map(|flow| json!({"id": flow.id, "name": flow.name}))
+        .collect();
+    app.delete_agent(id)?;
+    Ok(json!({
+        "deleted": id,
+        "affected_workflows": affected_workflows,
+    }))
 }
 
 fn list_skills(ctx: &Context<'_>) -> Result<Value> {

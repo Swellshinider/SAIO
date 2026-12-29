@@ -178,9 +178,12 @@ impl Default for AgentLimits {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ModelPolicy {
-    /// Provider id (`claude-code`, `codex`, `antigravity`).
+    /// Provider id (`claude-code`, `codex`, `antigravity`, `llama-cpp`, `lm-studio`).
     pub provider: String,
     pub model: String,
+    /// Reasoning effort for models that support it (`Default` lets the client decide).
+    #[serde(default)]
+    pub effort: ReasoningEffort,
     pub fallbacks: Vec<String>,
 }
 

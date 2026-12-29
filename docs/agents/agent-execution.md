@@ -36,8 +36,9 @@ action in its report for the operator instead.
 Headless print mode with streamed JSON output (`-p --output-format stream-json --verbose`), the
 exact tools of the profile (`--tools`), `acceptEdits` for a profile that may write and `dontAsk`
 for the rest, `--permission-prompts none` so nothing waits for an answer that no one can give
-(an agent that may [ask](runner.md#questions) does so in its report), and the remaining run
-budget as `--max-budget-usd`. The rules (allow and deny) and the permission mode go in a
+(an agent that may [ask](runner.md#questions) does so in its report), `--effort <level>` when
+the profile selects a non-default reasoning effort on a non-local provider, and the remaining
+run budget as `--max-budget-usd`. The rules (allow and deny) and the permission mode go in a
 settings file SAIO writes, so no rule text is on the command line.
 
 No settings source is read besides it: `--setting-sources=` with an empty value excludes the
@@ -68,7 +69,8 @@ only rules it built from checked text.
 ## Codex
 
 `exec --json` with `--sandbox read-only` or `workspace-write`, `approval_policy=never`, the
-network and web search from the network mode, and neither the user's configuration (so its MCP
+network and web search from the network mode, `-c model_reasoning_effort=<level>` when the
+profile selects a non-default reasoning effort, and neither the user's configuration (so its MCP
 servers) nor the repository's rules loaded (`--ignore-user-config`, `--ignore-rules`), unless
 the profile loads the user's client configuration, which drops both flags. The sign-in is
 still found through `CODEX_HOME`.
@@ -103,7 +105,9 @@ asks it to.
 ## Antigravity
 
 `agy` 1.5, started with `--gemini_dir=<folder> --input-format stream-json
---output-format stream-json`, `--model` unless the model is `default`, and `--json-schema` with
+--output-format stream-json`, `--model` unless the model is `default` (resolving grouped
+effort-suffixed models such as `gemini-4-neon` with the profile's reasoning effort to their
+native variant ID such as `gemini-4-neon-high`), and `--json-schema` with
 the report's schema file. The prompt is one JSON line on standard input.
 
 The folder, `.saio/runs/<run>/<node>-<instance>.agy/`, takes the place of `~/.gemini`, so the

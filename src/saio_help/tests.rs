@@ -3,7 +3,8 @@ use std::path::Path;
 use crate::app::{AgentsHubTab, GlobalView, Tab};
 use crate::model::{
     ChatMode, Escalation, ExecutionLocation, FileOutputPolicy, MergeMethod, NetworkMode, NodeKind,
-    PermissionMode, Priority, Project, ProviderKind, SkillActivation, TaskStatus, TriggerSpec,
+    PermissionMode, Priority, Project, ProviderKind, ReasoningEffort, SkillActivation, TaskStatus,
+    TriggerSpec,
 };
 use crate::project::{Registry, ThemePreference};
 use crate::run::redact::Redactor;
@@ -229,6 +230,14 @@ fn anti_drift_merge_methods_and_file_output_policies_documented() {
             FileOutputPolicy::AwaitDiffReview => "`AwaitDiffReview`",
         };
         assert_guide_mentions(&format!("FileOutputPolicy::{policy:?}"), keyword);
+    }
+}
+
+#[test]
+fn anti_drift_reasoning_efforts_documented() {
+    for effort in ReasoningEffort::ALL {
+        let keyword = format!("`{}`", effort.key());
+        assert_guide_mentions(&format!("ReasoningEffort::{effort:?}"), &keyword);
     }
 }
 

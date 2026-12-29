@@ -192,6 +192,7 @@
   "error.role_name_taken": "A role with that name already exists.",
   "error.model_required": "Choose a provider and a model.",
   "error.model_invalid": "Choose a model from the available list for the selected provider.",
+  "error.effort_invalid": "Choose a reasoning effort supported by the selected model.",
   "error.limits_invalid": "Limits must be at least 1.",
   "error.flow_invalid": "Fix the flow errors before saving.",
   "error.budget_invalid": "Check the budget values.",

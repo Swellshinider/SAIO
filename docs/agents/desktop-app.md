@@ -192,9 +192,12 @@ In progress or Blocked.
 
 Global profiles managed under **Agents → Agents** (`<config_dir>/saio.db`), with role (chosen
 from the global Roles catalog), provider, model (selected strictly from a combobox of available
-catalog models for the chosen provider, plus optional fallback model checkboxes), instructions,
-permissions and limits, listed as cards. Switching providers automatically updates the selected
-model to the first available model for that provider and filters fallbacks accordingly.
+catalog models for the chosen provider), reasoning effort (when supported by the selected model,
+defaulting to the client's default and otherwise offering the model's supported effort levels),
+optional fallback model checkboxes, instructions, permissions and limits, listed as cards.
+Switching providers automatically updates the selected model to the first available model for
+that provider, adjusts or resets effort to match the new model's capabilities, and filters
+fallbacks accordingly.
 The editor and read-only detail place **Identity** and **Model policy** in equal-height
 columns in a wide window and stack them in a narrow window. Below them, full-width sections
 show **Permissions** with its limits, **Custom instructions**, **Instructions** with the
@@ -203,7 +206,9 @@ The estimate includes profile instructions, reusable instructions, and skills. I
 bar compare that total with the configured reference context window. Each reusable instruction
 and skill shows its own token estimate beside its name. The description is for the operator's
 reference. Saving a change creates a version, and the detail view lists versions below the
-profile. A profile can be disabled or duplicated.
+profile. A profile can be disabled, duplicated, or deleted (from the detail header or the card's
+hover delete button, always through a confirmation modal that warns if any workflow references
+the agent; past and active runs keep their own snapshots).
 When editing or duplicating a profile with an instruction preset that differs from its role
 name, that preset text appears at the top of **Custom instructions**. The editor saves the
 selected role name as the preset. Opening the app store moves every such preset into the

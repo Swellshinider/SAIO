@@ -340,18 +340,47 @@ pub fn find_model(list: &[Provider], provider_id: &str, model_id: &str) -> Optio
 /// Resolves `(native_model_id, effort_encoded_in_model)` for launching a client session.
 /// When a grouped Antigravity model resolves to an effort-suffixed variant ID, the second
 /// return value is `true` so callers do not also send a conflicting effort config option.
+/// Preserves an effort-suffixed model ID when `effort` is `Default`.
 pub fn resolve_native_model(
     list: &[Provider],
     provider_id: &str,
     model_id: &str,
     effort: ReasoningEffort,
 ) -> (String, bool) {
-    if let Some(meta) = find_model(list, provider_id, model_id)
+    let trimmed = model_id.trim();
+    if let Some(meta) = find_model(list, provider_id, trimmed)
         && !meta.effort_models.is_empty()
     {
+        if effort == ReasoningEffort::Default && crate::run::models::has_effort_suffix(trimmed) {
+            return (trimmed.to_owned(), true);
+        }
         return (meta.resolve_model_id(effort).to_owned(), true);
     }
-    (model_id.trim().to_owned(), false)
+    (trimmed.to_owned(), false)
+}
+
+/// Resolves `profile.model_policy` against `list` before launching a non-interactive client job
+/// (workflow step, task picker, conflict resolver, or publish-text writer). Grouped effort-suffixed
+/// models expand to their native variant ID with `effort = Default`; local servers clear `effort`.
+pub fn resolve_profile_execution(list: &[Provider], profile: &mut crate::model::AgentProfile) {
+    let provider = profile.model_policy.provider.clone();
+    if is_local(&provider) {
+        profile.model_policy.effort = ReasoningEffort::Default;
+        return;
+    }
+    let model = profile.model_policy.model.clone();
+    let effort = profile.model_policy.effort;
+    let (resolved_model, effort_in_model) = resolve_native_model(list, &provider, &model, effort);
+    profile.model_policy.model = resolved_model;
+    if effort_in_model {
+        profile.model_policy.effort = ReasoningEffort::Default;
+    } else if effort != ReasoningEffort::Default
+        && let Some(meta) = find_model(list, &provider, &model)
+    {
+        profile.model_policy.effort = meta
+            .effective_effort(Some(effort))
+            .unwrap_or(ReasoningEffort::Default);
+    }
 }
 
 /// The model ids to offer for `provider_id`: what a local server listed at its last check,
@@ -792,6 +821,56 @@ mod tests {
         assert_eq!(active[1].models.len(), 1);
         assert_eq!(active[1].models[0].id, "gpt-5.4");
         assert!(is_known_model_in(&list, "codex", "gpt-5.4"));
+    }
+
+    #[test]
+    fn resolve_native_model_preserves_effort_suffix_and_expands_grouped_efforts() {
+        let list = catalog();
+        // An effort-suffixed model ID with Default effort stays as-is instead of downgrading.
+        assert_eq!(
+            resolve_native_model(
+                &list,
+                "antigravity",
+                "gemini-4-neon-high",
+                ReasoningEffort::Default
+            ),
+            ("gemini-4-neon-high".into(), true)
+        );
+        // Grouped base ID expands to the selected variant.
+        assert_eq!(
+            resolve_native_model(
+                &list,
+                "antigravity",
+                "gemini-4-neon",
+                ReasoningEffort::XHigh
+            ),
+            ("gemini-4-neon-xhigh".into(), true)
+        );
+        // Explicit effort overrides an effort-suffixed model ID too.
+        assert_eq!(
+            resolve_native_model(
+                &list,
+                "antigravity",
+                "gemini-4-neon-low",
+                ReasoningEffort::High
+            ),
+            ("gemini-4-neon-high".into(), true)
+        );
+        // Non-grouped provider keeps model ID and does not encode effort in model.
+        assert_eq!(
+            resolve_native_model(&list, "claude-code", "opus", ReasoningEffort::Max),
+            ("opus".into(), false)
+        );
+        // Non-grouped models whose names end in `-max` are not treated as effort-encoded.
+        assert_eq!(
+            resolve_native_model(
+                &list,
+                "codex",
+                "gpt-5.1-codex-max",
+                ReasoningEffort::Default
+            ),
+            ("gpt-5.1-codex-max".into(), false)
+        );
     }
 
     #[test]

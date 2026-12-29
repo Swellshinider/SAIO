@@ -96,11 +96,21 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+    #[serde(rename = "xhigh", alias = "x_high")]
     XHigh,
     Max,
 }
 
 impl ReasoningEffort {
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
     pub const fn key(self) -> &'static str {
         match self {
             Self::Default => "default",

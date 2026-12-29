@@ -496,7 +496,7 @@ impl Render for SaioApp {
                         AgentsHubTab::Roles => app.roles_ui.dismiss_confirm(),
                         AgentsHubTab::Skills => app.skills_ui.dismiss_confirm(),
                         AgentsHubTab::Instructions => app.instructions_ui.dismiss_confirm(),
-                        AgentsHubTab::Agents => {}
+                        AgentsHubTab::Agents => app.agents_ui.dismiss_confirm(),
                     }
                     cx.notify();
                 } else if app.global_view == GlobalView::Workflows {

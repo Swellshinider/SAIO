@@ -638,6 +638,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         model_policy: ModelPolicy {
             provider: "codex".into(),
             model: "default".into(),
+            effort: crate::model::ReasoningEffort::Default,
             fallbacks: vec![],
         },
         instructions: Instructions {

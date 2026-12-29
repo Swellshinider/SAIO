@@ -179,6 +179,7 @@
   "error.role_name_taken": "Ya existe un rol con ese nombre.",
   "error.model_required": "Elige un proveedor y un modelo.",
   "error.model_invalid": "Elige un modelo de la lista disponible para el proveedor seleccionado.",
+  "error.effort_invalid": "Elige un esfuerzo de razonamiento admitido por el modelo seleccionado.",
   "error.limits_invalid": "Los límites deben ser al menos 1.",
   "error.flow_invalid": "Corrige los errores del flujo antes de guardar.",
   "error.budget_invalid": "Revisa los valores del presupuesto.",

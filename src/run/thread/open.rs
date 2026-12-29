@@ -28,6 +28,7 @@ pub(crate) fn direct_chat_profile(
         model_policy: ModelPolicy {
             provider: provider_id.to_owned(),
             model: model.to_owned(),
+            effort: ReasoningEffort::Default,
             fallbacks: Vec::new(),
         },
         instructions: Instructions {

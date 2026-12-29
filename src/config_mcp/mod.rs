@@ -33,6 +33,7 @@ pub const TOOLS: &[&str] = &[
     "saio_get_agent",
     "saio_save_agent",
     "saio_set_agent_enabled",
+    "saio_delete_agent",
     "saio_list_skills",
     "saio_save_skill",
     "saio_set_skill_enabled",
@@ -81,7 +82,7 @@ pub const PROMPT_NOTE: &str = "You are in SAIO `/config` mode, configuring SAIO 
     relevant `saio_list_*` / `saio_get_*` tool) before making changes. Before creating or \
     updating a workflow, inspect `saio_get_workflow_schema` (or `saio_list_workflow_templates`) \
     and verify with `saio_validate_workflow` until there are zero errors. Confirm with the user \
-    in chat before destructive deletions (deleting workflows, roles, skills, instructions, \
+    in chat before destructive deletions (deleting workflows, agents, roles, skills, instructions, \
     triggers, destinations, or tasks). After applying changes, summarize clearly what you \
     changed and where the user can view or use it in SAIO.";
 

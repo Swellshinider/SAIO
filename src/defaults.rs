@@ -63,6 +63,7 @@ fn profile(
         model_policy: ModelPolicy {
             provider: provider.into(),
             model: model.into(),
+            effort: ReasoningEffort::Default,
             fallbacks: vec![],
         },
         instructions: Instructions {

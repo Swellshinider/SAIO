@@ -591,3 +591,64 @@ fn a_guarded_antigravity_shell_in_a_workflow_is_denied_destructive_commands() {
         assert!(settings.contains(&written), "{rule}: {settings}");
     }
 }
+
+#[test]
+fn reasoning_effort_is_passed_per_client_and_stays_shim_safe() {
+    use crate::model::ReasoningEffort;
+
+    // Claude Code: omitted on Default, passed as `--effort <level>` when set, omitted on local.
+    let default_claude = profile(|_| {});
+    let p = args(
+        Client::ClaudeCode,
+        &default_claude,
+        &ToolPolicy::default(),
+        false,
+    );
+    assert!(!p.args.contains(&"--effort".to_owned()));
+
+    let high_claude = profile(|i| i.model_policy.effort = ReasoningEffort::Max);
+    let p = args(
+        Client::ClaudeCode,
+        &high_claude,
+        &ToolPolicy::default(),
+        false,
+    );
+    assert_eq!(value(&p.args, "--effort"), Some("max"));
+    assert!(p.args.iter().all(|a| shim_safe(a)));
+
+    let mut local_claude = profile(|i| {
+        i.model_policy.provider = "llama-cpp".into();
+        i.model_policy.model = "qwen3-coder".into();
+    });
+    local_claude.model_policy.effort = ReasoningEffort::High;
+    let p = args(
+        Client::ClaudeCode,
+        &local_claude,
+        &ToolPolicy::default(),
+        false,
+    );
+    assert!(!p.args.contains(&"--effort".to_owned()));
+
+    // Codex: omitted on Default, passed as `-c model_reasoning_effort=<level>` when set.
+    let default_codex = codex(|_| {});
+    let p = args(Client::Codex, &default_codex, &open(), false);
+    assert!(
+        !p.args
+            .iter()
+            .any(|a| a.starts_with("model_reasoning_effort="))
+    );
+
+    let xhigh_codex = codex(|i| i.model_policy.effort = ReasoningEffort::XHigh);
+    let p = args(Client::Codex, &xhigh_codex, &open(), false);
+    assert!(p.args.contains(&"model_reasoning_effort=xhigh".to_owned()));
+    assert!(p.args.iter().all(|a| shim_safe(a)));
+
+    // Antigravity: grouped model resolves to effort-suffixed native model ID.
+    let agy_neon = agy(|i| {
+        i.model_policy.model = "gemini-4-neon".into();
+        i.model_policy.effort = ReasoningEffort::High;
+    });
+    let p = args(Client::Antigravity, &agy_neon, &open(), false);
+    assert_eq!(value(&p.args, "--model"), Some("gemini-4-neon-high"));
+    assert!(p.args.iter().all(|a| shim_safe(a)));
+}

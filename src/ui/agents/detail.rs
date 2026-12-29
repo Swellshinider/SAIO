@@ -7,6 +7,7 @@ use super::*;
 use crate::model::AgentProfile;
 use crate::skills::ResolvedSkills;
 use crate::theme::px;
+use gpui_kit::component::Icon;
 
 pub(super) fn render_detail(
     app: &mut SaioApp,
@@ -61,10 +62,26 @@ pub(super) fn render_detail(
     let next_enabled = !agent.enabled;
     let agent_for_dup = agent.clone();
     let agent_for_edit = agent.clone();
+    let agent_del_id = agent.id.clone();
+    let agent_del_name = agent.name.clone();
+    let danger = theme::tone_colors(Tone::Danger, cx).fg;
 
     let actions = h_flex()
         .items_center()
         .gap(px(8.0))
+        .child(
+            Button::new("agent-delete")
+                .debug_selector(|| "agent-delete".into())
+                .ghost()
+                .small()
+                .icon(Icon::new(theme::icon::TRASH).text_color(danger))
+                .tooltip(locale.text("common.delete").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.agents_ui.confirm_delete =
+                        Some((agent_del_id.clone(), agent_del_name.clone()));
+                    cx.notify();
+                })),
+        )
         .child(
             Button::new("agent-toggle")
                 .secondary()
@@ -159,6 +176,10 @@ pub(super) fn render_detail(
                 (
                     locale.text("agents.model"),
                     agent.model_policy.model.clone(),
+                ),
+                (
+                    locale.text("agents.effort"),
+                    effort_label(locale, agent.model_policy.effort),
                 ),
                 (
                     locale.text("agents.fallbacks"),

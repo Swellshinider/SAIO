@@ -407,6 +407,9 @@ pub fn prepare_or_enqueue(
             .filter(|p| profiles.iter().any(|a| a.model_policy.provider == p.id))
             .filter_map(|p| Some((p.id.clone(), p.endpoint.clone()?)))
             .collect();
+        for profile in &mut profiles {
+            providers::resolve_profile_execution(provider_list, profile);
+        }
         let run = Run {
             id,
             branch,
@@ -531,7 +534,7 @@ fn create_run_thread(
             provider_id: None,
             title: title.or_else(|| Some(run.display_title())),
             model_override: None,
-            effort: ReasoningEffort::default(),
+            effort: profile.model_policy.effort,
             location,
             task_id: run.task_id().map(str::to_owned),
             skill_overrides: ThreadSkillOverrides::default(),
