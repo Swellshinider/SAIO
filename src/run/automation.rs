@@ -854,7 +854,8 @@ impl AutomationWorker {
             }
         };
 
-        let hardened_profile = task_picker_profile(&profile);
+        let mut hardened_profile = task_picker_profile(&profile);
+        providers::resolve_profile_execution(&provider_list, &mut hardened_profile);
         let hardened_policy = task_picker_policy(&policy);
         if let Err(code) = agent::runnable(client, &hardened_profile, &hardened_policy) {
             self.fail_check(code, None, None);

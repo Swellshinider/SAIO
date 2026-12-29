@@ -31,6 +31,7 @@ fn make_profile(role: &str, assigned: &[&str], excluded: &[&str]) -> AgentProfil
         model_policy: ModelPolicy {
             provider: "claude-code".into(),
             model: "claude-sonnet-4-6".into(),
+            effort: crate::model::ReasoningEffort::Default,
             fallbacks: Vec::new(),
         },
         instructions: Instructions {

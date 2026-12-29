@@ -32,6 +32,7 @@ pub fn agent_input(name: &str, role: &str) -> AgentInput {
         model_policy: ModelPolicy {
             provider: "claude-code".into(),
             model: "sonnet".into(),
+            effort: ReasoningEffort::Default,
             fallbacks: vec![],
         },
         instructions: Instructions {
@@ -1233,4 +1234,79 @@ fn a_provider_stored_before_local_servers_still_loads() {
     let provider: Provider = serde_json::from_str(old).unwrap();
     assert_eq!(provider.endpoint, None);
     assert!(provider.models.is_empty());
+}
+
+#[test]
+fn agents_can_be_deleted_and_validate_reasoning_effort() {
+    let store = memory();
+
+    // Valid effort on Claude Code opus, and XHigh normalizes to Max for Claude.
+    let mut input = agent_input("Deep Planner", "planner");
+    input.model_policy.model = "opus".into();
+    input.model_policy.effort = ReasoningEffort::XHigh;
+    let saved = store.create_agent(input).unwrap();
+    assert_eq!(saved.model_policy.effort, ReasoningEffort::Max);
+    assert_eq!(saved.version, 1);
+
+    // Updating effort bumps the agent version.
+    let mut edit = AgentInput::from_profile(&saved);
+    edit.model_policy.effort = ReasoningEffort::Medium;
+    let updated = store.update_agent(&saved.id, edit).unwrap();
+    assert_eq!(updated.model_policy.effort, ReasoningEffort::Medium);
+    assert_eq!(updated.version, 2);
+
+    // Haiku does not support reasoning effort.
+    let mut bad_haiku = agent_input("Fast", "explorer");
+    bad_haiku.model_policy.model = "haiku".into();
+    bad_haiku.model_policy.effort = ReasoningEffort::High;
+    assert_eq!(
+        store.create_agent(bad_haiku),
+        Err(Error::Validation("effort_invalid"))
+    );
+
+    // Local server rejects non-default effort.
+    let mut bad_local = agent_input("Local", "worker");
+    bad_local.model_policy.provider = "llama-cpp".into();
+    bad_local.model_policy.model = "qwen3-coder".into();
+    bad_local.model_policy.effort = ReasoningEffort::Low;
+    assert_eq!(
+        store.create_agent(bad_local),
+        Err(Error::Validation("effort_invalid"))
+    );
+
+    // Codex normalizes Max -> XHigh.
+    let mut codex = agent_input("Codex Worker", "worker");
+    codex.model_policy.provider = "codex".into();
+    codex.model_policy.model = "default".into();
+    codex.model_policy.effort = ReasoningEffort::Max;
+    let codex_saved = store.create_agent(codex).unwrap();
+    assert_eq!(codex_saved.model_policy.effort, ReasoningEffort::XHigh);
+
+    // Antigravity carbon supports Low/Medium/High, not XHigh.
+    let mut bad_carbon = agent_input("Carbon", "worker");
+    bad_carbon.model_policy.provider = "antigravity".into();
+    bad_carbon.model_policy.model = "gemini-4-carbon".into();
+    bad_carbon.model_policy.effort = ReasoningEffort::XHigh;
+    assert_eq!(
+        store.create_agent(bad_carbon),
+        Err(Error::Validation("effort_invalid"))
+    );
+
+    // Profile-backed thread inherits profile effort when input effort is Default.
+    let thread = store
+        .build_thread_with_profile(
+            "th-1".into(),
+            ThreadCreate {
+                profile_id: updated.id.clone(),
+                ..ThreadCreate::default()
+            },
+            &updated,
+        )
+        .unwrap();
+    assert_eq!(thread.effort, ReasoningEffort::Medium);
+
+    // Deleting an agent removes it and returns NotFound if repeated.
+    store.delete_agent(&saved.id).unwrap();
+    assert_eq!(store.agent(&saved.id), Err(Error::NotFound));
+    assert_eq!(store.delete_agent(&saved.id), Err(Error::NotFound));
 }

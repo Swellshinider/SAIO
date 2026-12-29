@@ -25,6 +25,23 @@ pub(super) fn model_after_provider_change_in(
     )
 }
 
+/// Adjusts `current` effort when switching to `(provider_id, model_id)`: preserves `Default`,
+/// clears effort for models/providers that do not support it, and maps supported levels via
+/// `ProviderModel::effective_effort`.
+pub(super) fn effort_after_model_change_in(
+    providers: &[Provider],
+    provider_id: &str,
+    model_id: &str,
+    current: ReasoningEffort,
+) -> ReasoningEffort {
+    if current == ReasoningEffort::Default || providers::is_local(provider_id) {
+        return ReasoningEffort::Default;
+    }
+    providers::find_model(providers, provider_id, model_id)
+        .and_then(|meta| meta.effective_effort(Some(current)))
+        .unwrap_or(ReasoningEffort::Default)
+}
+
 #[cfg(test)]
 pub(super) fn model_after_provider_change(
     old_provider: &str,
@@ -178,6 +195,7 @@ pub(super) fn render_form(
     let current_role = f.role.clone();
     let current_provider = f.provider.clone();
     let current_model = f.model.clone();
+    let current_effort = f.effort;
     let current_fallbacks = f.fallbacks.clone();
 
     let title = locale
@@ -352,6 +370,12 @@ pub(super) fn render_form(
                                 ) {
                                     form.model = next_model;
                                     form.fallbacks.clear();
+                                    form.effort = effort_after_model_change_in(
+                                        &all_providers,
+                                        &pid,
+                                        &form.model,
+                                        form.effort,
+                                    );
                                 }
                                 form.provider = pid.clone();
                                 cx.notify();
@@ -389,8 +413,16 @@ pub(super) fn render_form(
                         .checked(cur_model_menu == *name)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                app.agents_ui.form.model = chosen.clone();
-                                app.agents_ui.form.fallbacks.retain(|fb| fb != &chosen);
+                                let all_providers = app.providers().unwrap_or_default();
+                                let form = &mut app.agents_ui.form;
+                                form.model = chosen.clone();
+                                form.fallbacks.retain(|fb| fb != &chosen);
+                                form.effort = effort_after_model_change_in(
+                                    &all_providers,
+                                    &form.provider,
+                                    &form.model,
+                                    form.effort,
+                                );
                                 cx.notify();
                             });
                         }),
@@ -398,6 +430,65 @@ pub(super) fn render_form(
             }
             menu
         });
+
+    let model_meta = (!providers::is_local(&current_provider))
+        .then(|| providers::find_model(&providers, &current_provider, &current_model))
+        .flatten();
+    let effort_control: AnyElement = match model_meta.filter(|m| m.supports_effort()) {
+        Some(meta) => {
+            let app_h_effort = cx.entity().clone();
+            let supported = meta.supported_efforts;
+            let canonical_model = meta.id;
+            let has_variants = !meta.effort_models.is_empty();
+            Button::new("agent-effort-select")
+                .debug_selector(|| "agent-effort-select".into())
+                .secondary()
+                .small()
+                .label(effort_label(locale, current_effort))
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let h_def = app_h_effort.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(effort_label(locale, ReasoningEffort::Default))
+                            .checked(current_effort == ReasoningEffort::Default)
+                            .on_click(move |_, _, cx| {
+                                h_def.update(cx, |app, cx| {
+                                    app.agents_ui.form.effort = ReasoningEffort::Default;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                    for &level in &supported {
+                        let h = app_h_effort.clone();
+                        let base = canonical_model.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(effort_label(locale, level))
+                                .checked(current_effort == level)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        let form = &mut app.agents_ui.form;
+                                        form.effort = level;
+                                        if has_variants
+                                            && crate::run::models::has_effort_suffix(&form.model)
+                                        {
+                                            form.model = base.clone();
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        }
+        None => div()
+            .debug_selector(|| "agent-effort-unsupported".into())
+            .text_xs()
+            .text_color(s.muted)
+            .child(locale.text("agents.effort_unsupported").to_owned())
+            .into_any_element(),
+    };
 
     let fallback_candidates: Vec<String> = available_models
         .into_iter()
@@ -455,6 +546,12 @@ pub(super) fn render_form(
                 locale.text("agents.model").to_owned(),
                 None,
                 model_select,
+                cx,
+            ))
+            .child(widgets::field(
+                locale.text("agents.effort").to_owned(),
+                None,
+                effort_control,
                 cx,
             ))
             .child(widgets::field(

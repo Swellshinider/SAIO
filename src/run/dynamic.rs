@@ -625,6 +625,7 @@ mod tests {
             model_policy: ModelPolicy {
                 provider: "claude-code".into(),
                 model: "sonnet".into(),
+                effort: ReasoningEffort::Default,
                 fallbacks: vec![],
             },
             instructions: Instructions {

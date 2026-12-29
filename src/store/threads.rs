@@ -41,6 +41,11 @@ impl Store {
         } else {
             input.location
         };
+        let effort = if input.effort == ReasoningEffort::Default {
+            profile.model_policy.effort
+        } else {
+            input.effort
+        };
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
         Ok(Thread {
@@ -52,7 +57,7 @@ impl Store {
             provider_id: profile.model_policy.provider.clone(),
             profile_model: profile.model_policy.model.clone(),
             model_override,
-            effort: input.effort,
+            effort,
             location,
             permission_mode,
             chat_mode: input.chat_mode,

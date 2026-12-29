@@ -182,10 +182,27 @@ fn app_wide_tools_end_to_end() {
     assert!(!err);
     assert!(help.as_str().is_some_and(|s| !s.is_empty()));
 
-    // Providers
+    // Providers (including per-model effort metadata)
     let (provs, err) = call_tool(&cfg, &root, "saio_list_providers", json!({}));
     assert!(!err);
-    assert!(!provs["providers"].as_array().unwrap().is_empty());
+    let prov_list = provs["providers"].as_array().unwrap();
+    assert!(!prov_list.is_empty());
+    let claude = prov_list
+        .iter()
+        .find(|p| p["id"] == "claude-code")
+        .expect("claude-code provider");
+    let opus = claude["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "opus")
+        .expect("opus model metadata");
+    assert!(
+        opus["supported_efforts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("max"))
+    );
 
     let (prov, err) = call_tool(
         &cfg,
@@ -207,7 +224,7 @@ fn app_wide_tools_end_to_end() {
     assert!(!err, "{role}");
     let role_id = role["id"].as_str().unwrap().to_owned();
 
-    // Agent using that role
+    // Agent using that role + reasoning effort
     let (agent, err) = call_tool(
         &cfg,
         &root,
@@ -217,11 +234,39 @@ fn app_wide_tools_end_to_end() {
             "role": "auditor",
             "provider": "claude-code",
             "model": "sonnet",
+            "effort": "high",
             "custom_instructions": "Check for security issues."
         }),
     );
     assert!(!err, "{agent}");
     let agent_id = agent["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent["model_policy"]["effort"], "high");
+
+    // Invalid effort for haiku is rejected.
+    let (_, bad_effort_err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "id": agent_id,
+            "model": "haiku",
+            "effort": "high"
+        }),
+    );
+    assert!(bad_effort_err, "haiku should reject non-default effort");
+
+    // Switching model to haiku without passing effort resets effort to default cleanly.
+    let (switched, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "id": agent_id,
+            "model": "haiku"
+        }),
+    );
+    assert!(!err, "{switched}");
+    assert_eq!(switched["model_policy"]["effort"], "default");
 
     let (renamed, err) = call_tool(
         &cfg,
@@ -242,6 +287,20 @@ fn app_wide_tools_end_to_end() {
     );
     assert!(!err);
     assert_eq!(disabled["enabled"], false);
+
+    // Delete agent via MCP and verify not-found error on repeat.
+    let (deleted_agent, err) = call_tool(&cfg, &root, "saio_delete_agent", json!({"id": agent_id}));
+    assert!(!err, "{deleted_agent}");
+    assert_eq!(deleted_agent["deleted"], agent_id);
+    assert_eq!(
+        deleted_agent["affected_workflows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let (_, repeat_err) = call_tool(&cfg, &root, "saio_delete_agent", json!({"id": agent_id}));
+    assert!(repeat_err);
 
     let (_, err) = call_tool(&cfg, &root, "saio_delete_role", json!({"id": role_id}));
     assert!(!err);
@@ -311,6 +370,13 @@ fn workflow_tools_schema_validate_save_autolayout_and_delete() {
     let (schema, err) = call_tool(&cfg, &root, "saio_get_workflow_schema", json!({}));
     assert!(!err);
     assert!(schema["enums"]["node_kinds"].as_array().unwrap().len() >= 16);
+    assert_eq!(
+        schema["enums"]["reasoning_efforts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        crate::model::ReasoningEffort::ALL.len()
+    );
 
     let (templates, err) = call_tool(&cfg, &root, "saio_list_workflow_templates", json!({}));
     assert!(!err);

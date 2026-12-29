@@ -101,6 +101,15 @@ pub enum ReasoningEffort {
 }
 
 impl ReasoningEffort {
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
     pub const fn key(self) -> &'static str {
         match self {
             Self::Default => "default",

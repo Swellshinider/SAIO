@@ -179,6 +179,7 @@
   "error.role_name_taken": "Já existe uma função com esse nome.",
   "error.model_required": "Escolha um provedor e um modelo.",
   "error.model_invalid": "Escolha um modelo da lista disponível para o provedor selecionado.",
+  "error.effort_invalid": "Escolha um esforço de raciocínio suportado pelo modelo selecionado.",
   "error.limits_invalid": "Os limites devem ser pelo menos 1.",
   "error.flow_invalid": "Corrija os erros do fluxo antes de salvar.",
   "error.budget_invalid": "Verifique os valores do orçamento.",

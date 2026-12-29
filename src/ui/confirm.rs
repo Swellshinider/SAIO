@@ -131,7 +131,7 @@ pub(crate) fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Option<Any
             AgentsHubTab::Roles => super::roles::render_confirm(app, cx),
             AgentsHubTab::Skills => super::skills::render_confirm(app, cx),
             AgentsHubTab::Instructions => super::instructions::render_confirm(app, cx),
-            AgentsHubTab::Agents => None,
+            AgentsHubTab::Agents => super::agents::render_confirm(app, cx),
         },
         GlobalView::Workflows => super::workflows::render_confirm(app, cx),
         GlobalView::Project => {

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::model::{
     ConflictPolicy, Escalation, FailureAction, FileOp, FileOutputPolicy, FlowNode, GitHubOp,
-    MergeMethod, NetworkMode, NodeKind, SkillActivation, SourceControlAction, SpawnPolicy,
-    TransformOp, TriggerSpec,
+    MergeMethod, NetworkMode, NodeKind, ReasoningEffort, SkillActivation, SourceControlAction,
+    SpawnPolicy, TransformOp, TriggerSpec,
 };
 
 /// Canvas coordinates `[x, y]` in canvas points matching `WorkflowDefinition::layout`.
@@ -281,6 +281,18 @@ fn spawn_policy_info(policy: SpawnPolicy) -> Value {
     json!({"policy": policy.key(), "description": desc})
 }
 
+fn reasoning_effort_info(effort: ReasoningEffort) -> Value {
+    let desc = match effort {
+        ReasoningEffort::Default => "Use the client's default reasoning effort (omits override).",
+        ReasoningEffort::Low => "Fast, minimal reasoning effort.",
+        ReasoningEffort::Medium => "Balanced reasoning effort.",
+        ReasoningEffort::High => "Deep reasoning effort.",
+        ReasoningEffort::XHigh => "Extra high reasoning effort (Codex / Antigravity).",
+        ReasoningEffort::Max => "Maximum reasoning effort (Claude Code).",
+    };
+    json!({"effort": effort.key(), "description": desc})
+}
+
 /// Complete structured JSON schema and examples for building valid SAIO workflows.
 pub fn workflow_schema() -> Value {
     let node_kinds: Vec<Value> = NodeKind::ALL.into_iter().map(node_kind_info).collect();
@@ -366,6 +378,10 @@ pub fn workflow_schema() -> Value {
     .iter()
     .map(skill_activation_info)
     .collect();
+    let reasoning_efforts: Vec<Value> = ReasoningEffort::ALL
+        .into_iter()
+        .map(reasoning_effort_info)
+        .collect();
 
     json!({
         "flow_input": {
@@ -444,7 +460,8 @@ pub fn workflow_schema() -> Value {
             "trigger_specs": trigger_specs,
             "network_modes": network_modes,
             "escalations": escalations,
-            "skill_activations": skill_activations
+            "skill_activations": skill_activations,
+            "reasoning_efforts": reasoning_efforts
         },
         "example_minimal_flow": {
             "name": "Build and review",

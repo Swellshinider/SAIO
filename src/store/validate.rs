@@ -88,6 +88,12 @@ pub(super) fn clean_agent(mut input: AgentInput, providers: &[Provider]) -> Resu
     ) {
         return Err(Error::Validation("model_invalid"));
     }
+    input.model_policy.effort = clean_agent_effort(
+        providers,
+        &input.model_policy.provider,
+        &input.model_policy.model,
+        input.model_policy.effort,
+    )?;
     input
         .model_policy
         .fallbacks
@@ -112,6 +118,36 @@ pub(super) fn clean_agent(mut input: AgentInput, providers: &[Provider]) -> Resu
         return Err(Error::Validation("limits_invalid"));
     }
     Ok(input)
+}
+
+fn clean_agent_effort(
+    providers: &[Provider],
+    provider_id: &str,
+    model_id: &str,
+    effort: ReasoningEffort,
+) -> Result<ReasoningEffort> {
+    if effort == ReasoningEffort::Default {
+        return Ok(ReasoningEffort::Default);
+    }
+    if providers::is_local(provider_id) {
+        return Err(Error::Validation("effort_invalid"));
+    }
+    let Some(meta) = providers::find_model(providers, provider_id, model_id) else {
+        return Err(Error::Validation("effort_invalid"));
+    };
+    if !meta.supports_effort() {
+        return Err(Error::Validation("effort_invalid"));
+    }
+    if meta.supported_efforts.contains(&effort) {
+        return Ok(effort);
+    }
+    if effort == ReasoningEffort::Max && meta.supported_efforts.contains(&ReasoningEffort::XHigh) {
+        return Ok(ReasoningEffort::XHigh);
+    }
+    if effort == ReasoningEffort::XHigh && meta.supported_efforts.contains(&ReasoningEffort::Max) {
+        return Ok(ReasoningEffort::Max);
+    }
+    Err(Error::Validation("effort_invalid"))
 }
 
 pub(super) fn trimmed(list: Vec<String>) -> Vec<String> {

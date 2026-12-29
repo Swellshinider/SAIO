@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::theme::px;
+use gpui_kit::component::Icon;
 
 pub(super) fn render_list(
     app: &mut SaioApp,
@@ -10,6 +11,7 @@ pub(super) fn render_list(
 ) -> AnyElement {
     let locale = app.locale;
     let s = theme::surfaces(cx);
+    let danger = theme::tone_colors(Tone::Danger, cx).fg;
     let providers_res = app.providers();
     let agents_res = app.agents();
     let roles_for_new = app.roles().unwrap_or_default();
@@ -45,12 +47,29 @@ pub(super) fn render_list(
                 let mut grid = div().w_full().grid().grid_cols(cols as u16).gap(px(14.0));
                 for agent in &agents {
                     let aid = agent.id.clone();
+                    let hover_id = agent.id.clone();
+                    let delete_id = agent.id.clone();
+                    let delete_name = agent.name.clone();
+                    let hovered = app.agents_ui.hovered_agent.as_deref() == Some(agent.id.as_str());
                     let selector = format!("agent-card-{}", agent.name.to_lowercase());
+                    let model_part = if agent.model_policy.effort == ReasoningEffort::Default {
+                        format!(
+                            "{} / {}",
+                            provider_name(&providers, &agent.model_policy.provider),
+                            agent.model_policy.model,
+                        )
+                    } else {
+                        format!(
+                            "{} / {} ({})",
+                            provider_name(&providers, &agent.model_policy.provider),
+                            agent.model_policy.model,
+                            effort_label(locale, agent.model_policy.effort),
+                        )
+                    };
                     let meta = format!(
-                        "{} · {} / {} · v{}",
+                        "{} · {} · v{}",
                         role_label(locale, &agent.role),
-                        provider_name(&providers, &agent.model_policy.provider),
-                        agent.model_policy.model,
+                        model_part,
                         agent.version
                     );
                     grid = grid.child(
@@ -67,6 +86,16 @@ pub(super) fn render_list(
                             .hover(|st| st.bg(s.elevated).border_color(s.border_strong))
                             .cursor_pointer()
                             .gap(px(8.0))
+                            .on_hover(cx.listener(move |app, over: &bool, _, cx| {
+                                let current = app.agents_ui.hovered_agent.as_ref();
+                                if *over && current != Some(&hover_id) {
+                                    app.agents_ui.hovered_agent = Some(hover_id.clone());
+                                    cx.notify();
+                                } else if !*over && current == Some(&hover_id) {
+                                    app.agents_ui.hovered_agent = None;
+                                    cx.notify();
+                                }
+                            }))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.agents_ui.view = View::Detail(aid.clone());
                                 cx.notify();
@@ -87,7 +116,39 @@ pub(super) fn render_list(
                                             .truncate()
                                             .child(agent.name.clone()),
                                     )
-                                    .child(enabled_badge(locale, agent.enabled, cx)),
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .when(hovered, |row| {
+                                                row.child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "agent-card-delete-{}",
+                                                        agent.id
+                                                    )))
+                                                    .debug_selector(|| "agent-card-delete".into())
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(
+                                                        Icon::new(theme::icon::TRASH)
+                                                            .text_color(danger),
+                                                    )
+                                                    .tooltip(
+                                                        locale.text("common.delete").to_owned(),
+                                                    )
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        app.agents_ui.confirm_delete = Some((
+                                                            delete_id.clone(),
+                                                            delete_name.clone(),
+                                                        ));
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                            })
+                                            .child(enabled_badge(locale, agent.enabled, cx)),
+                                    ),
                             )
                             .child(div().text_xs().text_color(s.muted).truncate().child(meta))
                             .when(!agent.description.is_empty(), |card| {

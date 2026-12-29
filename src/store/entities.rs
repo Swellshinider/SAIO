@@ -364,6 +364,12 @@ impl Store {
         Ok(profile)
     }
 
+    /// Removes an agent profile. Runs keep their own snapshot of profiles; workflows referencing
+    /// this agent report `MissingProfile` until another agent is assigned.
+    pub fn delete_agent(&self, id: &str) -> Result<()> {
+        self.remove(AGENT, id)
+    }
+
     fn bump_agent(&self, profile: &mut AgentProfile, change: AgentChange) -> Result<()> {
         let now = self.now()?;
         profile.version += 1;

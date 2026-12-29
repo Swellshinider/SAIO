@@ -14,13 +14,14 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{error_text, widgets};
 use crate::app::{AgentsHubTab, SaioApp};
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     AgentInput, AgentLimits, AgentPermissions, AgentRole, Instructions, ModelPolicy, NetworkMode,
-    Provider, SecretsMode,
+    Provider, ReasoningEffort, SecretsMode,
 };
 use crate::providers;
 use crate::run::report;
@@ -75,6 +76,8 @@ pub struct State {
     view: View,
     form: Form,
     inputs: Option<FormInputs>,
+    hovered_agent: Option<String>,
+    pub(crate) confirm_delete: Option<(String, String)>,
 }
 
 impl State {
@@ -83,6 +86,79 @@ impl State {
         self.view = View::Form(None);
         self.inputs = None;
     }
+
+    pub fn dismiss_confirm(&mut self) {
+        self.confirm_delete = None;
+    }
+}
+
+pub(crate) fn render_confirm(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let (id, name) = app.agents_ui.confirm_delete.clone()?;
+    let locale = app.locale;
+    let usage_count = agent_workflow_usage_count(app, &id);
+    let extra = (usage_count > 0).then(|| {
+        theme::notice(
+            Tone::Warning,
+            locale.format(
+                "agents.delete_in_use",
+                &[("count", &usage_count.to_string())],
+            ),
+            cx,
+        )
+        .into_any_element()
+    });
+    Some(confirm::dialog(
+        Confirm {
+            id: "agent-delete",
+            title: locale.text("agents.delete_title").to_owned(),
+            prompt: locale.text("agents.delete_prompt").to_owned(),
+            subject: Some(name),
+            extra,
+            back: locale.text("common.cancel").to_owned(),
+            accept: locale.text("common.delete").to_owned(),
+            blocked: false,
+        },
+        |app| app.agents_ui.dismiss_confirm(),
+        move |app, _| {
+            let res = match &app.app_store {
+                Some(store) => store.delete_agent(&id),
+                None => Err(Error::Validation("app_db_unavailable")),
+            };
+            match res {
+                Ok(()) => {
+                    let viewing_deleted = matches!(
+                        &app.agents_ui.view,
+                        View::Detail(shown) | View::Form(Some(shown)) if shown == &id
+                    );
+                    if viewing_deleted {
+                        app.agents_ui.view = View::List;
+                        app.agents_ui.inputs = None;
+                    }
+                    if app.agents_ui.hovered_agent.as_deref() == Some(id.as_str()) {
+                        app.agents_ui.hovered_agent = None;
+                    }
+                    app.toasts
+                        .push(app.locale.text("agents.deleted"), Tone::Success);
+                    app.global_config_changed();
+                }
+                Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+            }
+        },
+        cx,
+    ))
+}
+
+fn agent_workflow_usage_count(app: &SaioApp, agent_id: &str) -> usize {
+    let flows = app.flows().unwrap_or_default();
+    flows
+        .iter()
+        .filter(|flow| {
+            flow.nodes.iter().any(|n| {
+                n.profile_id.as_deref() == Some(agent_id)
+                    || n.config.conflict_profile_id.as_deref() == Some(agent_id)
+            })
+        })
+        .count()
 }
 
 struct Form {
@@ -91,6 +167,7 @@ struct Form {
     role: String,
     provider: String,
     model: String,
+    effort: ReasoningEffort,
     fallbacks: Vec<String>,
     instructions: String,
     permissions: AgentPermissions,
@@ -135,6 +212,7 @@ impl Form {
             role,
             provider: input.model_policy.provider.clone(),
             model: input.model_policy.model.clone(),
+            effort: input.model_policy.effort,
             fallbacks,
             instructions,
             permissions: input.permissions.clone(),
@@ -188,6 +266,7 @@ impl Form {
             model_policy: ModelPolicy {
                 provider: self.provider.clone(),
                 model: self.model.clone(),
+                effort: self.effort,
                 fallbacks,
             },
             instructions: Instructions {
@@ -240,6 +319,7 @@ fn blank_input(providers: &[Provider], roles: &[AgentRole]) -> AgentInput {
         model_policy: ModelPolicy {
             provider,
             model,
+            effort: ReasoningEffort::Default,
             fallbacks: Vec::new(),
         },
         instructions: Instructions {
@@ -265,6 +345,12 @@ fn provider_name(providers: &[Provider], id: &str) -> String {
         .iter()
         .find(|p| p.id == id)
         .map_or_else(|| id.to_owned(), |p| p.name.clone())
+}
+
+fn effort_label(locale: Locale, effort: ReasoningEffort) -> String {
+    locale
+        .text(&format!("threads.effort.{}", effort.key()))
+        .to_owned()
 }
 
 fn granted(flags: &[(bool, &str)], none: &str) -> String {

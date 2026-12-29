@@ -126,6 +126,11 @@ pub fn plan(
                 ]
                 .map(s),
             );
+            if !crate::providers::is_local(&profile.model_policy.provider)
+                && let Some(effort) = profile.model_policy.effort.claude_value()
+            {
+                args.extend([s("--effort"), s(effort)]);
+            }
             // The memory tool is an MCP server, not a built-in tool, so `--tools` does not
             // name it. The permission rules let its tools run, and the start-up check expects
             // exactly this server. The option takes several values, so a flag follows it.
@@ -262,6 +267,9 @@ pub fn plan(
             if model != "default" {
                 args.extend([s("-m"), s(model)]);
             }
+            if let Some(effort) = profile.model_policy.effort.codex_value() {
+                args.extend([s("-c"), format!("model_reasoning_effort={effort}")]);
+            }
             if let Some(schema) = &schema {
                 args.extend([s("--output-schema"), s(paths.schema)]);
                 plan.schema = Some(schema.to_string());
@@ -280,8 +288,17 @@ pub fn plan(
                 ]
                 .map(s),
             );
-            if model != "default" {
-                args.extend([s("--model"), s(model)]);
+            let (agy_model, _) = crate::providers::resolve_native_model(
+                &[],
+                "antigravity",
+                model,
+                profile.model_policy.effort,
+            );
+            if !safe_model(&agy_model) {
+                return Err("client_unsafe");
+            }
+            if agy_model != "default" {
+                args.extend([s("--model"), agy_model]);
             }
             if let Some(schema) = &schema {
                 args.extend([s("--json-schema"), s(paths.schema)]);

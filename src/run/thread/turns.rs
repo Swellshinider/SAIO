@@ -80,7 +80,6 @@ impl Worker {
         // The worktree comes first, as the session works in it, and goes again on any failure.
         let thread_id = self.store.new_id("th")?;
         let location = input.location;
-        let effort = input.effort;
         let model_override = if direct {
             None
         } else {
@@ -98,6 +97,7 @@ impl Worker {
                 .store
                 .build_thread_with_profile(thread_id.clone(), input, &profile)?,
         };
+        let effort = thread.effort;
         let worktree = location == ExecutionLocation::Worktree;
         let workdir = if worktree {
             self.ensure_worktree(&mut thread)?
