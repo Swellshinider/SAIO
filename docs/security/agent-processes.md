@@ -244,6 +244,24 @@ configuration folder, with the client's environment above, without any project's
   operator's configuration. No thread is started.
 - Antigravity runs `agy usage --json`, which takes no isolation options.
 
+## Model catalog discovery
+
+To list each enabled native client's available models and per-model reasoning effort levels,
+SAIO starts the client outside any project from `model-query/`, an empty folder in SAIO's
+configuration folder, with the client environment allowlist above and a 45-second timeout.
+`PATH` entries inside that folder or an open project are skipped, and no model turn runs.
+
+- Claude Code starts with `--restricted --setting-sources= --strict-mcp-config
+  --disable-slash-commands --no-session-persistence --tools=` and sends only `initialize`.
+- Codex starts as `app-server` with the features SAIO turns off disabled and sends `initialize`,
+  `initialized` and `model/list`. No thread is started.
+- Antigravity starts as `agy acp --gemini-dir=agy` on an isolated subfolder with strict tool
+  permissions and hooks denying all tools, sending only `initialize` and `session/new`.
+
+All returned model ids and labels are untrusted client output: ids must pass `safe_model`,
+display names are stripped and length-capped via `sanitize_line`, at most 64 models are kept
+per provider, and the child process tree is killed when the query finishes or times out.
+
 The answer is untrusted text: numbers are bounded, names are sanitized, and nothing else of it
 is kept or logged.
 

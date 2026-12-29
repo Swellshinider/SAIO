@@ -309,6 +309,9 @@ impl Store {
         let model = clean_model_override(Some(model.to_owned()))?
             .ok_or(Error::Validation("model_required"))?;
         let mut thread = self.thread(id)?;
+        if !thread.is_direct_chat() {
+            return Err(Error::Validation("invalid_state"));
+        }
         if thread.archived {
             return Err(Error::Validation("thread_archived"));
         }

@@ -330,6 +330,8 @@ struct LiveSession {
     permission_mode: PermissionMode,
     model_override: Option<String>,
     effort: ReasoningEffort,
+    /// Clamped effort actually sent to the live client session and its turns.
+    session_effort: ReasoningEffort,
     /// Deterministic fingerprint of resolved global skills when this session process opened.
     skills_fingerprint: String,
     instructions_fingerprint: String,

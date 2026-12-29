@@ -253,16 +253,14 @@ pub(crate) fn parse_claude_init(reply: &Value) -> Vec<ProviderModel> {
             break;
         }
         let value = entry["value"].as_str().map(str::trim).unwrap_or("");
+        if value.eq_ignore_ascii_case("default") {
+            continue;
+        }
         let resolved = entry["resolvedModel"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty() && agent::safe_model(s));
-        let id = if value.eq_ignore_ascii_case("default") {
-            match resolved {
-                Some(r) => r,
-                None => continue,
-            }
-        } else if let Some(r) = resolved {
+        let id = if let Some(r) = resolved {
             r
         } else if !value.is_empty() && agent::safe_model(value) {
             value
@@ -539,8 +537,9 @@ pub(crate) fn parse_antigravity_session(result: &Value) -> Vec<ProviderModel> {
         .filter_map(|id| {
             let mut model = models.remove(&id)?;
             if !model.effort_models.is_empty() {
-                model.supported_efforts.sort_by_key(|e| e.order());
                 model.effort_models.sort_by_key(|v| v.effort.order());
+                model.supported_efforts =
+                    dedup_efforts(model.effort_models.iter().map(|v| v.effort));
                 model.default_effort =
                     choose_default_effort(model.default_effort, &model.supported_efforts);
             }

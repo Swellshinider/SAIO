@@ -1059,7 +1059,7 @@ fn direct_chat_runs_without_agents_switches_provider_and_effort_and_approves_pla
     let turns = fake.sessions.received_turns.lock().unwrap().clone();
     assert_eq!(turns.len(), 3);
     assert_eq!(turns[0].effort, ReasoningEffort::High);
-    assert_eq!(turns[2].effort, ReasoningEffort::Max);
+    assert_eq!(turns[2].effort, ReasoningEffort::XHigh);
     assert!(turns[2].text.contains("BEGIN CONVERSATION HISTORY"));
 }
 

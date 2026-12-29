@@ -26,7 +26,8 @@ fn render_reply_model_selector(
     let root = app.projects[index].root.clone();
     let thread_id = thread.id.clone();
     let current_effort = thread.effort;
-    let disabled = thread.status.is_active() || app.projects[index].threads.is_none();
+    let disabled =
+        thread.status.is_active() || thread.archived || app.projects[index].threads.is_none();
 
     if thread.is_direct_chat() {
         let active_groups = providers::active_chat_models(listed);

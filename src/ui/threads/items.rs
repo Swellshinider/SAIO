@@ -200,7 +200,22 @@ pub(super) fn render_thread_item(
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(s.secondary)
                                         .child(if thread.is_direct_chat() {
-                                            thread.effective_model().to_owned()
+                                            app.projects[index]
+                                                .screens
+                                                .threads
+                                                .cached_providers
+                                                .as_deref()
+                                                .and_then(|list| {
+                                                    providers::find_model(
+                                                        list,
+                                                        &thread.provider_id,
+                                                        thread.effective_model(),
+                                                    )
+                                                })
+                                                .map(|m| m.display_name)
+                                                .unwrap_or_else(|| {
+                                                    thread.effective_model().to_owned()
+                                                })
                                         } else {
                                             thread.profile_name.clone()
                                         }),

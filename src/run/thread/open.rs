@@ -266,6 +266,7 @@ impl Worker {
             permission_mode,
             model_override,
             effort,
+            session_effort,
             skills_fingerprint,
             instructions_fingerprint,
             memory: limits.project_memory,

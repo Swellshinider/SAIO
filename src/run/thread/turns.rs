@@ -180,11 +180,12 @@ impl Worker {
             Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{cleaned}"),
             None => format!("{preamble}\n\nOperator message:\n{cleaned}"),
         };
+        let session_effort = live.session_effort;
         let send_res = live.session.send_turn(SessionTurn {
             turn: 1,
             text: first_turn_text,
             permission_mode,
-            effort,
+            effort: session_effort,
         });
         self.sessions.insert(thread_id.clone(), live);
         if let Err(code) = send_res {
@@ -647,11 +648,12 @@ impl Worker {
                 .get_mut(thread_id)
                 .ok_or(Error::Validation("invalid_state"))?;
             live.start_turn_state(next_turn, permission_mode);
+            let session_effort = live.session_effort;
             live.session.send_turn(SessionTurn {
                 turn: next_turn,
                 text: turn_text,
                 permission_mode,
-                effort: thread.effort,
+                effort: session_effort,
             })
         };
 
