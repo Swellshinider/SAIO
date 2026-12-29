@@ -74,6 +74,7 @@ pub(super) fn open(
         &controls,
         config.permission_mode.is_read_only(),
         launch.memory.is_some(),
+        launch.config_mcp.is_some(),
     )?;
 
     let (wire, output) = session_wire::spawn(&launch.program, &args, &config.workdir, &launch.env)?;
@@ -84,7 +85,10 @@ pub(super) fn open(
         controls.read,
     );
     if launch.memory.is_some() {
-        state.memory_schemas = Some(memory_schemas(&launch.files)?);
+        state.memory_schemas = Some(mcp_schemas(&launch.files, crate::memory::SERVER)?);
+    }
+    if launch.config_mcp.is_some() {
+        state.config_schemas = Some(mcp_schemas(&launch.files, crate::config_mcp::SERVER)?);
     }
     let state = Arc::new(Mutex::new(state));
     let (responses, replies) = mpsc::channel();
@@ -120,10 +124,7 @@ pub(super) fn open(
 
     // Dropped on any failure below, which kills the client.
     let session = AntigravitySession { wire, state };
-    let servers = launch
-        .memory
-        .as_ref()
-        .map_or_else(|| json!([]), crate::memory::Server::acp_servers);
+    let servers = acp_servers(launch.memory.as_ref(), launch.config_mcp.as_ref());
     // ponytail: the handshake blocks the supervisor thread for up to three `HANDSHAKE`s; move
     // it to a worker if a slow client start ever stalls other threads.
     let session_id = handshake(
@@ -149,6 +150,23 @@ pub(super) fn open(
     Ok(Box::new(session))
 }
 
+/// Builds the ACP `session/new` `mcpServers` array combining `saio_memory` and `saio_config`.
+fn acp_servers(
+    memory: Option<&crate::memory::Server>,
+    config_mcp: Option<&crate::config_mcp::Server>,
+) -> Value {
+    let mut list = Vec::new();
+    if let Some(server) = memory
+        && let Some(entries) = server.acp_servers().as_array()
+    {
+        list.extend(entries.iter().cloned());
+    }
+    if let Some(server) = config_mcp {
+        list.push(server.acp_server());
+    }
+    Value::Array(list)
+}
+
 /// Writes the client's configuration folder under `files` and returns its arguments.
 fn prepare(
     files: &Path,
@@ -156,19 +174,24 @@ fn prepare(
     controls: &Controls,
     read_only: bool,
     memory: bool,
+    config_mcp: bool,
 ) -> Result<Vec<OsString>, Failure> {
     std::fs::create_dir_all(files).map_err(|_| "storage")?;
     let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
-    let allow: Vec<String> = memory
-        .then(|| format!("mcp({}/*)", crate::memory::SERVER))
-        .into_iter()
-        .collect();
+    let mut allow = Vec::new();
+    if memory {
+        allow.push(format!("mcp({}/*)", crate::memory::SERVER));
+    }
+    if config_mcp {
+        allow.push(format!("mcp({}/*)", crate::config_mcp::SERVER));
+    }
+    let has_mcp = memory || config_mcp;
     let denied = antigravity::denied_tools(
         controls.read,
         controls.write && !read_only,
         controls.shell && !read_only,
         controls.web && !read_only,
-        memory,
+        has_mcp,
     );
     antigravity::write_home(
         &home,
@@ -186,13 +209,10 @@ fn prepare(
     Ok(vec!["acp".into(), arg])
 }
 
-/// Where the client writes the memory tool's descriptions, which it reads before a call.
-fn memory_schemas(files: &Path) -> Result<PathBuf, Failure> {
+/// Where the client writes an MCP server's tool descriptions, which it reads before a call.
+fn mcp_schemas(files: &Path, server: &str) -> Result<PathBuf, Failure> {
     let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
-    Ok(home
-        .join("antigravity-cli")
-        .join("mcp")
-        .join(crate::memory::SERVER))
+    Ok(home.join("antigravity-cli").join("mcp").join(server))
 }
 
 /// `initialize`, `session/new`, then the model and optional effort: the new session's id.
@@ -385,6 +405,8 @@ struct State {
     read: bool,
     /// With project memory on, the folder of its tool descriptions.
     memory_schemas: Option<PathBuf>,
+    /// With SAIO config MCP on, the folder of its tool descriptions.
+    config_schemas: Option<PathBuf>,
     session_id: String,
     next_id: u64,
     approvals: u64,
@@ -401,6 +423,7 @@ impl State {
             allowed_paths,
             read,
             memory_schemas: None,
+            config_schemas: None,
             session_id: String::new(),
             next_id: 1,
             approvals: 0,
@@ -763,15 +786,20 @@ impl State {
             outs.extend(reject(&pending));
             return outs;
         }
-        // The project memory runs without asking, as on the other clients: the client reads a
-        // tool's description in its own folder, then calls the tool.
-        let memory = self.memory_schemas.as_deref().is_some_and(|schemas| {
-            (name == "call_mcp_tool" && args["ServerName"] == crate::memory::SERVER)
-                || (antigravity::READ.contains(&name)
-                    && !paths.is_empty()
-                    && paths.iter().all(|p| describes_a_tool(p, schemas)))
-        });
-        if memory {
+        // Built-in SAIO MCP servers (`saio_memory` / `saio_config`) run without asking, as on
+        // the other clients: the client reads a tool's description in its own folder, then calls
+        // the tool.
+        let allowed_mcp = |schemas: Option<&Path>, server: &str| {
+            schemas.is_some_and(|schemas| {
+                (name == "call_mcp_tool" && args["ServerName"] == server)
+                    || (antigravity::READ.contains(&name)
+                        && !paths.is_empty()
+                        && paths.iter().all(|p| describes_a_tool(p, schemas)))
+            })
+        };
+        if allowed_mcp(self.memory_schemas.as_deref(), crate::memory::SERVER)
+            || allowed_mcp(self.config_schemas.as_deref(), crate::config_mcp::SERVER)
+        {
             let allow = pending.allow.as_deref().or(pending.reject.as_deref());
             outs.push(Out::Send(outcome(&pending.id, allow)));
             return outs;

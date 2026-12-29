@@ -133,6 +133,9 @@ impl Worker {
             Ok(())
         });
         self.emit_changed(thread_id);
+        if thread.chat_mode == ChatMode::Config {
+            self.emit_saio_config_changed();
+        }
         if let Err(err) = saved {
             self.emit_failed(Some(thread_id), err, None);
             return;

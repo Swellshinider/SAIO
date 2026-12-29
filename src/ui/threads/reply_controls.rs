@@ -4,7 +4,7 @@ use super::actions::send_reply;
 use super::composer::{render_char_limit_hint, render_composer_attachments};
 use super::context_picker::render_context_summary;
 use super::inputs::send_tooltip;
-use super::plan_card::render_plan_toggle;
+use super::plan_card::{render_chat_mode_pill, render_plan_toggle};
 use super::*;
 use crate::theme::px;
 
@@ -593,7 +593,8 @@ pub(super) fn render_reply_composer_card(
                 .text(&format!("threads.location.{}", thread.location.key()))
                 .to_owned(),
         );
-    let in_plan = thread.permission_mode == PermissionMode::Plan;
+    let in_plan =
+        thread.chat_mode == ChatMode::Project && thread.permission_mode == PermissionMode::Plan;
     let plan_disabled = thread.status.is_active()
         || thread.archived
         || !matches!(
@@ -610,6 +611,18 @@ pub(super) fn render_reply_composer_card(
         in_plan,
         plan_disabled,
         plan_locked_tip,
+        app.projects[index].root.clone(),
+        locale,
+        cx,
+    );
+    let chat_mode_pill = render_chat_mode_pill(
+        "thread-reply-chat-mode",
+        thread.chat_mode,
+        plan_disabled,
+        thread
+            .status
+            .is_active()
+            .then(|| locale.text("threads.chat_mode.locked").to_owned()),
         app.projects[index].root.clone(),
         locale,
         cx,
@@ -663,6 +676,7 @@ pub(super) fn render_reply_composer_card(
                         .when_some(agent_indicator, |row, ind| row.child(ind))
                         .child(location_indicator)
                         .child(plan_toggle)
+                        .when_some(chat_mode_pill, |row, pill| row.child(pill))
                         .child(workflow_selector)
                         .children(usage_chip),
                 )

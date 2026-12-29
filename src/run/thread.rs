@@ -156,6 +156,10 @@ pub enum ThreadCommand {
         thread_id: String,
         mode: PermissionMode,
     },
+    SetChatMode {
+        thread_id: String,
+        mode: ChatMode,
+    },
     ApprovePlan {
         thread_id: String,
         proposal_id: String,
@@ -253,6 +257,9 @@ pub enum ThreadNotice {
         files: Vec<String>,
         truncated: bool,
     },
+    /// SAIO configuration (app DB, project settings, or user preferences) may have been
+    /// modified by a `/config` session; the shell reloads caches and preferences.
+    SaioConfigChanged,
     Failed {
         thread_id: Option<String>,
         error: Error,
@@ -328,6 +335,7 @@ struct LiveSession {
     profile: AgentProfile,
     policy: ToolPolicy,
     permission_mode: PermissionMode,
+    pub(super) chat_mode: ChatMode,
     model_override: Option<String>,
     effort: ReasoningEffort,
     /// Clamped effort actually sent to the live client session and its turns.
@@ -337,6 +345,8 @@ struct LiveSession {
     instructions_fingerprint: String,
     /// Whether the session process was opened with the project memory tool.
     memory: bool,
+    /// The app config directory passed to the `saio_config` MCP server, if active.
+    pub(super) config_mcp: Option<PathBuf>,
     /// The local server address the session process was opened with.
     endpoint: Option<String>,
     /// Active turn number if a turn is currently in progress.
@@ -505,6 +515,7 @@ impl ThreadSupervisor {
         let worker = Worker {
             store,
             app_store,
+            app_db: Some(app_db.to_path_buf()),
             root: root.to_path_buf(),
             backend,
             tx: tx.clone(),
@@ -589,6 +600,8 @@ struct Worker {
     store: Store,
     /// The app-wide database. Only its provider settings are read. `None` when it cannot open.
     app_store: Option<Store>,
+    /// Path to the app-wide database, used to locate `<config_dir>` for `/config` and `/help`.
+    app_db: Option<PathBuf>,
     root: PathBuf,
     backend: Arc<dyn Backend>,
     tx: Sender<Msg>,
@@ -616,5 +629,14 @@ struct Worker {
 impl Worker {
     fn limits(&self) -> ThreadLimits {
         *self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn config_dir(&self) -> Option<PathBuf> {
+        self.app_db
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(crate::project::config_dir)
     }
 }

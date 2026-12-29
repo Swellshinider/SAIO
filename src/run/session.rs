@@ -108,6 +108,8 @@ pub struct SessionOpen {
     pub workdir: PathBuf,
     /// The client gets the project memory tool.
     pub memory: bool,
+    /// The app config directory for the `saio_config` MCP server (`Some` only in `ChatMode::Config`).
+    pub config_mcp: Option<PathBuf>,
     /// The local server the client talks to, for a local server provider.
     pub endpoint: Option<String>,
 }

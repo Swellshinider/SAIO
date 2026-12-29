@@ -110,16 +110,18 @@ The composer supports:
   bounded, redacted UTF-8 files up to the per-message maximum of App Settings → Conversations,
   default 8, shown as removable chips in the composer and read-only chips on messages and queued
   follow-ups).
-- `/` autocomplete, grouped into **Commands** (`/plan`, `/build`), **Skills** and
-  **Instructions**. Picking `/plan` activates Plan mode and picking `/build` exits it, stripping
-  the `/...` token while keeping focus in the composer. Typing `/plan` or `/build` directly and
-  sending toggles Plan mode without sending an empty message; typing `/plan <message>` or
-  `/build <message>` switches mode before sending the message. Picking a skill adds it
-  once to the conversation context; its selected entry shows the description in a tooltip on
-  mouse hover or keyboard navigation. Instructions show explicit enabled/disabled states and
-  toggle the conversation's effective selection, including inherited instructions. Mode and context
-  changes wait until execution is idle. Only skills explicitly selected in the conversation
-  appear as chips above the message field, each with a remove button while execution is idle.
+- `/` autocomplete, grouped into **Commands** (`/plan`, `/build`, `/config`, `/help`),
+  **Skills** and **Instructions**. Picking `/plan` activates Plan mode, picking `/config`
+  activates SAIO Config mode, picking `/help` activates SAIO Help mode, and picking `/build`
+  returns to normal project chat, stripping the `/...` token while keeping focus in the composer.
+  Typing any of these commands directly and sending switches mode without sending an empty
+  message; typing `/<command> <message>` switches mode before sending the message. Picking a
+  skill adds it once to the conversation context; its selected entry shows the description in a
+  tooltip on mouse hover or keyboard navigation. Instructions show explicit enabled/disabled
+  states and toggle the conversation's effective selection, including inherited instructions.
+  Mode and context changes wait until execution is idle. Only skills explicitly selected in the
+  conversation appear as chips above the message field, each with a remove button while
+  execution is idle.
 - A persisted FIFO queued-messages panel above the composer (up to the maximum of App Settings
   → Conversations, default 10, sanitized plain-text
   follow-up messages with inline Edit, Remove, Clear and manual Send next, auto-dispatching
@@ -148,6 +150,26 @@ When a planning turn finishes cleanly, SAIO appends an inline **Plan ready for a
   revised turn finishes.
 - **Exit plan mode** (`ThreadCommand::DismissPlan`): marks the pending card as dismissed and
   returns the conversation to the profile's default mode without starting a turn.
+
+## SAIO Config and Help modes
+
+A conversation can switch into a dedicated SAIO assistant mode with `/config` (`ChatMode::Config`)
+or `/help` (`ChatMode::Help`). Both modes keep the project workspace strictly read-only
+(`PermissionMode::ReadOnly`, `ExecutionLocation::Local` on new threads, with no Git worktree
+created), and omit project memory and project coding skills and instructions so the session stays
+focused on SAIO itself (see [SAIO Config and Help modes](../security/sessions.md#saio-config-and-help-modes)).
+
+- **`/config`**: attaches the local `saio_config` stdio MCP server so the assistant can inspect
+  and update SAIO's app-wide settings, providers, roles, agent profiles, skills, instructions,
+  workflows, and the active project's budget, tool policy, workflow bindings, task automation,
+  triggers, destinations, tasks, and safe App Settings preferences. Changes reload the live UI
+  automatically.
+- **`/help`**: injects the embedded SAIO Help Reference (`src/saio_help.rs`) and a compact,
+  redacted summary of the setup into the session context to answer questions about screens,
+  settings, workflows, shortcuts, and security rules.
+
+While either mode is active, the composer toolbar displays an active mode pill (click it or send
+`/build` to return to normal project chat) and the Inspector shows the active mode.
 
 ## Worktree and Local threads
 

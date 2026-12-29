@@ -159,6 +159,8 @@ pub struct State {
     draft_instruction_overrides: ThreadSkillOverrides,
     /// Whether the New Thread Chat launcher will start the conversation in Plan mode.
     pub(super) draft_plan_mode: bool,
+    /// Conversation mode for a brand-new thread before turn 1 (`/config`, `/help`, or Project).
+    pub(super) draft_chat_mode: ChatMode,
     /// Chosen writable agent profile id per plan proposal when planning on a read-only profile.
     pub(super) plan_build_profile: HashMap<String, String>,
     /// Per-thread draft text in the active thread's bottom reply dock.
@@ -248,6 +250,7 @@ impl Default for State {
             draft_skill_overrides: ThreadSkillOverrides::default(),
             draft_instruction_overrides: ThreadSkillOverrides::default(),
             draft_plan_mode: false,
+            draft_chat_mode: ChatMode::Project,
             plan_build_profile: HashMap::new(),
             reply_drafts: HashMap::new(),
             reply_attachments: HashMap::new(),
@@ -348,6 +351,7 @@ impl State {
         self.draft_skill_overrides.clear();
         self.draft_instruction_overrides.clear();
         self.draft_plan_mode = false;
+        self.draft_chat_mode = ChatMode::Project;
         self.editing_title = false;
         self.search_open = false;
         self.search_query.clear();
@@ -476,6 +480,7 @@ impl State {
         self.prompt_attachments.clear();
         self.selected_task = None;
         self.draft_plan_mode = false;
+        self.draft_chat_mode = ChatMode::Project;
         self.prompt_input = None;
         self.file_picker.close(None, false);
         self.select_thread(thread_id);

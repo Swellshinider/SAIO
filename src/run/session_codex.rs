@@ -118,13 +118,21 @@ pub(super) fn open(
     // ponytail: the handshake blocks the supervisor thread for up to twice `HANDSHAKE`; move it
     // to a worker if a slow client start ever stalls other threads.
     let thread_id = session
-        .handshake(&replies, &config, model, &controls, launch.memory.as_ref())
+        .handshake(
+            &replies,
+            &config,
+            model,
+            &controls,
+            launch.memory.as_ref(),
+            launch.config_mcp.as_ref(),
+        )
         .ok_or("session_closed")?;
     {
         let mut state = lock(&session.state);
         state.thread_id = thread_id.clone();
         state.quiet = false;
         state.memory = launch.memory.is_some();
+        state.config_mcp = launch.config_mcp.is_some();
     }
     let _ = events.send(SessionEvent::Started {
         session_ref: Some(ThreadSessionRef {
@@ -142,6 +150,7 @@ fn thread_start_params(
     model: &str,
     controls: &Controls,
     memory: Option<&crate::memory::Server>,
+    config_mcp: Option<&crate::config_mcp::Server>,
 ) -> Value {
     let read_only = config.permission_mode.is_read_only() || !controls.write;
     let mut params = json!({
@@ -169,9 +178,19 @@ fn thread_start_params(
     if let Some(effort) = config.effort.codex_value() {
         params["config"]["model_reasoning_effort"] = json!(effort);
     }
-    // Its tools are approved by the client's own setting: they only reach the project's memory.
-    if let Some(server) = memory {
-        params["config"]["mcp_servers"] = server.codex_table();
+    // SAIO's built-in MCP servers (`saio_memory` / `saio_config`) are approved by their server
+    // settings.
+    let mut mcp_servers = serde_json::Map::new();
+    if let Some(server) = memory
+        && let Some(entry) = server.codex_table().get(crate::memory::SERVER)
+    {
+        mcp_servers.insert(crate::memory::SERVER.to_owned(), entry.clone());
+    }
+    if let Some(server) = config_mcp {
+        mcp_servers.insert(crate::config_mcp::SERVER.to_owned(), server.codex_entry());
+    }
+    if !mcp_servers.is_empty() {
+        params["config"]["mcp_servers"] = Value::Object(mcp_servers);
     }
     params
 }
@@ -194,6 +213,7 @@ impl CodexSession {
         model: &str,
         controls: &Controls,
         memory: Option<&crate::memory::Server>,
+        config_mcp: Option<&crate::config_mcp::Server>,
     ) -> Option<String> {
         self.call(
             replies,
@@ -201,7 +221,7 @@ impl CodexSession {
             json!({"clientInfo": {"name": "saio", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         self.wire.send(&json!({"method": "initialized"})).ok()?;
-        let params = thread_start_params(config, model, controls, memory);
+        let params = thread_start_params(config, model, controls, memory, config_mcp);
         let started = self.call(replies, "thread/start", params)?;
         started["thread"]["id"]
             .as_str()
@@ -297,6 +317,8 @@ struct State {
     quiet: bool,
     /// The project memory tool is configured, so its approval requests are answered.
     memory: bool,
+    /// The SAIO configuration MCP server is configured, so its approval requests are answered.
+    config_mcp: bool,
 }
 
 impl State {
@@ -312,6 +334,7 @@ impl State {
             total: (0, 0),
             quiet: true,
             memory: false,
+            config_mcp: false,
         }
     }
 
@@ -664,12 +687,14 @@ impl State {
                 return self.on_approval(method, id, params);
             }
             "applyPatchApproval" | "execCommandApproval" => json!({"decision": "denied"}),
-            // The memory tool is approved by its server setting. Should the client still ask
-            // for one of its calls, that call is answered yes. Any other server is declined.
+            // Built-in SAIO MCP tools are approved by their server settings. Should the client
+            // still ask for one of their calls, that call is answered yes. Any other server is
+            // declined.
             "mcpServer/elicitation/request"
-                if self.memory
-                    && params["serverName"] == crate::memory::SERVER
-                    && params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+                if params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
+                    && ((self.memory && params["serverName"] == crate::memory::SERVER)
+                        || (self.config_mcp
+                            && params["serverName"] == crate::config_mcp::SERVER)) =>
             {
                 json!({"action": "accept"})
             }

@@ -693,11 +693,17 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         permission_mode: mode,
         workdir: std::path::PathBuf::from("/work"),
         memory: false,
+        config_mcp: None,
         endpoint: None,
     };
 
-    let plan_params =
-        thread_start_params(&open_for(PermissionMode::Plan), "default", &controls, None);
+    let plan_params = thread_start_params(
+        &open_for(PermissionMode::Plan),
+        "default",
+        &controls,
+        None,
+        None,
+    );
     assert_eq!(plan_params["sandbox"], "read-only");
     assert_eq!(plan_params["config"]["web_search"], "disabled");
     assert!(
@@ -708,7 +714,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
 
     let mut high_open = open_for(PermissionMode::Ask);
     high_open.effort = ReasoningEffort::Max;
-    let high_params = thread_start_params(&high_open, "default", &controls, None);
+    let high_params = thread_start_params(&high_open, "default", &controls, None, None);
     assert_eq!(high_params["config"]["model_reasoning_effort"], "xhigh");
 
     let mut state = fresh();
@@ -727,12 +733,103 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         "default",
         &controls,
         None,
+        None,
     );
     assert_eq!(ro_params["sandbox"], "read-only");
     assert_eq!(ro_params["config"]["web_search"], "disabled");
 
-    let auto_params =
-        thread_start_params(&open_for(PermissionMode::Auto), "default", &controls, None);
+    let auto_params = thread_start_params(
+        &open_for(PermissionMode::Auto),
+        "default",
+        &controls,
+        None,
+        None,
+    );
     assert_eq!(auto_params["sandbox"], "workspace-write");
     assert_eq!(auto_params["config"]["web_search"], "live");
+}
+
+#[test]
+fn config_mcp_params_and_elicitation_auto_approval() {
+    let profile = crate::run::thread::direct_chat_profile(
+        "codex",
+        "Codex",
+        "default",
+        &crate::model::ToolPolicy::default(),
+    );
+    let controls = Controls {
+        read: true,
+        write: true,
+        shell: true,
+        web: false,
+        allow: vec![],
+        deny: vec![],
+        codex_off: vec![],
+    };
+    let open = SessionOpen {
+        thread_id: "th-cfg".into(),
+        profile,
+        model_override: None,
+        effort: ReasoningEffort::Default,
+        policy: crate::model::ToolPolicy::default(),
+        permission_mode: PermissionMode::ReadOnly,
+        workdir: std::path::PathBuf::from("/work"),
+        memory: false,
+        config_mcp: Some(std::path::PathBuf::from("/cfg")),
+        endpoint: None,
+    };
+    let mem = crate::memory::Server::new(Path::new("/bin/saio"), Path::new("/work")).unwrap();
+    let cfg = crate::config_mcp::Server::new(
+        Path::new("/bin/saio"),
+        Path::new("/cfg"),
+        Path::new("/work"),
+    )
+    .unwrap();
+
+    let only_cfg = thread_start_params(&open, "default", &controls, None, Some(&cfg));
+    assert_eq!(only_cfg["sandbox"], "read-only");
+    assert!(
+        only_cfg["config"]["mcp_servers"]
+            .get("saio_config")
+            .is_some()
+    );
+    assert!(
+        only_cfg["config"]["mcp_servers"]
+            .get("saio_memory")
+            .is_none()
+    );
+
+    let both = thread_start_params(&open, "default", &controls, Some(&mem), Some(&cfg));
+    assert!(both["config"]["mcp_servers"].get("saio_config").is_some());
+    assert!(both["config"]["mcp_servers"].get("saio_memory").is_some());
+
+    let elicitation = |server: &str| {
+        json!({
+            "id": 9,
+            "method": "mcpServer/elicitation/request",
+            "params": {
+                "serverName": server,
+                "_meta": {"codex_approval_kind": "mcp_tool_call"},
+            }
+        })
+    };
+
+    let mut state = in_turn();
+    assert_eq!(
+        sent(feed(&mut state, elicitation("saio_config")))[0]["result"]["action"],
+        "decline"
+    );
+    state.config_mcp = true;
+    assert_eq!(
+        sent(feed(&mut state, elicitation("saio_config")))[0]["result"]["action"],
+        "accept"
+    );
+    assert_eq!(
+        sent(feed(&mut state, elicitation("saio_memory")))[0]["result"]["action"],
+        "decline"
+    );
+    assert_eq!(
+        sent(feed(&mut state, elicitation("other")))[0]["result"]["action"],
+        "decline"
+    );
 }

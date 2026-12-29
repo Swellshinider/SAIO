@@ -13,7 +13,7 @@ mod registry;
 pub(crate) mod tests;
 
 pub use registry::{
-    Recent, Registry, ThemePreference, ZOOM_LEVELS, app_db_path, config_dir,
+    AppPreferencesPatch, Recent, Registry, ThemePreference, ZOOM_LEVELS, app_db_path, config_dir,
     release_notes_cache_path, step_zoom, updates_dir,
 };
 

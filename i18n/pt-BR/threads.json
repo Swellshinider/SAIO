@@ -225,5 +225,14 @@
   "threads.plan.approve": "Aprovar e implementar",
   "threads.plan.request_changes": "Solicitar alterações",
   "threads.plan.dismiss": "Sair do modo Plano",
+  "threads.chat_mode.command_config_desc": "Ajustar configurações do SAIO, agentes, fluxos, habilidades, instruções e políticas (os arquivos do projeto permanecem somente leitura).",
+  "threads.chat_mode.command_help_desc": "Fazer perguntas sobre como o SAIO funciona e como usá-lo (os arquivos do projeto permanecem somente leitura).",
+  "threads.chat_mode.config_pill": "Config. do SAIO",
+  "threads.chat_mode.help_pill": "Ajuda do SAIO",
+  "threads.chat_mode.config_tooltip": "O modo Config. do SAIO está ativo. Os arquivos do projeto ficam somente leitura enquanto as configurações do SAIO podem ser inspecionadas e atualizadas. Clique ou digite /build para voltar ao chat do projeto.",
+  "threads.chat_mode.help_tooltip": "O modo Ajuda do SAIO está ativo. Os arquivos do projeto ficam somente leitura enquanto perguntas sobre o SAIO são respondidas. Clique ou digite /build para voltar ao chat do projeto.",
+  "threads.chat_mode.locked": "Aguarde o turno terminar antes de alterar o modo da conversa.",
+  "threads.chat_mode.location_readonly": "Os arquivos do projeto ficam somente leitura neste modo; nenhum worktree é criado.",
+  "threads.inspector.chat_mode": "Modo",
   "threads.inspector.skills": "Habilidades ativas"
 }

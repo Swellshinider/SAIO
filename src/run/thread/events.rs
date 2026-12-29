@@ -251,14 +251,17 @@ impl Worker {
         output: Option<&str>,
         state: ToolItemState,
     ) {
-        let item_id = {
+        let (item_id, is_config_mode) = {
             let Some(live) = self.sessions.get(thread_id) else {
                 return;
             };
             if live.active_turn != Some(turn) {
                 return;
             }
-            live.tool_items.get(call_id).cloned()
+            (
+                live.tool_items.get(call_id).cloned(),
+                live.chat_mode == ChatMode::Config,
+            )
         };
         let Some(item_id) = item_id else {
             return;
@@ -267,7 +270,11 @@ impl Worker {
             .store
             .get::<ThreadItem>(crate::store::THREAD_ITEM, &item_id)
         {
+            let mut config_tool_done = false;
             if let ThreadItemKind::ToolCall {
+                name,
+                summary,
+                input,
                 output: slot,
                 state: st,
                 ..
@@ -278,9 +285,18 @@ impl Worker {
                     *slot = (!clean.is_empty()).then_some(clean);
                 }
                 *st = state;
+                if is_config_mode
+                    && state == ToolItemState::Done
+                    && is_saio_config_tool(name, summary, input)
+                {
+                    config_tool_done = true;
+                }
             }
             let _ = self.store.save_thread_item(&item);
             self.emit_changed(thread_id);
+            if config_tool_done {
+                self.emit_saio_config_changed();
+            }
         }
     }
 
@@ -540,4 +556,11 @@ impl Worker {
         }
         None
     }
+}
+
+fn is_saio_config_tool(name: &str, summary: &str, input: &str) -> bool {
+    name.contains(crate::config_mcp::SERVER)
+        || name.starts_with("saio_")
+        || summary.contains(crate::config_mcp::SERVER)
+        || (name == "call_mcp_tool" && input.contains(crate::config_mcp::SERVER))
 }

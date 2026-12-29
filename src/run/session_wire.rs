@@ -38,6 +38,8 @@ pub(super) struct Launch {
     pub files: PathBuf,
     /// The project memory tool the client is given. `None` when it is off.
     pub memory: Option<crate::memory::Server>,
+    /// The SAIO configuration MCP server. `Some` only in `/config` chat sessions.
+    pub config_mcp: Option<crate::config_mcp::Server>,
 }
 
 pub(super) struct Wire {

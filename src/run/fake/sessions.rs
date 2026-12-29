@@ -89,6 +89,8 @@ pub struct ScriptedSessions {
     pub opened_targets: Mutex<Vec<(String, String, ReasoningEffort)>>,
     /// Whether each session opened, in order, was given the project memory tool.
     pub memory: Mutex<Vec<bool>>,
+    /// The `config_mcp` directory passed to each session opened, in order.
+    pub config_mcp: Mutex<Vec<Option<PathBuf>>>,
     /// The backend cannot open sessions at all, as the real one today.
     pub unsupported: AtomicBool,
 }
@@ -96,6 +98,10 @@ pub struct ScriptedSessions {
 impl ScriptedSessions {
     pub fn push(&self, turn: ScriptedTurn) {
         self.turns.lock().unwrap().push_back(turn);
+    }
+
+    pub fn config_mcp(&self) -> Vec<Option<PathBuf>> {
+        self.config_mcp.lock().unwrap().clone()
     }
 }
 

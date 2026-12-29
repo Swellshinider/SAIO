@@ -5,7 +5,7 @@ use super::*;
 impl Worker {
     pub(super) fn start_thread(
         &mut self,
-        input: ThreadCreate,
+        mut input: ThreadCreate,
         raw_text: &str,
         raw_attachments: &[String],
     ) -> Result<()> {
@@ -14,7 +14,15 @@ impl Worker {
         if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-        if input.location == ExecutionLocation::Local && self.store.has_active_local_thread(None)? {
+        let chat_mode = input.chat_mode;
+        if chat_mode.is_saio_assistant() {
+            input.location = ExecutionLocation::Local;
+            input.permission_mode = Some(PermissionMode::ReadOnly);
+        }
+        if !chat_mode.is_saio_assistant()
+            && input.location == ExecutionLocation::Local
+            && self.store.has_active_local_thread(None)?
+        {
             return Err(Error::Validation("local_turn_active"));
         }
         let direct = input.profile_id.is_empty();
@@ -43,11 +51,21 @@ impl Worker {
                 self.validate_runnable_profile(&input.profile_id, input.model_override.as_deref())?;
             (profile, policy, None)
         };
-        let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
+        let permission_mode = if chat_mode.is_saio_assistant() {
+            PermissionMode::ReadOnly
+        } else if input.permission_mode == Some(PermissionMode::Plan) {
             PermissionMode::Plan
         } else {
             PermissionMode::default_for(&profile)
         };
+        let config_mcp = match chat_mode {
+            ChatMode::Config => Some(
+                self.config_dir()
+                    .ok_or(Error::Validation("app_db_unavailable"))?,
+            ),
+            ChatMode::Help | ChatMode::Project => None,
+        };
+        let use_memory = !chat_mode.is_saio_assistant() && self.limits().project_memory;
         // Before anything is made on disk: check session support and static attachment rules so
         // an unsupported backend or denied/malformed attachment never creates and discards a tree.
         if !self.backend.sessions_supported() {
@@ -107,11 +125,21 @@ impl Worker {
                 return Err(Error::Validation(code));
             }
         };
-        let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
+        let (resolved_skills, resolved_instructions) = if chat_mode.is_saio_assistant() {
+            (
+                crate::skills::ResolvedSkills::default(),
+                crate::skills::ResolvedSkills::default(),
+            )
+        } else {
+            (
+                self.resolve_thread_skills(&profile, &thread.skill_overrides),
+                self.resolve_thread_instructions(&profile, &thread.instruction_overrides),
+            )
+        };
         let skills_fp = crate::skills::fingerprint(&resolved_skills);
-        let resolved_instructions =
-            self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
         let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
+        thread.chat_mode = chat_mode;
+        thread.permission_mode = permission_mode;
         if thread.title.is_empty() {
             thread.title = derive_title_from_message(&cleaned);
             thread.title_is_default = false;
@@ -148,9 +176,12 @@ impl Worker {
             model_override,
             effort,
             permission_mode,
+            chat_mode,
             workdir,
             skills_fp,
             instructions_fp,
+            use_memory,
+            config_mcp,
         ) {
             Ok(live) => live,
             // The conversation is already on screen: the failure shows in it, and the next
@@ -167,15 +198,25 @@ impl Worker {
         }
 
         live.start_turn_state(1, permission_mode);
-        let preamble = build_session_preamble_with_guidance(
-            &profile,
-            &policy,
-            permission_mode,
-            &resolved_skills,
-            &resolved_instructions,
-            live.memory,
-            &self.redactor,
-        );
+        let preamble = match chat_mode {
+            ChatMode::Config => build_config_preamble(&self.store, &self.root, &self.redactor),
+            ChatMode::Help => build_help_preamble(
+                self.app_store.as_ref(),
+                &self.store,
+                self.config_dir().as_deref(),
+                &self.root,
+                &self.redactor,
+            ),
+            ChatMode::Project => build_session_preamble_with_guidance(
+                &profile,
+                &policy,
+                permission_mode,
+                &resolved_skills,
+                &resolved_instructions,
+                live.memory,
+                &self.redactor,
+            ),
+        };
         let first_turn_text = match file_block {
             Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{cleaned}"),
             None => format!("{preamble}\n\nOperator message:\n{cleaned}"),
@@ -409,7 +450,9 @@ impl Worker {
         {
             return Err(Error::Validation("thread_active"));
         }
-        if thread.location == ExecutionLocation::Local
+        let chat_mode = thread.chat_mode;
+        if !chat_mode.is_saio_assistant()
+            && thread.location == ExecutionLocation::Local
             && self.store.has_active_local_thread(Some(thread_id))?
         {
             return Err(Error::Validation("local_turn_active"));
@@ -427,9 +470,19 @@ impl Worker {
         }
 
         let (profile, policy) = self.resolve_thread_runtime(&thread)?;
-        if thread.permission_mode != PermissionMode::Plan {
+        if chat_mode.is_saio_assistant() {
+            thread.permission_mode = PermissionMode::ReadOnly;
+        } else if thread.permission_mode != PermissionMode::Plan {
             thread.permission_mode = PermissionMode::default_for(&profile);
         }
+        let config_mcp = match chat_mode {
+            ChatMode::Config => Some(
+                self.config_dir()
+                    .ok_or(Error::Validation("app_db_unavailable"))?,
+            ),
+            ChatMode::Help | ChatMode::Project => None,
+        };
+        let use_memory = !chat_mode.is_saio_assistant() && self.limits().project_memory;
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
@@ -472,13 +525,22 @@ impl Worker {
             None => (None, Vec::new()),
         };
 
-        let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
+        let (resolved_skills, resolved_instructions) = if chat_mode.is_saio_assistant() {
+            (
+                crate::skills::ResolvedSkills::default(),
+                crate::skills::ResolvedSkills::default(),
+            )
+        } else {
+            (
+                self.resolve_thread_skills(&profile, &thread.skill_overrides),
+                self.resolve_thread_instructions(&profile, &thread.instruction_overrides),
+            )
+        };
         let skills_fp = crate::skills::fingerprint(&resolved_skills);
-        let resolved_instructions =
-            self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
         let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
         // Reuse existing live session only if profile, policy, model override, effort, resolved
-        // skills, and permission mode match (or the live session supports switching modes in place).
+        // skills, chat mode, MCP configuration, and permission mode match (or the live session
+        // supports switching modes in place).
         let needs_new_session = match self.sessions.get(thread_id) {
             Some(live) => {
                 live.profile != profile
@@ -487,7 +549,9 @@ impl Worker {
                     || live.effort != thread.effort
                     || live.skills_fingerprint != skills_fp
                     || live.instructions_fingerprint != instructions_fp
-                    || live.memory != self.limits().project_memory
+                    || live.memory != use_memory
+                    || live.chat_mode != chat_mode
+                    || live.config_mcp != config_mcp
                     || live.endpoint != self.local_endpoint(&profile)
                     || (live.permission_mode != thread.permission_mode
                         && !live
@@ -519,18 +583,26 @@ impl Worker {
                 Some(context) => format!("{context}\n\nNew operator message:\n{cleaned}"),
                 None => format!("New operator message:\n{cleaned}"),
             });
-            format!(
-                "{}\n\n{message}",
-                build_session_preamble_with_guidance(
+            let preamble = match chat_mode {
+                ChatMode::Config => build_config_preamble(&self.store, &self.root, &self.redactor),
+                ChatMode::Help => build_help_preamble(
+                    self.app_store.as_ref(),
+                    &self.store,
+                    self.config_dir().as_deref(),
+                    &self.root,
+                    &self.redactor,
+                ),
+                ChatMode::Project => build_session_preamble_with_guidance(
                     &profile,
                     &policy,
                     thread.permission_mode,
                     &resolved_skills,
                     &resolved_instructions,
-                    self.limits().project_memory,
-                    &self.redactor
-                )
-            )
+                    use_memory,
+                    &self.redactor,
+                ),
+            };
+            format!("{preamble}\n\n{message}")
         } else {
             match extra_context {
                 Some(context) => format!("{context}\n\n{cleaned}"),
@@ -542,7 +614,9 @@ impl Worker {
             // Reload inside the transaction so concurrent `Runner::start_for_thread` updates
             // (`task_id`, `RunCard` seq) are never clobbered by a stale `Thread` snapshot.
             let mut thread = store.thread(thread_id)?;
-            if thread.permission_mode != PermissionMode::Plan {
+            if thread.chat_mode.is_saio_assistant() {
+                thread.permission_mode = PermissionMode::ReadOnly;
+            } else if thread.permission_mode != PermissionMode::Plan {
                 thread.permission_mode = PermissionMode::default_for(&profile);
             }
             if thread.archived {
@@ -551,7 +625,8 @@ impl Worker {
             if thread.status.is_active() {
                 return Err(Error::Validation("thread_active"));
             }
-            if thread.location == ExecutionLocation::Local
+            if !thread.chat_mode.is_saio_assistant()
+                && thread.location == ExecutionLocation::Local
                 && store.has_active_local_thread(Some(thread_id))?
             {
                 return Err(Error::Validation("local_turn_active"));
@@ -623,9 +698,12 @@ impl Worker {
                 thread.model_override.clone(),
                 thread.effort,
                 thread.permission_mode,
+                chat_mode,
                 workdir,
                 skills_fp,
                 instructions_fp,
+                use_memory,
+                config_mcp,
             ) {
                 Ok(live) => live,
                 Err(err) => {

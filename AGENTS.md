@@ -13,6 +13,10 @@ before changing files.
   source, logs and examples. Explain any required production dependency.
 - Update the relevant documentation in the same change. Cover new behavior
   with focused tests and report which checks ran.
+- Keep `/help` (`src/saio_help.rs`) and `/config` (`src/config_mcp/` tool schemas, handlers, and
+  workflow schema reference) in sync with the app: whenever a change alters user-facing screens,
+  settings, shortcuts, slash commands, workflow node kinds, triggers, agent/provider options, or
+  configuration schemas, review and update both in the same change before finishing work.
 - Clean up after running checks and tests as described in
   [Cleanup](docs/development.md#cleanup): remove scratch directories created during
   the task and leave `target/` intact for incremental Cargo builds.

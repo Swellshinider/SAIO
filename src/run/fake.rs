@@ -484,6 +484,11 @@ impl Backend for Scripted {
             config.effort,
         ));
         self.sessions.memory.lock().unwrap().push(config.memory);
+        self.sessions
+            .config_mcp
+            .lock()
+            .unwrap()
+            .push(config.config_mcp.clone());
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {
             session_ref: Some(ThreadSessionRef {

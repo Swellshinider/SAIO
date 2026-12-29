@@ -1,5 +1,5 @@
 //! Inline slash command, skill, and instruction selection for conversation context.
-use super::actions::set_plan_mode;
+use super::actions::{set_chat_mode, set_plan_mode};
 use super::*;
 use crate::theme::px;
 
@@ -71,6 +71,7 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
     let state = &app.projects[index].screens.threads;
     let locale = app.locale;
     let thread = state.cached_thread.as_ref().map(|(t, _, _)| t);
+    let chat_mode = thread.map_or(state.draft_chat_mode, |t| t.chat_mode);
     let in_plan = thread.map_or(state.draft_plan_mode, |t| {
         t.permission_mode == PermissionMode::Plan
     });
@@ -80,7 +81,7 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
             name: "/plan".to_owned(),
             description: locale.text("threads.plan.command_plan_desc").to_owned(),
             kind: EntryKind::Command,
-            active: in_plan,
+            active: chat_mode == ChatMode::Project && in_plan,
             inherited: false,
         },
         Entry {
@@ -88,7 +89,27 @@ fn entries(app: &SaioApp, index: usize) -> Vec<Entry> {
             name: "/build".to_owned(),
             description: locale.text("threads.plan.command_build_desc").to_owned(),
             kind: EntryKind::Command,
-            active: !in_plan,
+            active: chat_mode == ChatMode::Project && !in_plan,
+            inherited: false,
+        },
+        Entry {
+            id: "config".to_owned(),
+            name: "/config".to_owned(),
+            description: locale
+                .text("threads.chat_mode.command_config_desc")
+                .to_owned(),
+            kind: EntryKind::Command,
+            active: chat_mode == ChatMode::Config,
+            inherited: false,
+        },
+        Entry {
+            id: "help".to_owned(),
+            name: "/help".to_owned(),
+            description: locale
+                .text("threads.chat_mode.command_help_desc")
+                .to_owned(),
+            kind: EntryKind::Command,
+            active: chat_mode == ChatMode::Help,
             inherited: false,
         },
     ];
@@ -189,7 +210,14 @@ pub(super) fn confirm_context_selection(
     };
     match entry.kind {
         EntryKind::Command => {
-            if !set_plan_mode(app, index, entry.id == "plan", cx) {
+            let ok = match entry.id.as_str() {
+                "plan" => set_plan_mode(app, index, true, cx),
+                "build" => set_plan_mode(app, index, false, cx),
+                "config" => set_chat_mode(app, index, ChatMode::Config, cx),
+                "help" => set_chat_mode(app, index, ChatMode::Help, cx),
+                _ => false,
+            };
+            if !ok {
                 return;
             }
         }

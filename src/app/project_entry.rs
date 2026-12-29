@@ -422,16 +422,17 @@ impl ProjectEntry {
         }
     }
 
-    /// Takes what the runner and thread supervisor report; returns `(cadence, changed)`.
+    /// Takes what the runner and thread supervisor report; returns `(cadence, changed, config_changed)`.
     pub(super) fn tick(
         &mut self,
         wake: &Arc<WakeSignal>,
         locale: Locale,
         toasts: &mut Toasts,
-    ) -> (Option<Duration>, bool) {
+    ) -> (Option<Duration>, bool, bool) {
         self.wire(wake);
         let mut next_poll: Option<Duration> = None;
         let mut changed = false;
+        let mut config_changed = false;
 
         if let Some(runner) = &self.runner {
             for notice in runner.notices() {
@@ -619,7 +620,7 @@ impl ProjectEntry {
             .unwrap_or_default();
         for notice in notices {
             changed = true;
-            self.thread_notice(notice, locale, toasts);
+            config_changed |= self.thread_notice(notice, locale, toasts);
         }
 
         // The Task Picker's countdown is on screen while it waits.
@@ -642,7 +643,7 @@ impl ProjectEntry {
         } else {
             next_poll
         };
-        (cadence, refreshed)
+        (cadence, refreshed, config_changed)
     }
 
     pub(super) fn thread_notice(
@@ -650,7 +651,7 @@ impl ProjectEntry {
         notice: ThreadNotice,
         locale: Locale,
         toasts: &mut Toasts,
-    ) {
+    ) -> bool {
         match notice {
             ThreadNotice::Created(id) => {
                 self.screens.threads.on_thread_created(id);
@@ -683,6 +684,14 @@ impl ProjectEntry {
                     .threads
                     .on_files(thread_id.as_deref(), files, truncated);
             }
+            ThreadNotice::SaioConfigChanged => {
+                self.screens.policies.reload_if_clean();
+                self.screens.runs.automation_changed();
+                self.screens.runs.mark_stale();
+                self.screens.tasks.refresh();
+                self.screens.threads.refresh();
+                return true;
+            }
             ThreadNotice::Failed {
                 thread_id,
                 error,
@@ -711,6 +720,7 @@ impl ProjectEntry {
                 }
             }
         }
+        false
     }
 
     pub(super) fn stop(&mut self, wake: &Arc<WakeSignal>) {

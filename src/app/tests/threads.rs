@@ -828,3 +828,52 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
         window.draw(cx).clear(cx);
     });
 }
+
+#[gpui_kit::test]
+fn saio_config_changed_notice_reloads_preferences_and_clean_policies(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("saio-config-reload", flow_nodes);
+    let root = seed.dir.0.clone();
+    let cfg_dir = seed.dir.0.join(".test-config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let registry = Registry::load_preferences_in(&cfg_dir).unwrap();
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            root.clone(),
+            Some(seed.ws),
+            Locale::English,
+            registry,
+            factory(&fake),
+            seed.app_db.clone(),
+            cx,
+        )
+    });
+
+    // Apply an external preferences patch to recent.json.
+    Registry::apply_preferences_patch_in(
+        &cfg_dir,
+        project::AppPreferencesPatch {
+            locale: Some(Some("es".into())),
+            theme: Some(ThemePreference::Light),
+            zoom: Some(125),
+            max_queued_messages: Some(18),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    app.update(cx, |app, cx| {
+        let changed = app.projects[0].thread_notice(
+            ThreadNotice::SaioConfigChanged,
+            app.locale,
+            &mut app.toasts,
+        );
+        assert!(changed, "SaioConfigChanged must signal external reload");
+        app.reload_external_config(cx);
+        assert_eq!(app.locale, Locale::Spanish);
+        assert_eq!(app.registry.theme, ThemePreference::Light);
+        assert_eq!(app.registry.zoom, 125);
+        assert_eq!(app.registry.max_queued_messages, 18);
+    });
+}

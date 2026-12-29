@@ -105,6 +105,10 @@ impl Worker {
             .send(ThreadNotice::Deleted(thread_id.to_owned()));
     }
 
+    pub(super) fn emit_saio_config_changed(&self) {
+        let _ = self.notices.send(ThreadNotice::SaioConfigChanged);
+    }
+
     pub(super) fn emit_failed(
         &self,
         thread_id: Option<&str>,
@@ -298,6 +302,11 @@ impl Worker {
             }
             ThreadCommand::SetPermissionMode { thread_id, mode } => {
                 if let Err(err) = self.set_permission_mode(&thread_id, mode) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::SetChatMode { thread_id, mode } => {
+                if let Err(err) = self.set_chat_mode(&thread_id, mode) {
                     self.emit_failed(Some(&thread_id), err, None);
                 }
             }

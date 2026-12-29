@@ -57,6 +57,7 @@ pub(super) fn open(
     let settings = launch.files.join("claude-settings.json");
     let mcp = launch.files.join("claude-mcp.json");
     let user_config = config.profile.permissions.load_user_config;
+    let mcp_doc = mcp_config_json(launch.memory.as_ref(), launch.config_mcp.as_ref());
     // Relative to the workdir, so a project path with a space still passes a shim.
     let relative = |path: &Path| relative_to(path, &config.workdir).replace('\\', "/");
     let args = args(
@@ -65,7 +66,7 @@ pub(super) fn open(
         &relative(&settings),
         &tools.join(","),
         user_config,
-        launch.memory.as_ref().map(|_| relative(&mcp)).as_deref(),
+        mcp_doc.as_ref().map(|_| relative(&mcp)).as_deref(),
     );
     // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
     if launch.shim && !args.iter().all(|arg| agent::shim_safe(arg)) {
@@ -73,12 +74,18 @@ pub(super) fn open(
     }
     std::fs::create_dir_all(&launch.files)
         .and_then(|()| {
-            let json = settings_json(&tools, &controls.deny, user_config, launch.memory.is_some());
+            let json = settings_json(
+                &tools,
+                &controls.deny,
+                user_config,
+                launch.memory.is_some(),
+                launch.config_mcp.is_some(),
+            );
             crate::project::replace_file(&settings, json.as_bytes())
         })
         .and_then(|()| {
-            launch.memory.as_ref().map_or(Ok(()), |server| {
-                crate::project::replace_file(&mcp, server.claude_config().as_bytes())
+            mcp_doc.as_deref().map_or(Ok(()), |doc| {
+                crate::project::replace_file(&mcp, doc.as_bytes())
             })
         })
         .map_err(|_| "storage")?;
@@ -93,6 +100,7 @@ pub(super) fn open(
     );
     state.user_config = user_config;
     state.memory = launch.memory.is_some();
+    state.config_mcp = launch.config_mcp.is_some();
     let state = Arc::new(Mutex::new(state));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut ready = Some(ready_tx);
@@ -165,11 +173,45 @@ fn tools(controls: &Controls, mode: PermissionMode) -> Vec<&'static str> {
     tools
 }
 
+/// Combines `saio_memory` and `saio_config` into one `--mcp-config` JSON document.
+fn mcp_config_json(
+    memory: Option<&crate::memory::Server>,
+    config_mcp: Option<&crate::config_mcp::Server>,
+) -> Option<String> {
+    let mut servers = serde_json::Map::new();
+    if let Some(server) = memory
+        && let Ok(doc) = serde_json::from_str::<Value>(&server.claude_config())
+        && let Some(entry) = doc["mcpServers"].get(crate::memory::SERVER)
+    {
+        servers.insert(crate::memory::SERVER.to_owned(), entry.clone());
+    }
+    if let Some(server) = config_mcp {
+        servers.insert(crate::config_mcp::SERVER.to_owned(), server.claude_entry());
+    }
+    (!servers.is_empty()).then(|| json!({"mcpServers": servers}).to_string())
+}
+
+/// Whether `mcp_servers` in Claude Code's init message contains only the servers SAIO configured.
+fn claude_servers_ok(servers: &Value, memory: bool, config_mcp: bool) -> bool {
+    servers.as_array().is_some_and(|list| {
+        list.iter().all(|s| {
+            (memory && s["name"] == crate::memory::SERVER)
+                || (config_mcp && s["name"] == crate::config_mcp::SERVER)
+        })
+    })
+}
+
 /// The settings file. Only the readers are allowed outright: everything else reaches
 /// `can_use_tool`, also in Auto mode, so SAIO's gate decides. No `defaultMode`, unless the
 /// operator's own settings are loaded: then SAIO's file sets the mode it checks for. The
-/// memory tools are allowed too, in every mode: they only reach the project's memory.
-fn settings_json(tools: &[&str], deny: &[String], user_config: bool, memory: bool) -> String {
+/// memory and config MCP tools are allowed too when their respective servers are active.
+fn settings_json(
+    tools: &[&str],
+    deny: &[String],
+    user_config: bool,
+    memory: bool,
+    config_mcp: bool,
+) -> String {
     let mut allow: Vec<String> = tools
         .iter()
         .filter(|t| READ_TOOLS.contains(t))
@@ -177,6 +219,9 @@ fn settings_json(tools: &[&str], deny: &[String], user_config: bool, memory: boo
         .collect();
     if memory {
         allow.extend(crate::memory::claude_tools());
+    }
+    if config_mcp {
+        allow.extend(crate::config_mcp::claude_tools());
     }
     let ask: Vec<&str> = tools.iter().copied().filter(|t| *t == "Bash").collect();
     let mut permissions = json!({"allow": allow, "deny": deny, "ask": ask});
@@ -264,6 +309,8 @@ struct State {
     user_config: bool,
     /// The memory tool's server and tools are expected.
     memory: bool,
+    /// The SAIO configuration MCP server and tools are expected.
+    config_mcp: bool,
     started: bool,
     turn: Option<u32>,
     interrupting: bool,
@@ -291,6 +338,7 @@ impl State {
             tools,
             user_config: false,
             memory: false,
+            config_mcp: false,
             started: false,
             turn: None,
             interrupting: false,
@@ -326,12 +374,13 @@ impl State {
                 t.as_str().is_some_and(|t| {
                     self.tools.contains(&t)
                         || (self.memory && crate::memory::is_claude_tool(t))
+                        || (self.config_mcp && crate::config_mcp::is_claude_tool(t))
                         || (self.user_config && t.starts_with("mcp__"))
                 })
             })
         });
         let mcp_ok =
-            self.user_config || crate::memory::claude_servers_ok(&v["mcp_servers"], self.memory);
+            self.user_config || claude_servers_ok(&v["mcp_servers"], self.memory, self.config_mcp);
         if !tools_ok || !mcp_ok || v["permissionMode"] != "default" {
             self.closed = true;
             return vec![

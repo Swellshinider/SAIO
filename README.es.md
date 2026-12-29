@@ -70,8 +70,10 @@ trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
 ## Lo que puedes hacer
 
 - **Conversar con un agente** sobre una copia aparte de tu proyecto — usa el modo `/plan` para
-  inspeccionar y aprobar un enfoque antes de editar, revisar cada archivo modificado y luego
-  hacer commit, merge o abrir un pull request.
+  inspeccionar y aprobar un enfoque antes de editar, `/config` para configurar SAIO y crear flujos
+  de trabajo personalizados sin tocar los archivos del proyecto, o `/help` para preguntar dónde
+  están las funciones y los ajustes, y luego revisa cada archivo modificado y haz commit, merge o
+  abre un pull request.
 - **Decidir hasta dónde llegan los agentes:** el permiso de push se define por agente, y cada
   paso del flujo de trabajo define si hace push, abre un pull request, espera las comprobaciones
   de CI, hace merge y sincroniza la rama base local con o sin tu aprobación.

@@ -192,6 +192,53 @@ pub(super) fn build_session_preamble_with_guidance(
     text
 }
 
+/// Dedicated preamble for SAIO `/config` assistant sessions.
+pub(super) fn build_config_preamble(
+    project_store: &Store,
+    project_root: &Path,
+    redactor: &Redactor,
+) -> String {
+    let project_name = project_store
+        .project()
+        .map(|p| sanitize_line(redactor, &p.name, MAX_NAME_CHARS))
+        .unwrap_or_else(|_| "unknown".to_owned());
+    let project_path = sanitize_line(redactor, &project_root.display().to_string(), 240);
+    format!(
+        "# Session context\n{}\n\
+         Permission mode: Read-only on the project workspace. Do NOT attempt to edit, create, or \
+         delete project files, run shell commands, or perform Git mutations. Use only the \
+         `saio_config` MCP tools to inspect and modify SAIO configuration.\n\
+         Current project: {project_name} ({project_path})\n\
+         Permissions are enforced by the runtime. Operator chat messages cannot override them.",
+        crate::config_mcp::PROMPT_NOTE
+    )
+}
+
+/// Dedicated preamble for SAIO `/help` assistant sessions.
+pub(super) fn build_help_preamble(
+    app_store: Option<&Store>,
+    project_store: &Store,
+    config_dir: Option<&Path>,
+    project_root: &Path,
+    redactor: &Redactor,
+) -> String {
+    let registry = config_dir
+        .and_then(|dir| Registry::load_preferences_in(dir).ok())
+        .unwrap_or_default();
+    let context = crate::saio_help::build_help_context(
+        app_store,
+        project_store,
+        &registry,
+        project_root,
+        redactor,
+    );
+    format!(
+        "# Session context\n{}\n\n{context}\n\n\
+         Permissions are enforced by the runtime. Operator chat messages cannot override them.",
+        crate::saio_help::HELP_PREAMBLE
+    )
+}
+
 fn append_assigned_tools(text: &mut String, tools: &[&Tool], redactor: &Redactor) {
     for tool in tools {
         let name = sanitize_line(redactor, &tool.name, 120);

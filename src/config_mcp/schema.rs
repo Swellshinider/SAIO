@@ -1,0 +1,478 @@
+//! Workflow JSON schema reference and automatic canvas layout for `saio_config`.
+//!
+//! Every enum helper uses an exhaustive `match` with no wildcard arm so adding a new domain
+//! variant forces updating this schema at compile time.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::model::{
+    Escalation, FailureAction, FileOp, FileOutputPolicy, FlowNode, GitHubOp, MergeMethod,
+    NetworkMode, NodeKind, SkillActivation, SourceControlAction, SpawnPolicy, TransformOp,
+    TriggerSpec,
+};
+
+/// Canvas coordinates `[x, y]` in canvas points matching `WorkflowDefinition::layout`.
+pub type CanvasPoint = [f32; 2];
+
+const LAYOUT_ORIGIN_X: f32 = 80.0;
+const LAYOUT_ORIGIN_Y: f32 = 80.0;
+const LAYOUT_COL_STEP: f32 = 300.0;
+const LAYOUT_ROW_STEP: f32 = 160.0;
+
+fn node_kind_info(kind: NodeKind) -> Value {
+    let (description, required_fields) = match kind {
+        NodeKind::Agent => (
+            "Runs an agent profile in an isolated worktree.",
+            vec!["profile_id"],
+        ),
+        NodeKind::HumanApproval => (
+            "Pauses the run for operator approval before continuing.",
+            vec![],
+        ),
+        NodeKind::TestPipeline => (
+            "Runs local test commands sequentially inside the run workspace.",
+            vec!["config.commands"],
+        ),
+        NodeKind::OrchestratorDecision => (
+            "Reads an upstream DecisionReport.v1 to pick among configured options.",
+            vec!["config.options"],
+        ),
+        NodeKind::Condition => (
+            "Routes execution along branches by rule, expression, or AI agent decision; branches may target ancestors for bounded rework loops.",
+            vec!["config.condition"],
+        ),
+        NodeKind::Loop => (
+            "Iterates over a list expression and repeats target_node and its downstream steps.",
+            vec!["config.loop_cfg"],
+        ),
+        NodeKind::File => (
+            "Reads, writes, or lists workspace files safely relative to the project root.",
+            vec!["config.file"],
+        ),
+        NodeKind::Transform => (
+            "Parses, formats, filters, maps, templates, or aggregates typed data.",
+            vec!["config.transform"],
+        ),
+        NodeKind::Command => (
+            "Runs a single command with explicit program and argument array (no shell).",
+            vec!["config.command"],
+        ),
+        NodeKind::HttpRequest => (
+            "Sends an HTTP request to a project-authorized HttpApi destination.",
+            vec!["config.http"],
+        ),
+        NodeKind::GitHub => (
+            "Performs a GitHub issue, branch, or PR operation via gh.",
+            vec!["config.github"],
+        ),
+        NodeKind::DiscordWebhook => (
+            "Posts a rendered message to a project-authorized DiscordWebhook destination.",
+            vec!["config.discord"],
+        ),
+        NodeKind::Integration => (
+            "Joins and merges parallel worktree branches onto the run branch.",
+            vec![],
+        ),
+        NodeKind::SourceControl => (
+            "Commits, pushes, opens/updates a PR, waits for CI, and optionally merges.",
+            vec!["config.sc_action"],
+        ),
+        NodeKind::DynamicFanout => (
+            "Splits an upstream PlanReport.v1 into per-item fan-out work items.",
+            vec![],
+        ),
+        NodeKind::TaskPicker => (
+            "Starts runs automatically by picking open tasks on a schedule interval.",
+            vec!["config.interval_seconds"],
+        ),
+        NodeKind::Join => (
+            "Legacy join step kept for compatibility; prefer integration for new workflows.",
+            vec![],
+        ),
+    };
+    json!({
+        "kind": kind.key(),
+        "description": description,
+        "required_fields": required_fields,
+    })
+}
+
+fn trigger_spec_info(spec: &TriggerSpec) -> Value {
+    let (description, fields) = match spec {
+        TriggerSpec::Schedule { .. } => (
+            "Fires on a fixed interval in seconds (10..=86400).",
+            json!({"interval_seconds": "u64 (10..=86400)"}),
+        ),
+        TriggerSpec::FileWatch { .. } => (
+            "Fires when matching files change under a relative project directory.",
+            json!({
+                "directory": "relative path (empty = project root)",
+                "pattern": "optional glob e.g. *.csv",
+                "debounce_ms": "u64 (0..=60000)"
+            }),
+        ),
+        TriggerSpec::TaskEvent { .. } => (
+            "Fires on task lifecycle events.",
+            json!({"event": "created | status_changed | any"}),
+        ),
+        TriggerSpec::GitEvent { .. } => (
+            "Fires when local Git HEAD or branch changes.",
+            json!({"event": "head_changed | branch_changed | any"}),
+        ),
+        TriggerSpec::FlowCompleted { .. } => (
+            "Fires when another workflow finishes.",
+            json!({
+                "source_flow_id": "workflow id (must differ from flow_id)",
+                "on_status": "succeeded | failed | any"
+            }),
+        ),
+    };
+    json!({
+        "type": spec.kind_key(),
+        "description": description,
+        "fields": fields,
+    })
+}
+
+fn file_op_info(op: FileOp) -> Value {
+    let desc = match op {
+        FileOp::Read => "Read a relative file from the workspace.",
+        FileOp::Write => "Write rendered content_template to a relative file.",
+        FileOp::List => "List files in a relative directory (empty = workspace root).",
+    };
+    json!({"op": op.key(), "description": desc})
+}
+
+fn transform_op_info(op: TransformOp) -> Value {
+    let desc = match op {
+        TransformOp::ParseJson => "Parse JSON string from input_expr into structured data.",
+        TransformOp::ParseCsv => "Parse CSV/TSV text from input_expr into rows.",
+        TransformOp::FormatJson => "Format input_expr value as JSON text.",
+        TransformOp::FormatCsv => "Format rows from input_expr as CSV/TSV text.",
+        TransformOp::Filter => "Filter list items where field equals value.",
+        TransformOp::MapFields => "Project fields using comma-separated dst=src pairs in value.",
+        TransformOp::Template => "Render template string using {{step.field}} placeholders.",
+        TransformOp::Aggregate => "Aggregate list items from input_expr (optionally by field).",
+    };
+    json!({"op": op.key(), "description": desc})
+}
+
+fn github_op_info(op: GitHubOp) -> Value {
+    let desc = match op {
+        GitHubOp::GetIssue => "Fetch an issue by number.",
+        GitHubOp::CreateIssue => "Create a new GitHub issue from title_template and body_template.",
+        GitHubOp::UpdateIssue => "Update an issue's title, body, labels, or state.",
+        GitHubOp::AddComment => "Add a comment to an issue or PR by number.",
+        GitHubOp::CreateBranch => "Create a safe Git branch.",
+        GitHubOp::OpenPr => "Open a pull request from the current branch.",
+        GitHubOp::GetPrChecks => "Inspect CI check status for a pull request.",
+        GitHubOp::MergePr => "Merge a pull request by number.",
+    };
+    json!({"op": op.key(), "description": desc})
+}
+
+fn failure_action_info(action: FailureAction) -> Value {
+    let desc = match action {
+        FailureAction::Retry => "Automatically retry up to max_retries before failing.",
+        FailureAction::Block => "Block the step and fail/pause the run immediately.",
+        FailureAction::AwaitDecision => "Pause and ask the operator how to proceed.",
+    };
+    json!({"action": action.key(), "description": desc})
+}
+
+fn source_control_action_info(action: SourceControlAction) -> Value {
+    let (key, desc) = match action {
+        SourceControlAction::Full => ("full", "Commit, push, open PR, and optionally wait/merge."),
+        SourceControlAction::PublishPr => ("publish_pr", "Push run branch and open or update PR."),
+        SourceControlAction::WaitCiAndMerge => (
+            "wait_ci_and_merge",
+            "Wait for CI checks, merge the PR, and optionally sync local base branch.",
+        ),
+        SourceControlAction::Commit => ("commit", "Commit work onto the run branch locally only."),
+        SourceControlAction::Push => (
+            "push",
+            "Commit and push the run branch without opening a PR.",
+        ),
+        SourceControlAction::WaitCi => ("wait_ci", "Wait for CI checks on an already-opened PR."),
+    };
+    json!({"sc_action": key, "description": desc})
+}
+
+fn merge_method_info(method: MergeMethod) -> Value {
+    let desc = match method {
+        MergeMethod::Merge => "Standard merge commit.",
+        MergeMethod::Squash => "Squash commits into one commit on the base branch.",
+        MergeMethod::Rebase => "Rebase commits onto the base branch.",
+    };
+    json!({"merge_method": method.key(), "description": desc})
+}
+
+fn file_output_policy_info(policy: FileOutputPolicy) -> Value {
+    let desc = match policy {
+        FileOutputPolicy::RunOnly => "Keep produced files inside run artifact storage only.",
+        FileOutputPolicy::AutoWrite => {
+            "Write produced files into the project folder automatically."
+        }
+        FileOutputPolicy::AwaitDiffReview => {
+            "Hold produced files for operator diff review before writing."
+        }
+    };
+    json!({"file_output": policy.key(), "description": desc})
+}
+
+fn network_mode_info(mode: NetworkMode) -> Value {
+    let desc = match mode {
+        NetworkMode::Disabled => "No outbound network access.",
+        NetworkMode::Allowlist => "Outbound access limited to allowed hosts.",
+        NetworkMode::Restricted => "Restricted network access.",
+        NetworkMode::Unrestricted => "Unrestricted outbound network access.",
+    };
+    json!({"network_mode": mode.key(), "description": desc})
+}
+
+fn escalation_info(esc: Escalation) -> Value {
+    let desc = match esc {
+        Escalation::AutoDeny => "Automatically deny actions outside policy.",
+        Escalation::AutoAllow => "Automatically allow actions outside policy.",
+        Escalation::HumanApproval => "Ask the operator for approval.",
+    };
+    json!({"escalation": esc.key(), "description": desc})
+}
+
+fn skill_activation_info(act: &SkillActivation) -> Value {
+    let (desc, extra) = match act {
+        SkillActivation::Global => ("Active for every agent unless excluded.", json!({})),
+        SkillActivation::ByRole { .. } => (
+            "Active for agents whose role matches one of `roles`.",
+            json!({"roles": ["planner", "worker"]}),
+        ),
+        SkillActivation::Assigned => ("Active only when explicitly assigned.", json!({})),
+    };
+    json!({"mode": act.key(), "description": desc, "example_fields": extra})
+}
+
+fn spawn_policy_info(policy: SpawnPolicy) -> Value {
+    let desc = match policy {
+        SpawnPolicy::Fixed => "Run a fixed number of instances (usually 1).",
+        SpawnPolicy::Orchestrator => "Instance count chosen by an upstream OrchestratorDecision.",
+        SpawnPolicy::PerPlanItem => "One instance per item from an upstream DynamicFanout.",
+        SpawnPolicy::Conditional => "Runs only if selected by an upstream OrchestratorDecision.",
+    };
+    json!({"policy": policy.key(), "description": desc})
+}
+
+/// Complete structured JSON schema and examples for building valid SAIO workflows.
+pub fn workflow_schema() -> Value {
+    let node_kinds: Vec<Value> = NodeKind::ALL.into_iter().map(node_kind_info).collect();
+    let trigger_specs: Vec<Value> = [
+        TriggerSpec::Schedule {
+            interval_seconds: 300,
+        },
+        TriggerSpec::FileWatch {
+            directory: String::new(),
+            pattern: String::new(),
+            debounce_ms: 500,
+        },
+        TriggerSpec::TaskEvent {
+            event: "created".into(),
+        },
+        TriggerSpec::GitEvent {
+            event: "head_changed".into(),
+        },
+        TriggerSpec::FlowCompleted {
+            source_flow_id: "wf-example".into(),
+            on_status: "succeeded".into(),
+        },
+    ]
+    .iter()
+    .map(trigger_spec_info)
+    .collect();
+    let file_ops: Vec<Value> = FileOp::ALL.into_iter().map(file_op_info).collect();
+    let transform_ops: Vec<Value> = TransformOp::ALL
+        .into_iter()
+        .map(transform_op_info)
+        .collect();
+    let github_ops: Vec<Value> = GitHubOp::ALL.into_iter().map(github_op_info).collect();
+    let failure_actions: Vec<Value> = FailureAction::ALL
+        .into_iter()
+        .map(failure_action_info)
+        .collect();
+    let sc_actions: Vec<Value> = [
+        SourceControlAction::Full,
+        SourceControlAction::PublishPr,
+        SourceControlAction::WaitCiAndMerge,
+        SourceControlAction::Commit,
+        SourceControlAction::Push,
+        SourceControlAction::WaitCi,
+    ]
+    .into_iter()
+    .map(source_control_action_info)
+    .collect();
+    let merge_methods: Vec<Value> = MergeMethod::ALL
+        .into_iter()
+        .map(merge_method_info)
+        .collect();
+    let file_output_policies: Vec<Value> = FileOutputPolicy::ALL
+        .into_iter()
+        .map(file_output_policy_info)
+        .collect();
+    let spawn_policies: Vec<Value> = [
+        SpawnPolicy::Fixed,
+        SpawnPolicy::Orchestrator,
+        SpawnPolicy::PerPlanItem,
+        SpawnPolicy::Conditional,
+    ]
+    .into_iter()
+    .map(spawn_policy_info)
+    .collect();
+    let network_modes: Vec<Value> = NetworkMode::ALL
+        .into_iter()
+        .map(network_mode_info)
+        .collect();
+    let escalations: Vec<Value> = Escalation::ALL.into_iter().map(escalation_info).collect();
+    let skill_activations: Vec<Value> = [
+        SkillActivation::Global,
+        SkillActivation::ByRole { roles: Vec::new() },
+        SkillActivation::Assigned,
+    ]
+    .iter()
+    .map(skill_activation_info)
+    .collect();
+
+    json!({
+        "flow_input": {
+            "name": "string (required, non-empty)",
+            "description": "string",
+            "nodes": "array of FlowNode (at least 1, acyclic depends_on)",
+            "rework_edges": "array of { from, to, max_loops } (optional; prefer Condition branches for rework loops)",
+            "settings": {
+                "max_concurrency": "u32 (>= 1, default 6)",
+                "budget_usd": "optional f64 (> 0)",
+                "max_rework_loops": "u32 (1..=10, default 3)",
+                "mode": "manual | recommended | automatic",
+                "default_on_failure": "retry | block | await_decision"
+            }
+        },
+        "flow_node": {
+            "id": "unique string id",
+            "kind": "one of node_kinds[*].kind",
+            "profile_id": "required for agent nodes, optional for condition (agent_decision) and source_control",
+            "depends_on": ["upstream node ids"],
+            "spawn": {
+                "policy": "fixed | orchestrator | per_plan_item | conditional",
+                "min_instances": "u32 (>= 1)",
+                "max_instances": "u32 (>= min_instances, <= profile.limits.max_instances)",
+                "concurrency_cap": "u32 (>= 1)"
+            },
+            "timeout_seconds": "optional u32",
+            "on_failure": { "action": "retry | block | await_decision", "max_retries": "u32" },
+            "approval_required": "bool",
+            "start_when": "all | first",
+            "config": {
+                "condition": {
+                    "mode": "rule | agent_decision",
+                    "rule": "review_approved | checks_passed | decision_choice | expression",
+                    "criteria": "string (<= 2000 chars, for agent_decision)",
+                    "expression": "string (for rule == expression)",
+                    "branches": [{ "label": "string", "when": "string", "target": "node id or empty string", "max_loops": "optional u32 (required when target is an ancestor)" }]
+                },
+                "loop_cfg": { "items_expr": "expression", "max_iterations": "1..=500", "target_node": "downstream node id" },
+                "file": { "op": "read | write | list", "path": "relative path", "format": "auto | json | csv | tsv | text | markdown", "content_template": "template" },
+                "transform": { "op": "parse_json | parse_csv | format_json | format_csv | filter | map_fields | template | aggregate", "input_expr": "expr", "field": "string", "value": "string", "template": "string", "delimiter": "string" },
+                "command": { "program": "executable name", "args": ["arg"], "cwd": "relative dir" },
+                "http": { "destination_id": "dst-...", "method": "get | post | put | patch | delete", "path": "relative path", "headers": {}, "body_template": "string" },
+                "github": { "op": "get_issue | create_issue | update_issue | add_comment | create_branch | open_pr | get_pr_checks | merge_pr", "number": "string", "title_template": "string", "body_template": "string", "branch": "string", "labels": [], "state": "string" },
+                "discord": { "destination_id": "dst-...", "message_template": "string (<= 2000 chars)" },
+                "sc_action": "full | publish_pr | wait_ci_and_merge | commit | push | wait_ci",
+                "merge_method": "merge | squash | rebase",
+                "file_output": "run_only | auto_write | await_diff_review",
+                "interval_seconds": "u32 (10..=86400, for task_picker)"
+            }
+        },
+        "enums": {
+            "node_kinds": node_kinds,
+            "spawn_policies": spawn_policies,
+            "failure_actions": failure_actions,
+            "source_control_actions": sc_actions,
+            "merge_methods": merge_methods,
+            "file_output_policies": file_output_policies,
+            "file_ops": file_ops,
+            "transform_ops": transform_ops,
+            "github_ops": github_ops,
+            "trigger_specs": trigger_specs,
+            "network_modes": network_modes,
+            "escalations": escalations,
+            "skill_activations": skill_activations
+        },
+        "example_minimal_flow": {
+            "name": "Build and review",
+            "description": "Implements the task and reviews the change.",
+            "nodes": [
+                { "id": "build", "kind": "agent", "profile_id": "<builder-agent-id>", "depends_on": [] },
+                { "id": "review", "kind": "agent", "profile_id": "<reviewer-agent-id>", "depends_on": ["build"] }
+            ],
+            "rework_edges": [],
+            "settings": {
+                "max_concurrency": 4,
+                "budget_usd": null,
+                "max_rework_loops": 3,
+                "mode": "recommended",
+                "default_on_failure": "block"
+            }
+        }
+    })
+}
+
+/// Computes stage-column canvas coordinates for `nodes` based on topological dependency depth.
+pub fn auto_layout_flow(nodes: &[FlowNode]) -> BTreeMap<String, CanvasPoint> {
+    let by_id: HashMap<&str, &FlowNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut memo: HashMap<&str, usize> = HashMap::new();
+
+    fn depth<'a>(
+        id: &'a str,
+        by_id: &HashMap<&'a str, &'a FlowNode>,
+        memo: &mut HashMap<&'a str, usize>,
+        visiting: &mut HashSet<&'a str>,
+    ) -> usize {
+        if let Some(&known) = memo.get(id) {
+            return known;
+        }
+        if !visiting.insert(id) {
+            return 0;
+        }
+        let d = by_id
+            .get(id)
+            .map(|node| {
+                node.depends_on
+                    .iter()
+                    .filter(|dep| by_id.contains_key(dep.as_str()))
+                    .map(|dep| depth(dep, by_id, memo, visiting) + 1)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        visiting.remove(id);
+        memo.insert(id, d);
+        d
+    }
+
+    let mut columns: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+    for node in nodes {
+        let col = depth(&node.id, &by_id, &mut memo, &mut HashSet::new());
+        columns.entry(col).or_default().push(node.id.as_str());
+    }
+
+    let max_rows = columns.values().map(Vec::len).max().unwrap_or(1);
+    let mut layout = BTreeMap::new();
+    for (col, ids) in columns {
+        let vertical_offset = ((max_rows.saturating_sub(ids.len())) as f32 * LAYOUT_ROW_STEP) / 2.0;
+        for (row, id) in ids.into_iter().enumerate() {
+            let x = LAYOUT_ORIGIN_X + col as f32 * LAYOUT_COL_STEP;
+            let y = LAYOUT_ORIGIN_Y + vertical_offset + row as f32 * LAYOUT_ROW_STEP;
+            layout.insert(id.to_owned(), [x, y]);
+        }
+    }
+    layout
+}

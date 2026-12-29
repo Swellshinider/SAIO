@@ -29,6 +29,7 @@ Each topic has one owning doc.
 | Using SAIO | [user-guide.md](user-guide.md) |
 | Launch, setup, screens and settings UI | [agents/desktop-app.md](agents/desktop-app.md) |
 | Conversation behaviour, run results in chat | [agents/conversations.md](agents/conversations.md) |
+| `/config` and `/help` embedded reference and tools | `src/saio_help.rs`, `src/config_mcp/`, and [agents/conversations.md](agents/conversations.md) |
 | Run engine | [agents/runner.md](agents/runner.md) |
 | Dynamic nodes | [agents/dynamic-nodes.md](agents/dynamic-nodes.md) |
 | Agent prompt, client arguments, permissions, custom tools, environment, logs, test commands | [agents/agent-execution.md](agents/agent-execution.md) |
@@ -116,4 +117,6 @@ a change". Read for both.
 - [ ] Behavior for old data or formats is kept, worded by condition, and checked in the
       source.
 - [ ] File, tool and error-code names are intact, and every link and anchor resolves.
+- [ ] `/config` (`src/config_mcp/`) and `/help` (`src/saio_help.rs`) reflect any changed screens,
+      settings, shortcuts, commands, workflow steps, triggers, or configuration schemas.
 - [ ] The sweep above has no unresolved hit.

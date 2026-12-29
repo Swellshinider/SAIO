@@ -157,9 +157,11 @@ build. Each adapter's startup checks close a session whose client does not come 
 asked for (`client_mismatch`); the builds checked by hand are listed in
 [verified clients](verified-clients.md#verified-clients). The client is found and started the way the runner starts it: the PATH lookup, plain
 arguments for a `.cmd` shim, the environment allowlist (with the [local server](agent-processes.md#local-servers)
-variables for a local server provider), and a process-tree kill on shutdown, close or crash. Every message goes over stdin. SAIO opens no network listener, and the only
-MCP server it offers a client is the stdio [project memory](#project-memory) server. The wire format alone cannot certify a permission mode, so each adapter checks the
-client's start-up controls before it accepts a turn.
+variables for a local server provider), and a process-tree kill on shutdown, close or crash. Every message goes over stdin. SAIO opens no network listener, and the only MCP servers it
+offers a client are the stdio [project memory](#project-memory) server (`saio_memory`) and,
+exclusively in `/config` conversations, the stdio [SAIO configuration](#saio-config-and-help-modes)
+server (`saio_config`). The wire format alone cannot certify a permission mode, so each adapter
+checks the client's start-up controls before it accepts a turn.
 
 - Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers
   (but the project memory one, when it is on) and the host permission protocol. A profile with "Load my client configuration"
@@ -229,6 +231,30 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   `antigravity-cli/mcp/saio_memory/` folder, and to nothing else under `.saio/`.
 - The server is the SAIO executable started with the project folder as its only argument. It
   reads standard input only, with a line limit, and opens no socket.
+
+## SAIO Config and Help modes
+
+Conversations in `/config` (`ChatMode::Config`) and `/help` (`ChatMode::Help`) modes enforce
+strict workspace read-only boundaries:
+
+- **Read-only project workspace.** Both modes force `PermissionMode::ReadOnly` across every
+  client adapter, blocking project file writes, file deletions, shell commands, and Git
+  mutations fail-closed. New threads in either mode use `ExecutionLocation::Local` without
+  creating a Git worktree, and neither mode attaches `saio_memory` or injects project coding
+  skills or instructions.
+- **`saio_config` stdio MCP server.** Attached only when the conversation is in `/config` mode,
+  the server runs as `saio --config-mcp <config_dir> <project_root>`, reads standard input only
+  with a line limit, and opens no network socket. It refuses symlinks on `<config_dir>`,
+  `<project_root>/.saio/`, and their database files, validates every write through `Store` (and
+  workflow validation through `src/flow.rs`), updates only allowlisted safe preference keys in
+  `recent.json`, and never reads, returns, or writes secret values (`saio_list_secret_names`
+  exposes only secret metadata names). Per-adapter MCP approval follows the same allowlist
+  pattern as `saio_memory` across Claude Code, Codex, and Antigravity.
+- **`/help` context block.** The embedded SAIO Help Reference and live setup summary are
+  sanitized, redacted, neutralized against delimiter spoofing with a random 128-bit per-session
+  nonce (`-----BEGIN SAIO HELP REFERENCE <nonce>-----` /
+  `-----END SAIO HELP REFERENCE <nonce>-----`), and labeled as reference data that grants no
+  permissions.
 
 ## Attached files, skills, search and export
 

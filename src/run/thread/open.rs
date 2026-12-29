@@ -184,14 +184,16 @@ impl Worker {
         model_override: Option<String>,
         effort: ReasoningEffort,
         permission_mode: PermissionMode,
+        chat_mode: ChatMode,
         workdir: PathBuf,
         skills_fingerprint: String,
         instructions_fingerprint: String,
+        use_memory: bool,
+        config_mcp: Option<PathBuf>,
     ) -> Result<LiveSession> {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let (ev_tx, ev_rx) = mpsc::channel();
-        let limits = self.limits();
         let config_endpoint = self.local_endpoint(profile);
         let providers_list = self
             .app_store
@@ -234,7 +236,8 @@ impl Worker {
             policy: policy.clone(),
             permission_mode,
             workdir: workdir.clone(),
-            memory: limits.project_memory,
+            memory: use_memory,
+            config_mcp: config_mcp.clone(),
             endpoint: config_endpoint.clone(),
         };
         let session = self
@@ -264,12 +267,14 @@ impl Worker {
             profile: profile.clone(),
             policy: policy.clone(),
             permission_mode,
+            chat_mode,
             model_override,
             effort,
             session_effort,
             skills_fingerprint,
             instructions_fingerprint,
-            memory: limits.project_memory,
+            memory: use_memory,
+            config_mcp,
             endpoint: config_endpoint,
             active_turn: None,
             active_segment_started: None,
