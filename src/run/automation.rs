@@ -351,8 +351,9 @@ struct AutomationWorker {
     picker_cancel: Arc<AtomicBool>,
     tracked: Option<TrackedRun>,
     /// Explicit pause reason while `config.enabled` remains true (e.g., `"reopened"`,
-    /// `"operator"`, or a failure/approval code). Cleared only by `StartLoop` or toggling
-    /// `enabled: false -> true` via `ReloadConfig`.
+    /// `"operator"`, or a failure/approval code). `"run_awaiting_approval"` clears automatically
+    /// when the tracked run resumes or finishes; all other reasons clear only on `StartLoop` or
+    /// toggling `enabled: false -> true` via `ReloadConfig`.
     paused_reason: Option<String>,
     next_check_at: Option<Instant>,
     pick_seq: u64,
@@ -547,10 +548,36 @@ impl AutomationWorker {
         self.log_started();
         match status {
             RunStatus::Queued | RunStatus::Running => {
-                self.handle_run_started(run_id, task_id);
+                if self.paused_reason.as_deref() == Some("run_awaiting_approval") {
+                    self.forget_refusal();
+                    self.paused_reason = None;
+                    let (bound_id, bound_task) = {
+                        let tracked = self.tracked.as_mut().expect("checked matches");
+                        if tracked.run_id.is_none() {
+                            tracked.run_id = Some(run_id.clone());
+                        }
+                        (
+                            tracked.run_id.clone().unwrap_or(run_id),
+                            tracked.task_id.clone(),
+                        )
+                    };
+                    self.set_phase(
+                        AutomationPhase::Running {
+                            run_id: bound_id,
+                            task_id: bound_task,
+                        },
+                        None,
+                    );
+                    self.emit(AutomationNotice::Changed);
+                } else {
+                    self.handle_run_started(run_id, task_id);
+                }
             }
             RunStatus::Succeeded => {
                 let tracked = self.tracked.take().expect("checked matches");
+                if self.paused_reason.as_deref() == Some("run_awaiting_approval") {
+                    self.paused_reason = None;
+                }
                 self.unpicked = None;
                 self.reload_from_store();
                 if self.config.mark_task_done_on_success {
@@ -583,14 +610,23 @@ impl AutomationWorker {
                 self.emit(AutomationNotice::Changed);
             }
             RunStatus::AwaitingApproval => {
-                self.reload_from_store();
-                if self.config.pause_on_failure {
-                    let tracked = self.tracked.take().expect("checked matches");
-                    self.unpicked = None;
-                    self.log_entry(
+                let (mode, task_id, task_title) = {
+                    let tracked = self.tracked.as_mut().expect("checked matches");
+                    if tracked.run_id.is_none() {
+                        tracked.run_id = Some(run_id);
+                    }
+                    (
                         tracked.mode,
-                        Some(tracked.task_id),
-                        Some(tracked.task_title),
+                        tracked.task_id.clone(),
+                        tracked.task_title.clone(),
+                    )
+                };
+                self.reload_from_store();
+                if self.config.pause_on_failure && self.paused_reason.is_none() {
+                    self.log_entry(
+                        mode,
+                        Some(task_id),
+                        Some(task_title),
                         "run_awaiting_approval",
                         "paused",
                     );
@@ -599,6 +635,9 @@ impl AutomationWorker {
             }
             RunStatus::Failed | RunStatus::Cancelled | RunStatus::Interrupted => {
                 let tracked = self.tracked.take().expect("checked matches");
+                if self.paused_reason.as_deref() == Some("run_awaiting_approval") {
+                    self.paused_reason = None;
+                }
                 self.unpicked = None;
                 self.reload_from_store();
                 let reason = match status {

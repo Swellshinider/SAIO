@@ -156,6 +156,9 @@ impl Git {
         vars.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
         vars.extend(self.env.iter().cloned());
         vars.extend(env.iter().cloned());
+        if gh {
+            return Self::exec_with_stderr(program, dir, args, &vars, input, timeout);
+        }
         // Only the first `OUTPUT_LIMIT` bytes are kept, and what is past them is noted.
         let kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
         let sink = kept.clone();
@@ -190,10 +193,138 @@ impl Git {
                 Ok(Done {
                     code,
                     stdout: String::from_utf8_lossy(&bytes).into_owned(),
+                    stderr: String::new(),
                     truncated,
                 })
             }
         }
+    }
+
+    /// Runs `program` keeping bounded `stdout` and `stderr` on separate pipes so JSON output
+    /// stays clean while callers can inspect error messages (such as `gh pr checks` reporting
+    /// that no checks exist yet).
+    fn exec_with_stderr(
+        program: &Path,
+        dir: &Path,
+        args: &[OsString],
+        vars: &[(OsString, OsString)],
+        input: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Done, Why> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        struct BoundedPipe {
+            kept: Arc<Mutex<(Vec<u8>, bool)>>,
+            finished: mpsc::Receiver<()>,
+            clock: Instant,
+            waiting: Arc<AtomicU64>,
+        }
+
+        fn spawn_reader(mut pipe: impl Read + Send + 'static, limit: usize) -> BoundedPipe {
+            let kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
+            let sink = kept.clone();
+            let (done, finished) = mpsc::channel();
+            let clock = Instant::now();
+            let waiting = Arc::new(AtomicU64::new(0));
+            let marker = waiting.clone();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 16 * 1024];
+                loop {
+                    marker.store(clock.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
+                    let read = pipe.read(&mut buffer);
+                    marker.store(0, Ordering::SeqCst);
+                    match read {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let mut state = sink.lock().unwrap_or_else(|e| e.into_inner());
+                            let room = limit.saturating_sub(state.0.len());
+                            let take = room.min(n);
+                            state.0.extend_from_slice(&buffer[..take]);
+                            state.1 |= take < n;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+                let _ = done.send(());
+            });
+            BoundedPipe {
+                kept,
+                finished,
+                clock,
+                waiting,
+            }
+        }
+
+        fn drain(pipe: &BoundedPipe, limit: Instant) -> bool {
+            let idle = Duration::from_secs(1);
+            loop {
+                match pipe.finished.recv_timeout(Duration::from_millis(25)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => return true,
+                }
+                let since = pipe.waiting.load(Ordering::SeqCst);
+                let now = pipe.clock.elapsed().as_millis() as u64 + 1;
+                if since != 0 && now.saturating_sub(since) >= idle.as_millis() as u64 {
+                    return true;
+                }
+                if Instant::now() >= limit {
+                    return false;
+                }
+            }
+        }
+
+        let (mut live, pipes) =
+            process::spawn_live(program, args, dir, vars).map_err(|_| Why::Spawn)?;
+        if let Some(text) = input {
+            let text = text.to_owned();
+            let mut stdin = pipes.stdin;
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(text.as_bytes());
+            });
+        } else {
+            drop(pipes.stdin);
+        }
+        let stdout_pipe = spawn_reader(pipes.stdout, OUTPUT_LIMIT as usize);
+        let stderr_pipe = spawn_reader(pipes.stderr, STDERR_LIMIT);
+
+        let deadline = Instant::now() + timeout;
+        let code = loop {
+            if let Some(code) = live.try_wait() {
+                break code;
+            }
+            if Instant::now() >= deadline {
+                live.kill();
+                return Err(Why::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(500));
+        let wait_limit = Instant::now() + wait;
+        let stdout_drained = drain(&stdout_pipe, wait_limit);
+        let stderr_drained = drain(&stderr_pipe, wait_limit);
+
+        let (bytes, truncated) = if stdout_drained {
+            std::mem::take(&mut *stdout_pipe.kept.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            Default::default()
+        };
+        let (err_bytes, _) = if stderr_drained {
+            std::mem::take(&mut *stderr_pipe.kept.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            Default::default()
+        };
+        Ok(Done {
+            code,
+            stdout: String::from_utf8_lossy(&bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+            truncated,
+        })
     }
 
     /// The settings and variables every `git` starts with.

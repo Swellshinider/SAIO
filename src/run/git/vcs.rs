@@ -682,9 +682,17 @@ impl Vcs for Git {
         if done.truncated {
             return Err("ci_check_failed");
         }
+        let stdout = done.stdout.trim();
+        let no_checks_reported = done
+            .stderr
+            .to_ascii_lowercase()
+            .contains("no checks reported");
+        if done.code == Some(1) && no_checks_reported && (stdout.is_empty() || stdout == "[]") {
+            return Ok(PrChecksStatus::NoChecks);
+        }
         // `gh pr checks` exits 0 (all pass), 1 (any fail), or 8 (pending) and emits JSON on stdout.
-        if matches!(done.code, Some(0 | 1 | 8)) && !done.stdout.trim().is_empty() {
-            let status = parse_pr_checks(&done.stdout)?;
+        if matches!(done.code, Some(0 | 1 | 8)) && !stdout.is_empty() {
+            let status = parse_pr_checks(stdout)?;
             if done.code == Some(8) && status == PrChecksStatus::Passed {
                 return Ok(PrChecksStatus::Pending);
             }

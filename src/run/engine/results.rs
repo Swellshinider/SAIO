@@ -279,6 +279,11 @@ impl Engine {
                 state.failure = Some("ci_timeout".to_owned());
                 state.finished += 1;
             }
+            Outcome::CiWait(Ok(PrChecksStatus::NoChecks)) => {
+                let state = &mut run.nodes[i];
+                state.failure = Some("ci_check_failed".to_owned());
+                state.finished += 1;
+            }
             Outcome::Merge(Ok(())) => {
                 if run.nodes[i].ci_passed.is_none() {
                     run.nodes[i].ci_passed = Some(true);

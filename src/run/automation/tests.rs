@@ -596,8 +596,9 @@ fn failure_and_awaiting_approval_pause_automation_when_configured() {
     )
     .unwrap();
 
-    // Case 1: RunStatus::AwaitingApproval pauses automation.
-    handle.check_now();
+    // Case 1: RunStatus::AwaitingApproval pauses automation while keeping the run tracked.
+    // Note: start_loop first so paused_reason is cleared (reopened pause takes precedence).
+    handle.start_loop();
     wait("running before approval", || {
         matches!(handle.status().phase, AutomationPhase::Running { .. })
     });
@@ -615,6 +616,15 @@ fn failure_and_awaiting_approval_pause_automation_when_configured() {
     let logs = seed.ws.store.automation_logs().unwrap();
     assert_eq!(logs[0].outcome, "paused");
     assert_eq!(logs[0].reason, "run_awaiting_approval");
+
+    // Cancelling the approval-paused run transitions the pause to run_cancelled and clears tracking.
+    handle.notify_run_status("run-ap".into(), RunStatus::Cancelled, seed.task.clone());
+    wait("paused on run_cancelled", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "run_cancelled".into(),
+            }
+    });
 
     // Case 2: RunStatus::Failed pauses automation.
     handle.check_now();
@@ -1146,6 +1156,206 @@ fn stale_prior_run_notice_on_same_task_is_ignored_while_new_run_prepares() {
             .unwrap()
             .status,
         TaskStatus::Done
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn awaiting_approval_pause_auto_resumes_on_running_and_marks_done_on_success() {
+    let seed = seeded("auto-approval-resume", one_agent);
+    seed.ws
+        .store
+        .save_automation_config(&AutomationConfig {
+            enabled: false,
+            workflow_id: seed.flow.clone(),
+            interval_minutes: 15,
+            chain_on_success: false,
+            mark_task_done_on_success: true,
+            pause_on_failure: true,
+            ..AutomationConfig::default()
+        })
+        .unwrap();
+
+    let backend = RecordingBackend::new();
+    let (_wakes, waker) = noop_waker();
+    let handle = AutomationHandle::start_with_chain_delay(
+        project::db_path(&seed.dir.0),
+        seed.app_db.clone(),
+        seed.dir.0.clone(),
+        backend,
+        waker,
+        Duration::from_millis(10),
+    )
+    .unwrap();
+
+    handle.start_loop();
+    wait("running before approval", || {
+        matches!(handle.status().phase, AutomationPhase::Running { .. })
+    });
+    handle.notify_run_started("run-1".into(), seed.task.clone());
+    wait("run-1 bound", || {
+        handle.status().phase
+            == AutomationPhase::Running {
+                run_id: "run-1".into(),
+                task_id: seed.task.clone(),
+            }
+    });
+
+    // Run pauses at approval gate -> automation pauses with run_awaiting_approval.
+    handle.notify_run_status(
+        "run-1".into(),
+        RunStatus::AwaitingApproval,
+        seed.task.clone(),
+    );
+    wait("paused on approval", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "run_awaiting_approval".into(),
+            }
+    });
+
+    // Repeated AwaitingApproval notices do not duplicate the paused log entry.
+    handle.notify_run_status(
+        "run-1".into(),
+        RunStatus::AwaitingApproval,
+        seed.task.clone(),
+    );
+
+    // Operator approves -> run resumes Running -> automation returns to Running.
+    handle.notify_run_status("run-1".into(), RunStatus::Running, seed.task.clone());
+    wait("resumed running after approval", || {
+        handle.status().phase
+            == AutomationPhase::Running {
+                run_id: "run-1".into(),
+                task_id: seed.task.clone(),
+            }
+    });
+
+    // Run hits a second approval gate (e.g., retry blocked CI, then merge approval), then
+    // finishes Succeeded directly without an intermediate Running notice.
+    handle.notify_run_status(
+        "run-1".into(),
+        RunStatus::AwaitingApproval,
+        seed.task.clone(),
+    );
+    wait("paused on second approval", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "run_awaiting_approval".into(),
+            }
+    });
+    handle.notify_run_status("run-1".into(), RunStatus::Succeeded, seed.task.clone());
+    wait("waiting after approval-paused run succeeded", || {
+        matches!(handle.status().phase, AutomationPhase::Waiting { .. })
+    });
+
+    let tasks = seed.ws.store.tasks().unwrap();
+    assert_eq!(
+        tasks.iter().find(|t| t.id == seed.task).unwrap().status,
+        TaskStatus::Done
+    );
+    let logs = seed.ws.store.automation_logs().unwrap();
+    assert_eq!(logs[0].outcome, "done");
+    assert_eq!(logs[0].reason, "run_succeeded");
+    let paused_count = logs
+        .iter()
+        .filter(|e| e.outcome == "paused" && e.reason == "run_awaiting_approval")
+        .count();
+    assert_eq!(paused_count, 2);
+
+    handle.shutdown();
+}
+
+#[test]
+fn reopened_and_operator_pauses_are_never_cleared_by_approval_recovery() {
+    let seed = seeded("auto-approval-keeps-strong-pause", one_agent);
+    seed.ws
+        .store
+        .save_automation_config(&AutomationConfig {
+            enabled: true,
+            workflow_id: seed.flow.clone(),
+            mark_task_done_on_success: true,
+            pause_on_failure: true,
+            ..AutomationConfig::default()
+        })
+        .unwrap();
+
+    let backend = RecordingBackend::new();
+    let (_wakes, waker) = noop_waker();
+    let handle = AutomationHandle::start_with_chain_delay(
+        project::db_path(&seed.dir.0),
+        seed.app_db.clone(),
+        seed.dir.0.clone(),
+        backend,
+        waker,
+        Duration::from_millis(10),
+    )
+    .unwrap();
+
+    // 1. Reopened pause: check_now starts a run that hits AwaitingApproval -> Running -> Succeeded.
+    // Must stay Paused { reason: "reopened" }.
+    assert_eq!(
+        handle.status().phase,
+        AutomationPhase::Paused {
+            reason: "reopened".into()
+        }
+    );
+    handle.check_now();
+    wait("one-off run started", || {
+        matches!(handle.status().phase, AutomationPhase::Running { .. })
+    });
+    handle.notify_run_status(
+        "run-reopen".into(),
+        RunStatus::AwaitingApproval,
+        seed.task.clone(),
+    );
+    handle.notify_run_status("run-reopen".into(), RunStatus::Running, seed.task.clone());
+    handle.notify_run_status("run-reopen".into(), RunStatus::Succeeded, seed.task.clone());
+    wait("reopened pause preserved after approval recovery", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "reopened".into(),
+            }
+    });
+
+    // 2. Operator pause: start_loop -> run hits AwaitingApproval -> operator pauses manually ->
+    // run resumes & succeeds -> must stay Paused { reason: "operator" }.
+    let t2 = seed.ws.store.create_task(task_input("Second")).unwrap();
+    handle.start_loop();
+    wait("second run started", || {
+        matches!(handle.status().phase, AutomationPhase::Running { .. })
+    });
+    handle.notify_run_status("run-op".into(), RunStatus::AwaitingApproval, t2.id.clone());
+    wait("paused on approval", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "run_awaiting_approval".into(),
+            }
+    });
+    handle.pause_loop();
+    wait("paused by operator", || {
+        handle.status().phase
+            == AutomationPhase::Paused {
+                reason: "operator".into(),
+            }
+    });
+    handle.notify_run_status("run-op".into(), RunStatus::Running, t2.id.clone());
+    handle.notify_run_status("run-op".into(), RunStatus::Succeeded, t2.id.clone());
+    wait("t2 marked done while staying operator-paused", || {
+        seed.ws
+            .store
+            .tasks()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == t2.id)
+            .is_some_and(|t| t.status == TaskStatus::Done)
+    });
+    assert_eq!(
+        handle.status().phase,
+        AutomationPhase::Paused {
+            reason: "operator".into()
+        }
     );
 
     handle.shutdown();

@@ -80,16 +80,20 @@ fn parse_pr_checks_handles_pass_pending_fail_cancel_empty_and_malformed() {
     }
 }
 
-/// Fake `gh` controlled by `FAKE_GH_EXIT` and `FAKE_GH_OUT` for testing `Git::pr_checks`.
+/// Fake `gh` controlled by `FAKE_GH_EXIT`, `FAKE_GH_OUT`, and `FAKE_GH_ERR` for testing `Git::pr_checks`.
 const FAKE_GH_CHECKS: &str = r#"
 fn main() {
     let out = std::env::var("FAKE_GH_OUT").unwrap_or_default();
+    let err = std::env::var("FAKE_GH_ERR").unwrap_or_default();
     let code: i32 = std::env::var("FAKE_GH_EXIT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     if !out.is_empty() {
         println!("{out}");
+    }
+    if !err.is_empty() {
+        eprintln!("{err}");
     }
     std::process::exit(code);
 }
@@ -202,6 +206,50 @@ fn git_pr_checks_interprets_gh_exit_codes_and_rejects_unsafe_branch() {
         .with_env("FAKE_GH_EXIT", "1")
         .with_env("FAKE_GH_OUT", "not json");
     assert_eq!(g_err.pr_checks("saio/t1-r1"), Err("ci_check_failed"));
+
+    // Exit 1 with empty stdout (or `[]`) and "no checks reported" on stderr -> NoChecks.
+    let g_no_checks_empty = fx.git.clone().with_env("FAKE_GH_EXIT", "1").with_env(
+        "FAKE_GH_ERR",
+        "no checks reported on the 'saio/t1-r1' branch",
+    );
+    assert_eq!(
+        g_no_checks_empty.pr_checks("saio/t1-r1"),
+        Ok(PrChecksStatus::NoChecks)
+    );
+
+    let g_no_checks_array = fx
+        .git
+        .clone()
+        .with_env("FAKE_GH_EXIT", "1")
+        .with_env("FAKE_GH_OUT", "[]")
+        .with_env(
+            "FAKE_GH_ERR",
+            "No checks reported on the 'saio/t1-r1' branch",
+        );
+    assert_eq!(
+        g_no_checks_array.pr_checks("saio/t1-r1"),
+        Ok(PrChecksStatus::NoChecks)
+    );
+
+    // Exit 1 with unrelated stderr (e.g. auth error) fails closed.
+    let g_auth_err = fx
+        .git
+        .clone()
+        .with_env("FAKE_GH_EXIT", "1")
+        .with_env("FAKE_GH_ERR", "HTTP 401: Bad credentials");
+    assert_eq!(g_auth_err.pr_checks("saio/t1-r1"), Err("ci_check_failed"));
+
+    // Exit 1 with non-JSON stdout still fails closed even if stderr mentions no checks.
+    let g_bad_out = fx
+        .git
+        .clone()
+        .with_env("FAKE_GH_EXIT", "1")
+        .with_env("FAKE_GH_OUT", "not json")
+        .with_env(
+            "FAKE_GH_ERR",
+            "no checks reported on the 'saio/t1-r1' branch",
+        );
+    assert_eq!(g_bad_out.pr_checks("saio/t1-r1"), Err("ci_check_failed"));
 }
 
 /// Sets up a local repo with a bare `origin` remote and a second clone that pushes
