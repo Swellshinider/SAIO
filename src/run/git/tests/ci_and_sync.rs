@@ -80,20 +80,29 @@ fn parse_pr_checks_handles_pass_pending_fail_cancel_empty_and_malformed() {
     }
 }
 
-/// Fake `gh` controlled by `FAKE_GH_EXIT`, `FAKE_GH_OUT`, and `FAKE_GH_ERR` for testing `Git::pr_checks`.
+/// Fake `gh` controlled by `FAKE_GH_EXIT`, `FAKE_GH_OUT`, `FAKE_GH_ERR`, and
+/// `FAKE_GH_ERR_REPEAT` for testing `Git::pr_checks` and separate stderr capture.
 const FAKE_GH_CHECKS: &str = r#"
 fn main() {
     let out = std::env::var("FAKE_GH_OUT").unwrap_or_default();
     let err = std::env::var("FAKE_GH_ERR").unwrap_or_default();
+    let err_repeat: usize = std::env::var("FAKE_GH_ERR_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
     let code: i32 = std::env::var("FAKE_GH_EXIT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    if !err.is_empty() {
+        use std::io::Write;
+        let mut stderr = std::io::stderr().lock();
+        for _ in 0..err_repeat {
+            let _ = writeln!(stderr, "{err}");
+        }
+    }
     if !out.is_empty() {
         println!("{out}");
-    }
-    if !err.is_empty() {
-        eprintln!("{err}");
     }
     std::process::exit(code);
 }
@@ -250,6 +259,57 @@ fn git_pr_checks_interprets_gh_exit_codes_and_rejects_unsafe_branch() {
             "no checks reported on the 'saio/t1-r1' branch",
         );
     assert_eq!(g_bad_out.pr_checks("saio/t1-r1"), Err("ci_check_failed"));
+}
+
+#[test]
+fn gh_large_stderr_is_bounded_without_truncating_stdout_or_deadlocking() {
+    let mut fx = Fx::new("gh-large-stderr");
+    let bin = Scratch::new("gh-large-stderr-bin");
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    let program = bin.0.join(name);
+    if fs::hard_link(fake_gh_checks(), &program).is_err() {
+        fs::copy(fake_gh_checks(), &program).unwrap();
+    }
+    let mut paths = vec![bin.0.clone()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    fx.git = fx.git.with_path(std::env::join_paths(paths).unwrap());
+    fx.sh(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/owner/repo.git",
+    ]);
+
+    // Write ~130 KiB to stderr (exceeding both STDERR_LIMIT = 8 KiB and OS pipe buffers)
+    // before writing valid JSON to stdout.
+    let line = "e".repeat(64);
+    let json = r#"[{"name":"ci","state":"SUCCESS","bucket":"pass","workflow":"CI"}]"#;
+    let g = fx
+        .git
+        .clone()
+        .with_env("FAKE_GH_EXIT", "0")
+        .with_env("FAKE_GH_ERR", &line)
+        .with_env("FAKE_GH_ERR_REPEAT", "2048")
+        .with_env("FAKE_GH_OUT", json);
+
+    let done = g
+        .exec(
+            &program,
+            &fx.root.0,
+            &[],
+            &[],
+            None,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(done.code, Some(0));
+    assert!(
+        !done.truncated,
+        "large stderr must not mark stdout truncated"
+    );
+    assert_eq!(done.stdout.trim(), json);
+    assert_eq!(done.stderr.len(), STDERR_LIMIT);
+    assert_eq!(g.pr_checks("saio/t1-r1"), Ok(PrChecksStatus::Passed));
 }
 
 /// Sets up a local repo with a bare `origin` remote and a second clone that pushes
