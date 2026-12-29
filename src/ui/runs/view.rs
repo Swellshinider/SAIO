@@ -100,13 +100,26 @@ pub(crate) enum ApprovalBlock {
 }
 
 pub(crate) struct ApprovalSubjectView {
+    pub(crate) step_badge: Option<String>,
     pub(crate) pr_title: Option<String>,
     pub(crate) step_line: Option<String>,
     /// The text that is about to leave the machine, as (label, plain text).
     pub(crate) publication: Vec<(String, String)>,
+    pub(crate) next_step_note: Option<String>,
     pub(crate) blocks: Vec<ApprovalBlock>,
     pub(crate) no_output: Option<String>,
     pub(crate) budget_used: Option<String>,
+}
+
+/// Action-specific label for an approval card's primary approve button.
+pub(crate) fn approve_button_label(locale: Locale, action: ApprovalAction) -> String {
+    let key = match action {
+        ApprovalAction::Push => "runs.approvals.approve_push",
+        ApprovalAction::OpenPullRequest => "runs.approvals.approve_open_pr",
+        ApprovalAction::MergePullRequest => "runs.approvals.approve_merge",
+        _ => "runs.action.approve",
+    };
+    locale.text(key).to_owned()
 }
 
 fn build_plan_block(
@@ -159,12 +172,15 @@ fn build_plan_block(
 pub(crate) fn build_approval_subject(
     locale: Locale,
     run: &Run,
+    events: &[RunEvent],
     approval: &Approval,
 ) -> ApprovalSubjectView {
     let mut view = ApprovalSubjectView {
+        step_badge: None,
         pr_title: None,
         step_line: None,
         publication: Vec::new(),
+        next_step_note: None,
         blocks: Vec::new(),
         no_output: None,
         budget_used: None,
@@ -172,7 +188,7 @@ pub(crate) fn build_approval_subject(
 
     match approval.action {
         ApprovalAction::Push | ApprovalAction::OpenPullRequest => {
-            publication_of(locale, run, approval, &mut view);
+            publication_of(locale, run, events, approval, &mut view);
         }
         ApprovalAction::MergePullRequest => {
             // The pull request may be an earlier step's: its title is the one an agent wrote.
@@ -182,6 +198,22 @@ pub(crate) fn build_approval_subject(
             });
             let title = logs::plain(&written.unwrap_or_else(|| run.display_title()));
             view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+            if let Some(node) = approval
+                .node_id
+                .as_deref()
+                .and_then(|id| run.flow_node(id))
+                .filter(|n| n.kind == NodeKind::SourceControl)
+            {
+                let steps = publishing_approval_steps(node, events, approval.action);
+                view.step_badge = step_badge_for(locale, &steps, approval.action);
+                let method = lookup(
+                    locale,
+                    "workflows.merge_method",
+                    node.config.merge_method.key(),
+                );
+                view.step_line =
+                    Some(locale.format("runs.approvals.merge_method", &[("method", &method)]));
+            }
         }
         ApprovalAction::ApplyFiles | ApprovalAction::ResolveFileConflict => {
             if let Some(node_id) = approval.node_id.as_deref() {
@@ -344,33 +376,112 @@ pub(crate) fn build_approval_subject(
     view
 }
 
-/// The commit message, title and description of the step asking to push or to open the pull
-/// request.
-fn publication_of(locale: Locale, run: &Run, approval: &Approval, view: &mut ApprovalSubjectView) {
+/// Ordered source-control approval actions that apply to `node`, omitting steps that
+/// were already reconciled or completed in an earlier round.
+fn publishing_approval_steps(
+    node: &FlowNode,
+    events: &[RunEvent],
+    current: ApprovalAction,
+) -> Vec<ApprovalAction> {
+    let last_pr_opened = events
+        .iter()
+        .rposition(|e| e.kind == EventKind::PullRequestOpened);
+    let last_push = events
+        .iter()
+        .rposition(|e| e.kind == EventKind::BranchPushed);
+    let pr_reconciled = events
+        .iter()
+        .any(|e| e.kind == EventKind::Reconciled && e.detail.as_deref() == Some("pull_request"));
+    let pr_exists = last_pr_opened.is_some() || pr_reconciled;
+    let push_reconciled_only = events
+        .iter()
+        .any(|e| e.kind == EventKind::Reconciled && e.detail.as_deref() == Some("push"))
+        && last_push.is_none();
+
+    let include_pr = match current {
+        ApprovalAction::OpenPullRequest => true,
+        ApprovalAction::Push => !pr_exists,
+        ApprovalAction::MergePullRequest => match last_pr_opened {
+            Some(pr_idx) => !last_push.is_some_and(|push_idx| push_idx > pr_idx),
+            None => !pr_reconciled,
+        },
+        _ => !pr_exists,
+    };
+
+    let mut steps = Vec::with_capacity(3);
+    if node.config.pushes() && (current == ApprovalAction::Push || !push_reconciled_only) {
+        steps.push(ApprovalAction::Push);
+    }
+    if node.config.opens_pr() && include_pr {
+        steps.push(ApprovalAction::OpenPullRequest);
+    }
+    if node.config.merges() {
+        steps.push(ApprovalAction::MergePullRequest);
+    }
+    steps
+}
+
+fn step_badge_for(
+    locale: Locale,
+    steps: &[ApprovalAction],
+    action: ApprovalAction,
+) -> Option<String> {
+    if steps.len() <= 1 {
+        return None;
+    }
+    let pos = steps.iter().position(|&a| a == action)?;
+    let current = (pos + 1).to_string();
+    let total = steps.len().to_string();
+    Some(locale.format(
+        "runs.approvals.step_of",
+        &[("current", &current), ("total", &total)],
+    ))
+}
+
+/// What the step asking to push or to open a pull request is about to send.
+fn publication_of(
+    locale: Locale,
+    run: &Run,
+    events: &[RunEvent],
+    approval: &Approval,
+    view: &mut ApprovalSubjectView,
+) {
     let Some(id) = approval.node_id.as_deref() else {
         return;
     };
-    let opens = run
+    let steps = run
         .flow_node(id)
-        .is_some_and(|n| n.kind == NodeKind::SourceControl && n.config.opens_pr());
+        .filter(|n| n.kind == NodeKind::SourceControl)
+        .map(|node| publishing_approval_steps(node, events, approval.action))
+        .unwrap_or_default();
     let text = crate::run::publication(run, id);
-    if let Some(message) = text.commit_message {
-        view.publication.push((
-            locale.text("runs.approvals.commit_message").to_owned(),
-            logs::plain(&message),
-        ));
-    }
-    if opens || approval.action == ApprovalAction::OpenPullRequest {
-        let title = logs::plain(&text.title);
-        view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
-        let (mut body, cut) = bounded_description(&text.body);
-        if cut {
-            let max = SHOWN_DESCRIPTION.to_string();
-            body.push('\n');
-            body.push_str(&locale.format("runs.text.cut", &[("count", &max)]));
+    match approval.action {
+        ApprovalAction::Push => {
+            if let Some(message) = text.commit_message {
+                view.publication.push((
+                    locale.text("runs.approvals.commit_message").to_owned(),
+                    logs::plain(&message),
+                ));
+            }
+            view.step_badge = step_badge_for(locale, &steps, ApprovalAction::Push);
+            if steps.contains(&ApprovalAction::OpenPullRequest) {
+                view.next_step_note = Some(locale.text("runs.approvals.push_next_pr").to_owned());
+            }
         }
-        view.publication
-            .push((locale.text("runs.approvals.pr_body").to_owned(), body));
+        ApprovalAction::OpenPullRequest => {
+            view.step_badge = step_badge_for(locale, &steps, ApprovalAction::OpenPullRequest);
+            let title = logs::plain(&text.title);
+            view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+            let (mut body, cut) = bounded_description(&text.body);
+            if cut {
+                let max = SHOWN_DESCRIPTION.to_string();
+                body.push('\n');
+                body.push_str(&locale.format("runs.text.cut", &[("count", &max)]));
+            }
+            view.publication
+                .push((locale.text("runs.approvals.pr_body").to_owned(), body));
+        }
+        _ => {}
     }
 }
 
