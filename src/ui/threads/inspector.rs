@@ -57,15 +57,11 @@ pub(super) fn render_thread_inspector(
             .children(runs::inspector(app, index, &run_id, cx))
             .into_any_element()
     } else {
-        let profile = app.projects[index]
-            .screens
-            .threads
-            .cached_agents
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .find(|a| a.id == thread.profile_id)
-            .cloned();
+        let profile = inputs::effective_chat_profile(
+            &app.projects[index].screens.threads,
+            &app.registry,
+            Some(thread),
+        );
         let policy = app.projects[index].screens.threads.cached_policy.clone();
         let linked_task = thread.task_id.as_deref().and_then(|tid| {
             app.projects[index]
@@ -81,8 +77,17 @@ pub(super) fn render_thread_inspector(
         let all_skills = app.skills().unwrap_or_default();
         let all_instructions = app.instructions().unwrap_or_default();
         let skill_budget = app.skill_budget();
+        let model_meta = app.projects[index]
+            .screens
+            .threads
+            .cached_providers
+            .as_deref()
+            .and_then(|list| {
+                providers::find_model(list, &thread.provider_id, thread.effective_model())
+            });
         render_thread_overview(
             thread,
+            model_meta.as_ref(),
             profile.as_ref(),
             policy.as_ref(),
             linked_task.as_ref(),

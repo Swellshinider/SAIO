@@ -79,7 +79,7 @@ pub struct State {
 
 impl State {
     pub fn open_new(&mut self, providers: &[Provider], roles: &[AgentRole]) {
-        self.form = Form::from_input(&blank_input(providers, roles));
+        self.form = Form::from_input_in(&blank_input(providers, roles), providers);
         self.view = View::Form(None);
         self.inputs = None;
     }
@@ -113,10 +113,14 @@ impl Default for Form {
 
 impl Form {
     fn from_input(input: &AgentInput) -> Self {
+        Self::from_input_in(input, &[])
+    }
+
+    fn from_input_in(input: &AgentInput, providers: &[Provider]) -> Self {
         let mut fallbacks = Vec::new();
         for fb in &input.model_policy.fallbacks {
             let trimmed = fb.trim();
-            if providers::is_known_model(&input.model_policy.provider, trimmed)
+            if providers::is_known_model_in(providers, &input.model_policy.provider, trimmed)
                 && trimmed != input.model_policy.model.trim()
                 && !fallbacks.iter().any(|existing| existing == trimmed)
             {
@@ -159,6 +163,10 @@ impl Form {
     }
 
     fn to_input(&self) -> AgentInput {
+        self.to_input_in(&[])
+    }
+
+    fn to_input_in(&self, providers: &[Provider]) -> AgentInput {
         let role = self.role_name();
         let mut permissions = self.permissions.clone();
         permissions.filesystem.allowed_paths = widgets::lines(&self.paths);
@@ -167,7 +175,7 @@ impl Form {
         let mut fallbacks = Vec::new();
         for fb in &self.fallbacks {
             let trimmed = fb.trim();
-            if providers::is_known_model(&self.provider, trimmed)
+            if providers::is_known_model_in(providers, &self.provider, trimmed)
                 && trimmed != self.model.trim()
                 && !fallbacks.iter().any(|existing| existing == trimmed)
             {
@@ -220,9 +228,10 @@ fn blank_input(providers: &[Provider], roles: &[AgentRole]) -> AgentInput {
         .find(|p| p.enabled)
         .or_else(|| providers.first())
         .map_or_else(String::new, |p| p.id.clone());
-    let model = providers::models_for(&provider)
-        .first()
-        .map_or_else(String::new, |m| m.name.to_owned());
+    let model = providers::model_names(providers, &provider)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
     let role = roles.first().map(|r| r.name.clone()).unwrap_or_default();
     AgentInput {
         name: String::new(),

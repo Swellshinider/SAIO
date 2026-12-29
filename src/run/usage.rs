@@ -12,10 +12,18 @@ use serde_json::{Value, json};
 
 use super::agent::{self, Client};
 use super::session::{default_redactor, sanitize_line};
-use crate::model::UsageWindow;
+use crate::model::{ProviderModel, UsageWindow};
 
-/// The windows and the plan name, or an error code.
-pub type Query = Result<(Vec<UsageWindow>, Option<String>), &'static str>;
+/// Subscription limits and any models discovered during the same handshake.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageAnswer {
+    pub windows: Vec<UsageWindow>,
+    pub plan: Option<String>,
+    pub models: Vec<ProviderModel>,
+}
+
+/// The windows, plan name, and optionally discovered models, or an error code.
+pub type Query = Result<UsageAnswer, &'static str>;
 
 /// The client answered, and has no subscription limits to tell (an API key, an old build).
 pub const UNAVAILABLE: &str = "usage_unavailable";
@@ -114,12 +122,15 @@ fn query(client: Client, mut projects: Vec<PathBuf>) -> Query {
                 v["type"] == "control_response" && v["response"]["request_id"] == id
             };
             wire.send(&control("saio-init", json!({"subtype": "initialize"})))?;
-            wait(&|v| replied(v, "saio-init"))?;
+            let init_reply = wait(&|v| replied(v, "saio-init"))?;
+            let discovered = super::models::parse_claude_init(&init_reply);
             wire.send(&control(
                 "saio-usage",
                 json!({"subtype": "get_usage", "skip_behaviors": true}),
             ))?;
-            claude(&wait(&|v| replied(v, "saio-usage"))?)
+            let mut ans = claude(&wait(&|v| replied(v, "saio-usage"))?)?;
+            ans.models = discovered;
+            Ok(ans)
         })(),
         Client::Codex => (|| {
             // A request from the server has a `method`, a response to ours does not.
@@ -129,7 +140,15 @@ fn query(client: Client, mut projects: Vec<PathBuf>) -> Query {
             wait(&|v| replied(v, 1))?;
             wire.send(&json!({"method": "initialized"}))?;
             wire.send(&json!({"id": 2, "method": "account/rateLimits/read"}))?;
-            codex(&wait(&|v| replied(v, 2))?)
+            let mut ans = codex(&wait(&|v| replied(v, 2))?)?;
+            if wire
+                .send(&json!({"id": 3, "method": "model/list", "params": {}}))
+                .is_ok()
+                && let Ok(reply) = wait(&|v| replied(v, 3))
+            {
+                ans.models = super::models::parse_codex_list(&reply);
+            }
+            Ok(ans)
         })(),
         Client::Antigravity => wait(&|v| v.get("status").is_some()).and_then(|v| antigravity(&v)),
     };
@@ -155,7 +174,11 @@ fn answer(windows: Vec<UsageWindow>, plan: &Value) -> Query {
     if windows.is_empty() {
         return Err(UNAVAILABLE);
     }
-    Ok((windows.into_iter().take(MAX_WINDOWS).collect(), name(plan)))
+    Ok(UsageAnswer {
+        windows: windows.into_iter().take(MAX_WINDOWS).collect(),
+        plan: name(plan),
+        models: Vec::new(),
+    })
 }
 
 /// The `control_response` to `get_usage`.
@@ -275,13 +298,14 @@ mod tests {
                 "seven_day_sonnet": {"utilization": null}}}}});
         assert_eq!(
             claude(&reply),
-            Ok((
-                vec![
+            Ok(UsageAnswer {
+                windows: vec![
                     window(None, 300, 9, Some(1_797_283_800)),
                     window(None, WEEK, 35, None)
                 ],
-                Some("pro".into())
-            ))
+                plan: Some("pro".into()),
+                models: Vec::new(),
+            })
         );
     }
 
@@ -292,10 +316,11 @@ mod tests {
             "secondary": null, "planType": "plus"}}});
         assert_eq!(
             codex(&reply),
-            Ok((
-                vec![window(None, 300, 63, Some(1_797_282_027))],
-                Some("plus".into())
-            ))
+            Ok(UsageAnswer {
+                windows: vec![window(None, 300, 63, Some(1_797_282_027))],
+                plan: Some("plus".into()),
+                models: Vec::new(),
+            })
         );
     }
 
@@ -308,13 +333,14 @@ mod tests {
                 {"window": "monthly", "remaining_fraction": 1}]}]}}});
         assert_eq!(
             antigravity(&reply),
-            Ok((
-                vec![
+            Ok(UsageAnswer {
+                windows: vec![
                     window(Some("Gemini Models"), WEEK, 52, Some(1_797_283_800)),
                     window(Some("Gemini Models"), 300, 0, None)
                 ],
-                None
-            ))
+                plan: None,
+                models: Vec::new(),
+            })
         );
     }
 

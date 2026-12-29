@@ -15,6 +15,7 @@ fn thread_changes_notices_route_and_idle_git_jobs_need_attention(cx: &mut TestAp
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     seed.ws
@@ -486,7 +487,8 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
         };
         let thread = ws.store.thread(&tid).unwrap();
         assert_eq!(thread.task_id.as_deref(), Some(task_id.as_str()));
-        assert_eq!(thread.profile_id, worker_profile.id);
+        assert!(thread.is_direct_chat());
+        assert_eq!(thread.provider_id, worker_profile.model_policy.provider);
         assert_eq!(ws.store.tasks().unwrap().len(), 1);
         tid
     });

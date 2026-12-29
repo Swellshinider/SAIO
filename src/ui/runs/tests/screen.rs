@@ -145,6 +145,7 @@ fn an_open_conflict_is_explained_and_dropping_its_folder_is_asked_first(cx: &mut
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             })
             .unwrap();
         let item = crate::model::ThreadItem {

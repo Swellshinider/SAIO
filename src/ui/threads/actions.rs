@@ -1,6 +1,6 @@
 //! Send, reply, queue, and workflow-launch actions for threads.
 
-use super::inputs::{ensure_data, profile_block_reason, resolved_profile};
+use super::inputs::{ensure_data, resolved_chat_effort, resolved_chat_target};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,8 @@ pub(super) fn set_plan_mode(
     let profile_id = thread.profile_id.clone();
     let target_mode = if plan {
         PermissionMode::Plan
+    } else if thread.is_direct_chat() {
+        PermissionMode::default_for_provider(&thread.provider_id)
     } else {
         state
             .cached_agents
@@ -140,26 +142,16 @@ pub(crate) fn send_new_thread(
         cx.notify();
         return false;
     }
-    let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
-        app.toasts
-            .push(app.locale.text("threads.composer.no_agents"), Tone::Danger);
+    let Some((provider_id, _, model)) =
+        resolved_chat_target(&app.projects[index].screens.threads, &app.registry)
+    else {
+        app.toasts.push(
+            app.locale.text("threads.composer.no_providers"),
+            Tone::Danger,
+        );
         cx.notify();
         return false;
     };
-    if let Some(reason) = profile_block_reason(
-        &profile,
-        app.projects[index]
-            .screens
-            .threads
-            .cached_providers
-            .as_deref()
-            .unwrap_or(&[]),
-        app.locale,
-    ) {
-        app.toasts.push(reason, Tone::Danger);
-        cx.notify();
-        return false;
-    }
     if app.projects[index].threads.is_none() {
         app.toasts
             .push(app.locale.text("threads.unavailable"), Tone::Danger);
@@ -167,7 +159,18 @@ pub(crate) fn send_new_thread(
         return false;
     }
 
-    let model_override = app.projects[index].screens.threads.model_override.clone();
+    let effort = resolved_chat_effort(
+        &app.projects[index].screens.threads,
+        &app.registry,
+        Some(&model),
+    )
+    .unwrap_or(ReasoningEffort::Default);
+    app.registry.chat_provider = Some(provider_id.clone());
+    app.registry.chat_model = Some(model.id.clone());
+    if effort != ReasoningEffort::Default {
+        app.registry.chat_effort = effort;
+    }
+    app.registry.save();
     let location = app.projects[index].screens.threads.location;
     let task_id = app.projects[index]
         .screens
@@ -197,9 +200,11 @@ pub(crate) fn send_new_thread(
         .clone();
     if let Some(supervisor) = &app.projects[index].threads {
         let input = ThreadCreate {
-            profile_id: profile.id,
+            profile_id: String::new(),
+            provider_id: Some(provider_id),
             title: None,
-            model_override,
+            model_override: Some(model.id),
+            effort,
             location,
             task_id,
             skill_overrides,

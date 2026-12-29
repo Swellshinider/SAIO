@@ -23,7 +23,8 @@ use super::session::{
 use super::session_claude::url_authority;
 use super::session_wire::{self, Launch, Wire};
 use crate::model::{
-    FileChangeKind, ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy,
+    FileChangeKind, ReasoningEffort, ThreadApprovalAction, ThreadSessionRef, ThreadUsage,
+    ToolItemState, ToolPolicy,
 };
 
 /// How long each handshake request may take. `agy` waits 15 s for its stored sign-in before it renews an expired one, inside `session/new`.
@@ -129,6 +130,7 @@ pub(super) fn open(
         |method, params| session.call(&replies, method, params),
         &config.workdir,
         model,
+        config.effort,
         servers,
     )?;
     {
@@ -193,12 +195,13 @@ fn memory_schemas(files: &Path) -> Result<PathBuf, Failure> {
         .join(crate::memory::SERVER))
 }
 
-/// `initialize`, `session/new`, then the model: the new session's id. `call` sends one request
-/// and returns its result.
+/// `initialize`, `session/new`, then the model and optional effort: the new session's id.
+/// `call` sends one request and returns its result.
 fn handshake(
     mut call: impl FnMut(&str, Value) -> Result<Value, Failure>,
     workdir: &Path,
     model: &str,
+    effort: ReasoningEffort,
     servers: Value,
 ) -> Result<String, Failure> {
     let init = call(
@@ -229,7 +232,40 @@ fn handshake(
             json!({"sessionId": id, "modelId": model}),
         )?;
     }
+    if !super::models::has_effort_suffix(model)
+        && let Some((config_id, value)) = effort_config_option(&started, effort)
+    {
+        call(
+            "session/set_config_option",
+            json!({"sessionId": id, "configId": config_id, "value": value}),
+        )?;
+    }
     Ok(id.to_owned())
+}
+
+/// Finds a `thought_level` / `reasoning_effort` config option advertised by `session/new`
+/// whose values match `effort`. Returns `None` when `effort` is `Default` or unsupported.
+fn effort_config_option(started: &Value, effort: ReasoningEffort) -> Option<(String, String)> {
+    let target = effort.codex_value()?;
+    let options = started["configOptions"].as_array()?;
+    let opt = options.iter().find(|o| {
+        o["category"].as_str() == Some("thought_level")
+            || matches!(
+                o["id"].as_str(),
+                Some("thought_level" | "reasoning_effort" | "effort")
+            )
+    })?;
+    let config_id = opt["id"].as_str()?.to_owned();
+    let matched = if let Some(choices) = opt["options"].as_array() {
+        choices
+            .iter()
+            .filter_map(|c| c["value"].as_str().or_else(|| c["id"].as_str()))
+            .find(|v| v.eq_ignore_ascii_case(target))
+            .map(str::to_owned)?
+    } else {
+        target.to_owned()
+    };
+    Some((config_id, matched))
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

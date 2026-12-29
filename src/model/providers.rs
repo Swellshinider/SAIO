@@ -53,6 +53,96 @@ pub struct Provider {
     /// The model ids a local server listed at its last check.
     #[serde(default)]
     pub models: Vec<String>,
+    /// Discovered models and their per-model reasoning effort metadata for native clients.
+    #[serde(default)]
+    pub model_catalog: Vec<ProviderModel>,
+}
+
+/// Maps one reasoning effort level to an effort-suffixed native model ID
+/// (for example `gemini-4-neon-high` grouped under base model `gemini-4-neon`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffortModelVariant {
+    pub effort: ReasoningEffort,
+    pub model_id: String,
+}
+
+/// One discovered or fallback model for a provider, including its supported effort levels.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderModel {
+    /// Canonical model ID (or base ID when effort-suffixed variants are grouped).
+    pub id: String,
+    /// Human-readable label displayed in pickers and inspector rows.
+    pub display_name: String,
+    /// Reasoning effort levels supported by this model. Empty when effort is unsupported.
+    #[serde(default)]
+    pub supported_efforts: Vec<ReasoningEffort>,
+    /// Provider's recommended default effort for this model, when effort is supported.
+    #[serde(default)]
+    pub default_effort: Option<ReasoningEffort>,
+    /// Effort-suffixed native model IDs grouped under this base model, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_models: Vec<EffortModelVariant>,
+}
+
+impl ProviderModel {
+    /// Whether this model exposes selectable reasoning effort levels.
+    pub fn supports_effort(&self) -> bool {
+        !self.supported_efforts.is_empty()
+    }
+
+    /// Resolves `requested` to a level supported by this model, preferring `requested`
+    /// (with `Max <-> XHigh` equivalence), then `default_effort`, then the first supported level.
+    /// Returns `None` when this model does not support reasoning effort.
+    pub fn effective_effort(&self, requested: Option<ReasoningEffort>) -> Option<ReasoningEffort> {
+        if self.supported_efforts.is_empty() {
+            return None;
+        }
+        if let Some(req) = requested.filter(|e| *e != ReasoningEffort::Default) {
+            if self.supported_efforts.contains(&req) {
+                return Some(req);
+            }
+            if req == ReasoningEffort::Max
+                && self.supported_efforts.contains(&ReasoningEffort::XHigh)
+            {
+                return Some(ReasoningEffort::XHigh);
+            }
+            if req == ReasoningEffort::XHigh
+                && self.supported_efforts.contains(&ReasoningEffort::Max)
+            {
+                return Some(ReasoningEffort::Max);
+            }
+        }
+        if let Some(def) = self
+            .default_effort
+            .filter(|e| self.supported_efforts.contains(e))
+        {
+            return Some(def);
+        }
+        self.supported_efforts.first().copied()
+    }
+
+    /// Resolves the native model ID to pass to the client for `effort`.
+    /// For grouped effort-suffixed models, returns the matching variant's ID.
+    pub fn resolve_model_id(&self, effort: ReasoningEffort) -> &str {
+        if self.effort_models.is_empty() {
+            return &self.id;
+        }
+        let target = self.effective_effort(Some(effort));
+        if let Some(level) = target
+            && let Some(variant) = self.effort_models.iter().find(|v| v.effort == level)
+        {
+            return &variant.model_id;
+        }
+        self.effort_models
+            .first()
+            .map(|v| v.model_id.as_str())
+            .unwrap_or(&self.id)
+    }
+
+    /// True if `model_id` matches this model's canonical ID or any of its effort variants.
+    pub fn matches_model_id(&self, model_id: &str) -> bool {
+        self.id == model_id || self.effort_models.iter().any(|v| v.model_id == model_id)
+    }
 }
 
 /// One rolling subscription limit.

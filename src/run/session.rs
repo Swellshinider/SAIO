@@ -15,7 +15,8 @@ use super::process::normal;
 use super::redact::Redactor;
 use crate::model::{
     AgentPermissions, AgentProfile, Escalation, FileChangeKind, NetworkMode, PermissionMode,
-    ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy, assigned,
+    ReasoningEffort, ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState,
+    ToolPolicy, assigned,
 };
 
 mod gate;
@@ -101,6 +102,7 @@ pub struct SessionOpen {
     pub thread_id: String,
     pub profile: AgentProfile,
     pub model_override: Option<String>,
+    pub effort: ReasoningEffort,
     pub policy: ToolPolicy,
     pub permission_mode: PermissionMode,
     pub workdir: PathBuf,
@@ -118,6 +120,7 @@ pub struct SessionTurn {
     // Read by scripted session tests verifying mode propagation across turns.
     #[cfg_attr(not(test), allow(dead_code))]
     pub permission_mode: PermissionMode,
+    pub effort: ReasoningEffort,
 }
 
 /// One-time decision returned to the live session for a specific pending approval request.

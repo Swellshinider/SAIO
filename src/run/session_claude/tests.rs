@@ -101,12 +101,14 @@ fn the_settings_file_is_named_from_the_workdir() {
 fn args_are_plain_and_one_per_flag() {
     let args = args(
         "claude-haiku-4-5",
+        None,
         "C:/p/.saio/sessions/t1/claude-settings.json",
         "Read,Grep,Glob",
         false,
         None,
     );
     assert!(args.iter().all(|arg| agent::shim_safe(arg)));
+    assert!(!args.iter().any(|a| a == "--effort"));
     for flag in [
         "--restricted",
         "--include-partial-messages",
@@ -122,8 +124,13 @@ fn args_are_plain_and_one_per_flag() {
         .position(|a| a == "--permission-prompt-tool")
         .unwrap();
     assert_eq!(args[at + 1], "stdio");
+    // Explicit reasoning effort passes `--effort <level>` and stays shim-safe.
+    let with_effort = super::args("opus", Some("high"), "s.json", "Read", false, None);
+    assert!(with_effort.iter().all(|arg| agent::shim_safe(arg)));
+    let effort_at = with_effort.iter().position(|a| a == "--effort").unwrap();
+    assert_eq!(with_effort[effort_at + 1], "high");
     // The operator's own configuration: their settings, MCP servers and commands load.
-    let user = super::args("m", "s.json", "Read", true, None);
+    let user = super::args("m", None, "s.json", "Read", true, None);
     assert!(user.iter().all(|arg| agent::shim_safe(arg)));
     assert!(user.iter().any(|a| a == "--setting-sources=user"));
     assert!(user.iter().any(|a| a == "--settings"));
@@ -219,9 +226,9 @@ fn the_memory_server_and_tools_are_accepted_and_nothing_else_is() {
 
 #[test]
 fn memory_adds_its_configuration_and_permissions_only_when_on() {
-    let plain = args("m", "s.json", "Read", false, None);
+    let plain = args("m", None, "s.json", "Read", false, None);
     assert!(!plain.iter().any(|a| a == "--mcp-config"));
-    let on = args("m", "s.json", "Read", false, Some("../mcp.json"));
+    let on = args("m", None, "s.json", "Read", false, Some("../mcp.json"));
     assert!(on.iter().all(|arg| agent::shim_safe(arg)));
     let at = on.iter().position(|a| a == "--mcp-config").unwrap();
     assert_eq!(on[at + 1], "../mcp.json");

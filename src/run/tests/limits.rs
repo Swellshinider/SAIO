@@ -479,6 +479,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     unlinked.status = ThreadStatus::Running;

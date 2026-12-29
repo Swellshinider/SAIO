@@ -11,6 +11,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         thread_id: "th-1".into(),
         profile,
         model_override: None,
+        effort: ReasoningEffort::Default,
         policy: ToolPolicy::default(),
         permission_mode: PermissionMode::Ask,
         workdir: fx.work.clone(),
@@ -25,6 +26,7 @@ fn turn(turn: u32, text: &str) -> SessionTurn {
         turn,
         text: text.into(),
         permission_mode: PermissionMode::Ask,
+        effort: ReasoningEffort::Default,
     }
 }
 

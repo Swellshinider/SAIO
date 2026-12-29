@@ -43,7 +43,19 @@ impl SaioApp {
         {
             let roots = self.project_roots();
             self.providers_ui.refresh_usage_now(&list, &roots);
+            self.providers_ui.ensure_models(&list, &roots);
             self.notify_wake();
+        }
+    }
+
+    /// Ensures enabled, available native clients with an empty model catalog trigger
+    /// background model discovery once.
+    pub(crate) fn ensure_provider_models(&mut self) {
+        if let Ok(list) = self.providers() {
+            let roots = self.project_roots();
+            if self.providers_ui.ensure_models(&list, &roots) {
+                self.notify_wake();
+            }
         }
     }
 

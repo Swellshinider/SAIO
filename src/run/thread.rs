@@ -44,6 +44,7 @@ mod turns;
 mod worker;
 
 use finish::*;
+pub(crate) use open::direct_chat_profile;
 use plan::update_pending_plan_proposals;
 use prompt::*;
 
@@ -138,7 +139,10 @@ pub enum ThreadCommand {
     },
     UpdateControls {
         thread_id: String,
+        /// Target provider id when updating a direct-chat thread (`None` keeps the current one).
+        provider_id: Option<String>,
         model_override: Option<String>,
+        effort: ReasoningEffort,
     },
     UpdateSkills {
         thread_id: String,
@@ -325,6 +329,7 @@ struct LiveSession {
     policy: ToolPolicy,
     permission_mode: PermissionMode,
     model_override: Option<String>,
+    effort: ReasoningEffort,
     /// Deterministic fingerprint of resolved global skills when this session process opened.
     skills_fingerprint: String,
     instructions_fingerprint: String,

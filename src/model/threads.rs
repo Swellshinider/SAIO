@@ -38,13 +38,91 @@ impl PermissionMode {
     pub fn default_for(profile: &AgentProfile) -> Self {
         if !profile.permissions.can_write() {
             Self::ReadOnly
-        } else if matches!(
-            profile.model_policy.provider.as_str(),
-            "codex" | "antigravity"
-        ) {
+        } else {
+            Self::default_for_provider(&profile.model_policy.provider)
+        }
+    }
+
+    /// Default permission mode for a writable direct-chat session on `provider_id`.
+    pub fn default_for_provider(provider_id: &str) -> Self {
+        if matches!(provider_id, "codex" | "antigravity") {
             Self::Ask
         } else {
             Self::Auto
+        }
+    }
+}
+
+/// How much reasoning effort the native client should spend on a conversation turn.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    /// Unspecified / not applicable (omitted when launching a client; never shown in the UI).
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parses a wire effort string reported by a native client.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "x_high" | "extra_high" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// Canonical ascending order for sorting discovered effort levels.
+    pub const fn order(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+            Self::XHigh => 4,
+            Self::Max => 5,
+        }
+    }
+
+    /// Value for Claude Code's `--effort` flag (`None` on `Default` to omit the flag).
+    pub const fn claude_value(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::XHigh | Self::Max => Some("max"),
+        }
+    }
+
+    /// Value for Codex (`model_reasoning_effort` / `effort`) and Antigravity ACP
+    /// (`thought_level` / `reasoning_effort`). `None` on `Default`.
+    pub const fn codex_value(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::XHigh | Self::Max => Some("xhigh"),
         }
     }
 }
@@ -317,6 +395,8 @@ pub struct Thread {
     #[serde(default)]
     pub model_override: Option<String>,
     #[serde(default)]
+    pub effort: ReasoningEffort,
+    #[serde(default)]
     pub location: ExecutionLocation,
     #[serde(default)]
     pub permission_mode: PermissionMode,
@@ -357,6 +437,12 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// True when the conversation runs directly against a provider/model without a configured
+    /// `AgentProfile`.
+    pub fn is_direct_chat(&self) -> bool {
+        self.profile_id.is_empty()
+    }
+
     pub fn effective_model(&self) -> &str {
         self.model_override
             .as_deref()
@@ -366,11 +452,15 @@ impl Thread {
 }
 
 /// Input accepted by `Store::create_thread`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadCreate {
+    /// Empty for a direct-chat conversation; non-empty for a legacy or workflow-hosted thread.
     pub profile_id: String,
+    /// Target provider id for a direct-chat conversation (ignored when `profile_id` is set).
+    pub provider_id: Option<String>,
     pub title: Option<String>,
     pub model_override: Option<String>,
+    pub effort: ReasoningEffort,
     pub location: ExecutionLocation,
     pub task_id: Option<String>,
     pub skill_overrides: ThreadSkillOverrides,

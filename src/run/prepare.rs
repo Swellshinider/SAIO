@@ -528,8 +528,10 @@ fn create_run_thread(
         store.new_id("th")?,
         ThreadCreate {
             profile_id: profile.id.clone(),
+            provider_id: None,
             title: title.or_else(|| Some(run.display_title())),
             model_override: None,
+            effort: ReasoningEffort::default(),
             location,
             task_id: run.task_id().map(str::to_owned),
             skill_overrides: ThreadSkillOverrides::default(),

@@ -103,7 +103,8 @@ pub(super) fn render_detail(
                 .on_click(cx.listener(move |app, _, _, cx| {
                     let mut input = AgentInput::from_profile(&agent_for_dup);
                     input.name = copy_name(app.locale, &agent_for_dup.name);
-                    app.agents_ui.form = Form::from_input(&input);
+                    let list = app.providers().unwrap_or_default();
+                    app.agents_ui.form = Form::from_input_in(&input, &list);
                     app.agents_ui.view = View::Form(None);
                     app.agents_ui.inputs = None;
                     cx.notify();
@@ -115,8 +116,9 @@ pub(super) fn render_detail(
                 .small()
                 .label(locale.text("common.edit").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
+                    let list = app.providers().unwrap_or_default();
                     app.agents_ui.form =
-                        Form::from_input(&AgentInput::from_profile(&agent_for_edit));
+                        Form::from_input_in(&AgentInput::from_profile(&agent_for_edit), &list);
                     app.agents_ui.view = View::Form(Some(agent_for_edit.id.clone()));
                     app.agents_ui.inputs = None;
                     cx.notify();

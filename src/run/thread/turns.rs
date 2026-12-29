@@ -17,8 +17,32 @@ impl Worker {
         if input.location == ExecutionLocation::Local && self.store.has_active_local_thread(None)? {
             return Err(Error::Validation("local_turn_active"));
         }
-        let (profile, policy) =
-            self.validate_runnable_profile(&input.profile_id, input.model_override.as_deref())?;
+        let direct = input.profile_id.is_empty();
+        let (profile, policy, direct_meta) = if direct {
+            let provider_id = input
+                .provider_id
+                .as_deref()
+                .ok_or(Error::Validation("provider_not_runnable"))?;
+            let model = input
+                .model_override
+                .as_deref()
+                .ok_or(Error::Validation("model_required"))?;
+            let (profile, provider_name, policy) =
+                self.validate_direct_chat_target(provider_id, model)?;
+            (
+                profile,
+                policy,
+                Some((
+                    provider_id.to_owned(),
+                    provider_name,
+                    model.trim().to_owned(),
+                )),
+            )
+        } else {
+            let (profile, policy) =
+                self.validate_runnable_profile(&input.profile_id, input.model_override.as_deref())?;
+            (profile, policy, None)
+        };
         let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
             PermissionMode::Plan
         } else {
@@ -38,10 +62,24 @@ impl Worker {
         // The worktree comes first, as the session works in it, and goes again on any failure.
         let thread_id = self.store.new_id("th")?;
         let location = input.location;
-        let model_override = input.model_override.clone();
-        let mut thread =
-            self.store
-                .build_thread_with_profile(thread_id.clone(), input, &profile)?;
+        let effort = input.effort;
+        let model_override = if direct {
+            None
+        } else {
+            input.model_override.clone()
+        };
+        let mut thread = match direct_meta {
+            Some((provider_id, provider_name, model)) => self.store.build_direct_chat_thread(
+                thread_id.clone(),
+                input,
+                &provider_id,
+                &provider_name,
+                &model,
+            )?,
+            None => self
+                .store
+                .build_thread_with_profile(thread_id.clone(), input, &profile)?,
+        };
         let worktree = location == ExecutionLocation::Worktree;
         let workdir = if worktree {
             self.ensure_worktree(&mut thread)?
@@ -108,6 +146,7 @@ impl Worker {
             &profile,
             &policy,
             model_override,
+            effort,
             permission_mode,
             workdir,
             skills_fp,
@@ -145,6 +184,7 @@ impl Worker {
             turn: 1,
             text: first_turn_text,
             permission_mode,
+            effort,
         });
         self.sessions.insert(thread_id.clone(), live);
         if let Err(code) = send_res {
@@ -201,12 +241,7 @@ impl Worker {
         let attachments = if raw_attachments.is_empty() {
             Vec::new()
         } else {
-            let app_store = self
-                .app_store
-                .as_ref()
-                .ok_or(Error::Validation("app_db_unavailable"))?;
-            let profile = app_store.agent(&thread.profile_id)?;
-            let policy = self.store.tool_policy()?;
+            let (profile, policy) = self.resolve_thread_runtime(&thread)?;
             let max = self.limits().max_attachments;
             file_context::precheck_attachments(raw_attachments, &profile, &policy, max)
                 .map_err(Error::Validation)?
@@ -390,8 +425,7 @@ impl Worker {
             return Err(Error::Validation("thread_budget_exceeded"));
         }
 
-        let (profile, policy) =
-            self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())?;
+        let (profile, policy) = self.resolve_thread_runtime(&thread)?;
         if thread.permission_mode != PermissionMode::Plan {
             thread.permission_mode = PermissionMode::default_for(&profile);
         }
@@ -442,13 +476,14 @@ impl Worker {
         let resolved_instructions =
             self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
         let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
-        // Reuse existing live session only if profile, policy, model override, resolved skills,
-        // and permission mode match (or the live session supports switching modes in place).
+        // Reuse existing live session only if profile, policy, model override, effort, resolved
+        // skills, and permission mode match (or the live session supports switching modes in place).
         let needs_new_session = match self.sessions.get(thread_id) {
             Some(live) => {
                 live.profile != profile
                     || live.policy != policy
                     || live.model_override != thread.model_override
+                    || live.effort != thread.effort
                     || live.skills_fingerprint != skills_fp
                     || live.instructions_fingerprint != instructions_fp
                     || live.memory != self.limits().project_memory
@@ -585,6 +620,7 @@ impl Worker {
                 &profile,
                 &policy,
                 thread.model_override.clone(),
+                thread.effort,
                 thread.permission_mode,
                 workdir,
                 skills_fp,
@@ -615,6 +651,7 @@ impl Worker {
                 turn: next_turn,
                 text: turn_text,
                 permission_mode,
+                effort: thread.effort,
             })
         };
 

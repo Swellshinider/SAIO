@@ -73,6 +73,7 @@ fn real_composer_keys_follow_both_presets_in_launcher_and_replies(cx: &mut TestA
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -276,6 +277,7 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -608,6 +610,7 @@ fn clicking_the_title_edits_it_and_only_enter_saves(cx: &mut TestAppContext) {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let fake = Scripted::shared();
@@ -847,6 +850,7 @@ fn send_reply_plan_prefix_fails_closed_when_blocked_and_switches_interrupted_thr
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let fake = Scripted::shared();

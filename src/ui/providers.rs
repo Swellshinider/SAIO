@@ -18,14 +18,16 @@ use gpui_kit::*;
 use super::{error_text, widgets};
 use crate::app::SaioApp;
 use crate::error::{Error, Result};
-use crate::model::{Provider, ProviderKind, ProviderStatus};
+use crate::model::{Provider, ProviderKind, ProviderModel, ProviderStatus};
 use crate::providers::{self, CheckResult};
-use crate::run::usage;
+use crate::run::{models as model_discovery, usage};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
 /// The least time between two automatic usage queries of a provider.
 const USAGE_PAUSE: Duration = Duration::from_secs(60);
+/// The least time between two automatic background model discoveries of a provider.
+const MODEL_PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProviderTab {
@@ -42,7 +44,10 @@ pub struct State {
     pending: Vec<(String, Receiver<CheckResult>)>,
     /// Usage queries still running, by provider id.
     usage_pending: Vec<(String, Receiver<usage::Query>)>,
+    /// Background model discovery queries still running, by provider id.
+    models_pending: Vec<(String, Receiver<Vec<ProviderModel>>)>,
     usage_asked: HashMap<String, Instant>,
+    models_asked: HashMap<String, Instant>,
     /// Why the last query of a provider failed.
     usage_errors: HashMap<String, &'static str>,
     /// The endpoint field of each local server, by provider id.
@@ -65,6 +70,11 @@ impl State {
                             result.version,
                             result.models,
                         ));
+                        if !result.model_catalog.is_empty() {
+                            done.push(
+                                store.record_models(&result.provider_id, result.model_catalog),
+                            );
+                        }
                     }
                     false
                 }
@@ -73,9 +83,12 @@ impl State {
             });
         self.usage_pending
             .retain(|(id, receiver)| match receiver.try_recv() {
-                Ok(Ok((windows, plan))) => {
+                Ok(Ok(answer)) => {
                     self.usage_errors.remove(id);
-                    done.push(store.record_usage(id, windows, plan));
+                    done.push(store.record_usage(id, answer.windows, answer.plan));
+                    if !answer.models.is_empty() {
+                        done.push(store.record_models(id, answer.models));
+                    }
                     false
                 }
                 Ok(Err(code)) => {
@@ -85,7 +98,56 @@ impl State {
                 Err(TryRecvError::Empty) => true,
                 Err(TryRecvError::Disconnected) => false,
             });
+        self.models_pending
+            .retain(|(id, receiver)| match receiver.try_recv() {
+                Ok(catalog) => {
+                    if !catalog.is_empty() {
+                        done.push(store.record_models(id, catalog));
+                    }
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            });
         done
+    }
+
+    /// Triggers background model discovery for any enabled, available native provider whose
+    /// `model_catalog` is still empty. No-op in tests.
+    pub(crate) fn ensure_models(&mut self, list: &[Provider], projects: &[PathBuf]) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+        let mut started = false;
+        for provider in list.iter().filter(|p| {
+            p.enabled
+                && p.status == ProviderStatus::Available
+                && p.kind == ProviderKind::NativeClient
+                && p.model_catalog.is_empty()
+        }) {
+            if self.is_checking(&provider.id) || self.is_discovering_models(&provider.id) {
+                continue;
+            }
+            if self
+                .models_asked
+                .get(&provider.id)
+                .is_some_and(|at| at.elapsed() < MODEL_PAUSE)
+            {
+                continue;
+            }
+            self.models_asked
+                .insert(provider.id.clone(), Instant::now());
+            self.models_pending.push((
+                provider.id.clone(),
+                model_discovery::spawn_discover(&provider.id, projects),
+            ));
+            started = true;
+        }
+        started
+    }
+
+    fn is_discovering_models(&self, id: &str) -> bool {
+        self.models_pending.iter().any(|(pending, _)| pending == id)
     }
 
     /// Asks a provider for its subscription limits, unless it is being asked.
@@ -151,7 +213,9 @@ impl State {
     }
 
     pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.is_empty() || !self.usage_pending.is_empty()
+        !self.pending.is_empty()
+            || !self.usage_pending.is_empty()
+            || !self.models_pending.is_empty()
     }
 }
 
@@ -509,10 +573,16 @@ fn render_card(
 
     let models: Vec<String> = if kind == ProviderKind::LocalServer {
         provider.models.clone()
-    } else {
-        providers::models_for(&provider.id)
+    } else if !provider.model_catalog.is_empty() {
+        provider
+            .model_catalog
             .iter()
-            .map(|m| m.name.to_owned())
+            .map(|m| m.display_name.clone())
+            .collect()
+    } else {
+        providers::fallback_models(&provider.id)
+            .into_iter()
+            .map(|m| m.display_name)
             .collect()
     };
     let none_key = if kind == ProviderKind::LocalServer {
@@ -696,7 +766,11 @@ mod tests {
         };
         let mut state = State::default();
         for answer in [
-            Ok((vec![window.clone()], Some("plus".into()))),
+            Ok(usage::UsageAnswer {
+                windows: vec![window.clone()],
+                plan: Some("plus".into()),
+                models: Vec::new(),
+            }),
             Err(usage::FAILED),
         ] {
             let (tx, rx) = mpsc::channel();
@@ -738,6 +812,7 @@ mod tests {
                 status: ProviderStatus::Available,
                 version: Some("2".into()),
                 models: vec!["qwen3".into()],
+                model_catalog: Vec::new(),
                 endpoint: Some("http://127.0.0.1:1234".into()),
             })
             .unwrap();
@@ -766,6 +841,7 @@ mod tests {
                 status: ProviderStatus::Available,
                 version: Some("codex 1.0".into()),
                 models: Vec::new(),
+                model_catalog: Vec::new(),
                 endpoint: None,
             })
             .unwrap();

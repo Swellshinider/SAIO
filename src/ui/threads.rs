@@ -147,8 +147,9 @@ pub struct State {
     prompt: String,
     /// Attached workspace file paths for the New Thread launcher (Chat).
     prompt_attachments: Vec<String>,
-    selected_profile: Option<String>,
-    model_override: Option<String>,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
+    selected_effort: Option<ReasoningEffort>,
     location: ExecutionLocation,
     /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
     selected_task: Option<String>,
@@ -238,8 +239,9 @@ impl Default for State {
             composer_mode: ComposerMode::Chat,
             prompt: String::new(),
             prompt_attachments: Vec::new(),
-            selected_profile: None,
-            model_override: None,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
             location: ExecutionLocation::Local,
             selected_task: None,
             selected_flow: None,
@@ -337,6 +339,9 @@ impl State {
     pub fn open_new(&mut self) {
         self.changes.clear_view();
         self.selected = None;
+        self.selected_provider = None;
+        self.selected_model = None;
+        self.selected_effort = None;
         self.context_picker = Default::default();
         self.composer_mode = ComposerMode::Chat;
         self.selected_task = None;
@@ -575,7 +580,7 @@ impl State {
                 .pending_key
                 .take()
                 .filter(|(tid, _)| tid.as_deref() == thread_id)
-                .unwrap_or_else(|| (thread_id.map(str::to_owned), self.selected_profile.clone()));
+                .unwrap_or_else(|| (thread_id.map(str::to_owned), None));
             self.file_picker.loaded_for = Some(key);
             self.file_picker.loading = false;
             self.file_picker.files = files;
@@ -934,6 +939,7 @@ pub(crate) fn format_profile_capabilities(
 
 /// Whether the Chat launcher composer should show the subtle hint explaining that shell
 /// commands are disabled on the selected agent profile.
+#[cfg(test)]
 pub(crate) fn should_show_shell_disabled_hint(
     profile: Option<&AgentProfile>,
     effective_mode: PermissionMode,

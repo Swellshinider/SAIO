@@ -48,6 +48,7 @@ fn multi_turn_streaming_tools_files_and_secret_redaction() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -143,6 +144,7 @@ fn a_client_that_does_not_open_leaves_the_message_and_the_error_in_the_conversat
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         },
         text: "Keep my prompt!".into(),
         attachments: Vec::new(),
@@ -203,6 +205,7 @@ fn a_conversation_is_saved_and_announced_while_its_client_is_still_opening() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         },
         text: "Hello".into(),
         attachments: Vec::new(),
@@ -247,6 +250,7 @@ fn stop_pressed_while_the_client_opens_ends_the_turn_unsent() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         },
         text: "Hello".into(),
         attachments: Vec::new(),
@@ -320,6 +324,7 @@ fn policy_escalation_approval_stale_reply_and_path_denial() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -423,6 +428,7 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -505,6 +511,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -521,6 +528,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -661,6 +669,7 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         },
         text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
         attachments: Vec::new(),
@@ -718,7 +727,9 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
     // A model change between turns opens a fresh session.
     sup.send(ThreadCommand::UpdateControls {
         thread_id: tid.clone(),
+        provider_id: None,
         model_override: Some("opus".into()),
+        effort: ReasoningEffort::Default,
     });
     wait("model updated", || {
         ws.store.thread(&tid).unwrap().model_override.as_deref() == Some("opus")
@@ -775,6 +786,7 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -856,6 +868,7 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
                 skill_overrides: Default::default(),
                 instruction_overrides: Default::default(),
                 permission_mode: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -928,4 +941,248 @@ fn settings_limits_apply_to_a_running_supervisor() {
         attachments: vec!["a.txt".into(), "b.txt".into()],
     });
     failure_code(&sup, "too_many_attachments");
+}
+
+#[test]
+fn direct_chat_runs_without_agents_switches_provider_and_effort_and_approves_plan() {
+    let (dir, ws, _) = setup_project("th-direct-chat", true);
+    // Delete every configured agent profile from the app database so we prove direct chat
+    // depends only on active providers.
+    let app_store = app_store_of(&ws);
+    for agent in app_store.agents().unwrap() {
+        app_store.remove(crate::store::AGENT, &agent.id).unwrap();
+    }
+    assert!(app_store.agents().unwrap().is_empty());
+
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+
+    // Start in Plan mode with Claude Code opus + High effort.
+    sup.send(ThreadCommand::StartThread {
+        input: ThreadCreate {
+            profile_id: String::new(),
+            provider_id: Some("claude-code".into()),
+            model_override: Some("opus".into()),
+            effort: ReasoningEffort::High,
+            location: ExecutionLocation::Local,
+            permission_mode: Some(PermissionMode::Plan),
+            ..Default::default()
+        },
+        text: "Plan the refactor".into(),
+        attachments: Vec::new(),
+    });
+    wait("direct chat thread created and plan turn finished", || {
+        ws.store
+            .recent_threads(10, false)
+            .unwrap()
+            .threads
+            .first()
+            .is_some_and(|t| t.active_turn == 1 && t.status == ThreadStatus::Idle)
+    });
+
+    let thread = ws.store.recent_threads(10, false).unwrap().threads[0].clone();
+    assert!(thread.is_direct_chat());
+    assert_eq!(thread.provider_id, "claude-code");
+    assert_eq!(thread.effective_model(), "opus");
+    assert_eq!(thread.effort, ReasoningEffort::High);
+    assert_eq!(thread.permission_mode, PermissionMode::Plan);
+
+    // Approve plan directly without a build_profile_id -> transitions to Auto on Claude Code.
+    let proposal_id = ws
+        .store
+        .thread_items_lenient(&thread.id)
+        .unwrap()
+        .0
+        .into_iter()
+        .find_map(|i| match i.kind {
+            ThreadItemKind::PlanProposal { proposal_id, .. } => Some(proposal_id),
+            _ => None,
+        })
+        .expect("plan proposal recorded");
+    sup.send(ThreadCommand::ApprovePlan {
+        thread_id: thread.id.clone(),
+        proposal_id,
+        build_profile_id: None,
+        note: None,
+    });
+    wait("plan approved and build turn finished", || {
+        let th = ws.store.thread(&thread.id).unwrap();
+        th.active_turn == 2 && th.status == ThreadStatus::Idle
+    });
+    let after_approve = ws.store.thread(&thread.id).unwrap();
+    assert_eq!(after_approve.permission_mode, PermissionMode::Auto);
+
+    // Switch provider to Codex (`default`) and effort to Max between turns -> reopens session.
+    sup.send(ThreadCommand::UpdateControls {
+        thread_id: thread.id.clone(),
+        provider_id: Some("codex".into()),
+        model_override: Some("default".into()),
+        effort: ReasoningEffort::Max,
+    });
+    wait("controls updated to codex max", || {
+        let th = ws.store.thread(&thread.id).unwrap();
+        th.provider_id == "codex"
+            && th.effective_model() == "default"
+            && th.effort == ReasoningEffort::Max
+            && th.permission_mode == PermissionMode::Ask
+    });
+
+    send_and_settle(&sup, &ws, &thread.id, "Continue on Codex", 3);
+
+    let targets = fake.sessions.opened_targets.lock().unwrap().clone();
+    assert_eq!(
+        targets,
+        vec![
+            (
+                "claude-code".to_owned(),
+                "opus".to_owned(),
+                ReasoningEffort::High
+            ),
+            (
+                "claude-code".to_owned(),
+                "opus".to_owned(),
+                ReasoningEffort::High
+            ),
+            (
+                "codex".to_owned(),
+                "default".to_owned(),
+                ReasoningEffort::XHigh
+            ),
+        ]
+    );
+    let turns = fake.sessions.received_turns.lock().unwrap().clone();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0].effort, ReasoningEffort::High);
+    assert_eq!(turns[2].effort, ReasoningEffort::Max);
+    assert!(turns[2].text.contains("BEGIN CONVERSATION HISTORY"));
+}
+
+#[test]
+fn direct_chat_resolves_antigravity_effort_variant_and_clamps_unsupported_effort() {
+    let (dir, ws, _) = setup_project("thread-dynamic-models", true);
+    let fake = scripted_in(&dir);
+    let app_store = Store::open_app(&dir.app_db()).unwrap();
+    app_store.set_provider_enabled("antigravity", true).unwrap();
+    app_store
+        .record_check("antigravity", ProviderStatus::Available, None, Vec::new())
+        .unwrap();
+    app_store
+        .record_models(
+            "antigravity",
+            vec![ProviderModel {
+                id: "gemini-4-neon".into(),
+                display_name: "Gemini 4 Neon".into(),
+                supported_efforts: vec![
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::XHigh,
+                ],
+                default_effort: Some(ReasoningEffort::Medium),
+                effort_models: vec![
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Low,
+                        model_id: "gemini-4-neon-low".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Medium,
+                        model_id: "gemini-4-neon-medium".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::High,
+                        model_id: "gemini-4-neon-high".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::XHigh,
+                        model_id: "gemini-4-neon-xhigh".into(),
+                    },
+                ],
+            }],
+        )
+        .unwrap();
+    app_store.set_provider_enabled("claude-code", true).unwrap();
+    app_store
+        .record_check("claude-code", ProviderStatus::Available, None, Vec::new())
+        .unwrap();
+    app_store
+        .record_models(
+            "claude-code",
+            vec![ProviderModel {
+                id: "claude-haiku-4-5".into(),
+                display_name: "Claude Haiku 4.5".into(),
+                supported_efforts: Vec::new(),
+                default_effort: None,
+                effort_models: Vec::new(),
+            }],
+        )
+        .unwrap();
+
+    let sup = ThreadSupervisor::spawn(
+        &dir.0.join(crate::project::DIR).join("saio.db"),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+
+    // Antigravity base model + High effort -> opens with `gemini-4-neon-high` and omitted effort.
+    sup.send(ThreadCommand::StartThread {
+        input: ThreadCreate {
+            profile_id: String::new(),
+            provider_id: Some("antigravity".into()),
+            model_override: Some("gemini-4-neon".into()),
+            effort: ReasoningEffort::High,
+            location: ExecutionLocation::Local,
+            ..Default::default()
+        },
+        text: "Hello Antigravity".into(),
+        attachments: Vec::new(),
+    });
+    wait("antigravity turn finished", || {
+        ws.store
+            .recent_threads(10, false)
+            .unwrap()
+            .threads
+            .first()
+            .is_some_and(|t| t.active_turn == 1 && t.status == ThreadStatus::Idle)
+    });
+    let thread_id = ws.store.recent_threads(10, false).unwrap().threads[0]
+        .id
+        .clone();
+
+    // Switch to discovered non-reasoning Claude model with High effort -> clamped to Default.
+    sup.send(ThreadCommand::UpdateControls {
+        thread_id: thread_id.clone(),
+        provider_id: Some("claude-code".into()),
+        model_override: Some("claude-haiku-4-5".into()),
+        effort: ReasoningEffort::High,
+    });
+    wait("switched to claude-haiku-4-5", || {
+        let th = ws.store.thread(&thread_id).unwrap();
+        th.provider_id == "claude-code" && th.effective_model() == "claude-haiku-4-5"
+    });
+    send_and_settle(&sup, &ws, &thread_id, "Follow up on Haiku", 2);
+
+    let targets = fake.sessions.opened_targets.lock().unwrap().clone();
+    assert_eq!(
+        targets,
+        vec![
+            (
+                "antigravity".to_owned(),
+                "gemini-4-neon-high".to_owned(),
+                ReasoningEffort::Default
+            ),
+            (
+                "claude-code".to_owned(),
+                "claude-haiku-4-5".to_owned(),
+                ReasoningEffort::Default
+            ),
+        ]
+    );
 }

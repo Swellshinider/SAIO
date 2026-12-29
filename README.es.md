@@ -59,8 +59,9 @@ el disco; consulta [cómo desinstalar](docs/installation.md#uninstall).
 3. Abre **Configuración → Proveedores** y activa los clientes nativos que usas en **Suscripción**.
 4. Revisa o personaliza tus agentes, roles, habilidades e instrucciones globales en **Agentes**, y
    tus flujos de trabajo globales en **Flujos**.
-5. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
-   **Enviar**. Para ejecutar un flujo de trabajo, elige **Flujo** y pulsa **Ejecutar**.
+5. Haz clic en **Nueva conversación**, elige un modelo y el esfuerzo de razonamiento de tus
+   proveedores activos, describe lo que quieres y pulsa **Enviar**. Para ejecutar un flujo de
+   trabajo, elige **Flujo** y pulsa **Ejecutar**.
 
 Consulta la guía de usuario para ver los detalles de configuración y de política de flujos de
 trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y

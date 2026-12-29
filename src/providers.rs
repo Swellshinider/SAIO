@@ -12,7 +12,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::model::{Model, Provider, ProviderKind, ProviderStatus};
+use crate::model::{
+    EffortModelVariant, Model, Provider, ProviderKind, ProviderModel, ProviderStatus,
+    ReasoningEffort,
+};
 use crate::run::backend;
 
 struct Entry {
@@ -141,6 +144,7 @@ pub fn catalog() -> Vec<Provider> {
             usage: None,
             endpoint: e.endpoint.map(str::to_owned),
             models: Vec::new(),
+            model_catalog: Vec::new(),
         })
         .collect()
 }
@@ -181,6 +185,7 @@ pub fn not_ready(list: &[Provider], id: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
     MODELS
         .iter()
@@ -188,28 +193,243 @@ pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
         .collect()
 }
 
-/// The model names to offer for `provider_id`: what a local server listed at its last check,
-/// or the catalog's.
-pub fn model_names(list: &[Provider], provider_id: &str) -> Vec<String> {
+/// Static fallback models used for a native provider before dynamic discovery completes.
+pub fn fallback_models(provider_id: &str) -> Vec<ProviderModel> {
+    match provider_id {
+        "claude-code" => vec![
+            ProviderModel {
+                id: "opus".into(),
+                display_name: "Claude Opus".into(),
+                supported_efforts: vec![
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::Max,
+                ],
+                default_effort: Some(ReasoningEffort::High),
+                effort_models: Vec::new(),
+            },
+            ProviderModel {
+                id: "sonnet".into(),
+                display_name: "Claude Sonnet".into(),
+                supported_efforts: vec![
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::Max,
+                ],
+                default_effort: Some(ReasoningEffort::Medium),
+                effort_models: Vec::new(),
+            },
+            ProviderModel {
+                id: "haiku".into(),
+                display_name: "Claude Haiku".into(),
+                supported_efforts: Vec::new(),
+                default_effort: None,
+                effort_models: Vec::new(),
+            },
+        ],
+        "codex" => vec![ProviderModel {
+            id: "default".into(),
+            display_name: "Codex".into(),
+            supported_efforts: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh,
+            ],
+            default_effort: Some(ReasoningEffort::Medium),
+            effort_models: Vec::new(),
+        }],
+        "antigravity" => vec![
+            ProviderModel {
+                id: "gemini-4-neon".into(),
+                display_name: "Gemini 4 Neon".into(),
+                supported_efforts: vec![
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::XHigh,
+                ],
+                default_effort: Some(ReasoningEffort::Medium),
+                effort_models: vec![
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Low,
+                        model_id: "gemini-4-neon-low".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Medium,
+                        model_id: "gemini-4-neon-medium".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::High,
+                        model_id: "gemini-4-neon-high".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::XHigh,
+                        model_id: "gemini-4-neon-xhigh".into(),
+                    },
+                ],
+            },
+            ProviderModel {
+                id: "gemini-4-carbon".into(),
+                display_name: "Gemini 4 Carbon".into(),
+                supported_efforts: vec![
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                ],
+                default_effort: Some(ReasoningEffort::Medium),
+                effort_models: vec![
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Low,
+                        model_id: "gemini-4-carbon-low".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::Medium,
+                        model_id: "gemini-4-carbon-medium".into(),
+                    },
+                    EffortModelVariant {
+                        effort: ReasoningEffort::High,
+                        model_id: "gemini-4-carbon-high".into(),
+                    },
+                ],
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Rich model metadata for `provider_id`: discovered models for native clients (falling back to
+/// static defaults when not yet discovered) or local server models without reasoning effort.
+pub fn provider_models(list: &[Provider], provider_id: &str) -> Vec<ProviderModel> {
     if is_local(provider_id) {
         return list
             .iter()
             .find(|p| p.id == provider_id)
-            .map(|p| p.models.clone())
+            .map(|p| {
+                p.models
+                    .iter()
+                    .map(|m| ProviderModel {
+                        id: m.clone(),
+                        display_name: m.clone(),
+                        supported_efforts: Vec::new(),
+                        default_effort: None,
+                        effort_models: Vec::new(),
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
     }
-    models_for(provider_id)
-        .iter()
-        .map(|m| m.name.to_owned())
+    if let Some(provider) = list.iter().find(|p| p.id == provider_id)
+        && !provider.model_catalog.is_empty()
+    {
+        return provider.model_catalog.clone();
+    }
+    fallback_models(provider_id)
+}
+
+/// Finds the `ProviderModel` matching `model_id` (by canonical ID or effort-suffixed variant).
+pub fn find_model(list: &[Provider], provider_id: &str, model_id: &str) -> Option<ProviderModel> {
+    let model_id = model_id.trim();
+    provider_models(list, provider_id)
+        .into_iter()
+        .find(|m| m.matches_model_id(model_id))
+}
+
+/// Resolves `(native_model_id, effort_encoded_in_model)` for launching a client session.
+/// When a grouped Antigravity model resolves to an effort-suffixed variant ID, the second
+/// return value is `true` so callers do not also send a conflicting effort config option.
+pub fn resolve_native_model(
+    list: &[Provider],
+    provider_id: &str,
+    model_id: &str,
+    effort: ReasoningEffort,
+) -> (String, bool) {
+    if let Some(meta) = find_model(list, provider_id, model_id)
+        && !meta.effort_models.is_empty()
+    {
+        return (meta.resolve_model_id(effort).to_owned(), true);
+    }
+    (model_id.trim().to_owned(), false)
+}
+
+/// The model ids to offer for `provider_id`: what a local server listed at its last check,
+/// or the discovered/fallback catalog's model ids.
+pub fn model_names(list: &[Provider], provider_id: &str) -> Vec<String> {
+    provider_models(list, provider_id)
+        .into_iter()
+        .map(|m| m.id)
         .collect()
 }
 
-/// Whether `model` is an available model in `provider_id`'s catalog. A local server takes any
-/// safe name: the server, not SAIO, knows what it has loaded.
+/// An active (enabled and available) provider and its selectable models for Chat mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveProviderModels {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub models: Vec<ProviderModel>,
+}
+
+/// Active (enabled and available) runnable providers with at least one model, in catalog order.
+pub fn active_chat_models(list: &[Provider]) -> Vec<ActiveProviderModels> {
+    list.iter()
+        .filter(|p| not_ready(list, &p.id).is_none())
+        .filter_map(|p| {
+            let models = provider_models(list, &p.id);
+            (!models.is_empty()).then(|| ActiveProviderModels {
+                provider_id: p.id.clone(),
+                provider_name: p.name.clone(),
+                models,
+            })
+        })
+        .collect()
+}
+
+/// Human-readable display name for `provider_id`.
+pub fn provider_name(list: &[Provider], provider_id: &str) -> String {
+    list.iter()
+        .find(|p| p.id == provider_id)
+        .map(|p| p.name.clone())
+        .or_else(|| {
+            CATALOG
+                .iter()
+                .find(|e| e.id == provider_id)
+                .map(|e| e.name.to_owned())
+        })
+        .unwrap_or_else(|| provider_id.to_owned())
+}
+
+/// Whether `model` is an available model in `provider_id`'s static/fallback catalog.
+/// A local server takes any safe name: the server, not SAIO, knows what it has loaded.
+#[cfg(test)]
 pub fn is_known_model(provider_id: &str, model: &str) -> bool {
+    is_known_model_in(&[], provider_id, model)
+}
+
+/// Whether `model` is known for `provider_id`, checking discovered `model_catalog` entries
+/// (including effort-suffixed variants) as well as static fallbacks.
+pub fn is_known_model_in(list: &[Provider], provider_id: &str, model: &str) -> bool {
     let model = model.trim();
+    if !crate::run::agent::safe_model(model) {
+        return false;
+    }
     if is_local(provider_id) {
-        return crate::run::agent::safe_model(model);
+        return true;
+    }
+    if let Some(provider) = list.iter().find(|p| p.id == provider_id)
+        && provider
+            .model_catalog
+            .iter()
+            .any(|m| m.matches_model_id(model))
+    {
+        return true;
+    }
+    if fallback_models(provider_id)
+        .iter()
+        .any(|m| m.matches_model_id(model))
+    {
+        return true;
     }
     MODELS
         .iter()
@@ -231,6 +451,8 @@ pub struct CheckResult {
     pub version: Option<String>,
     /// The models a local server listed. Empty for a native client.
     pub models: Vec<String>,
+    /// Discovered models with per-model effort metadata for a native client.
+    pub model_catalog: Vec<ProviderModel>,
     /// The address a local server was checked at, so a result for an old one is dropped.
     pub endpoint: Option<String>,
 }
@@ -258,10 +480,17 @@ pub fn spawn_check(
             None => (ProviderStatus::Configured, None),
         };
         let mut models = Vec::new();
-        if is_local(&id) && status == ProviderStatus::Available {
-            match endpoint.as_deref().map(local::list_models) {
-                Some(Ok(listed)) => models = listed,
-                _ => status = ProviderStatus::Unavailable,
+        let mut model_catalog = Vec::new();
+        if status == ProviderStatus::Available {
+            if is_local(&id) {
+                match endpoint.as_deref().map(local::list_models) {
+                    Some(Ok(listed)) => models = listed,
+                    _ => status = ProviderStatus::Unavailable,
+                }
+            } else if !cfg!(test)
+                && let Some(client) = crate::run::agent::Client::for_provider(&id)
+            {
+                model_catalog = crate::run::models::discover(client, &projects);
             }
         }
         let _ = sender.send(CheckResult {
@@ -269,6 +498,7 @@ pub fn spawn_check(
             status,
             version,
             models,
+            model_catalog,
             endpoint,
         });
     });
@@ -431,6 +661,7 @@ mod tests {
             usage: None,
             endpoint: None,
             models: Vec::new(),
+            model_catalog: Vec::new(),
         });
         let code = |list: &[Provider], id| not_ready(list, id);
         assert_eq!(code(&list, "nope"), Some("provider_not_runnable"));
@@ -488,6 +719,7 @@ mod tests {
                 status: ProviderStatus::Configured,
                 version: None,
                 models: Vec::new(),
+                model_catalog: Vec::new(),
                 endpoint: None,
             }
         );
@@ -515,6 +747,51 @@ mod tests {
             .to_path_buf();
         let outside = client_command("cargo", std::slice::from_ref(&home));
         assert!(outside.is_none_or(|p| !std::path::Path::new(p.get_program()).starts_with(&home)));
+    }
+
+    #[test]
+    fn active_chat_models_lists_only_enabled_available_providers_with_models() {
+        let mut list = catalog();
+        assert!(active_chat_models(&list).is_empty());
+        // Enabled but not checked -> excluded.
+        list[0].enabled = true;
+        assert!(active_chat_models(&list).is_empty());
+        // Checked and available -> included.
+        list[0].status = ProviderStatus::Available;
+        list[1].enabled = true;
+        list[1].status = ProviderStatus::Available;
+        // Local server enabled & available with no models -> excluded until models exist.
+        list[3].enabled = true;
+        list[3].status = ProviderStatus::Available;
+        let active = active_chat_models(&list);
+        assert_eq!(active.len(), 2);
+        assert_eq!(active[0].provider_id, "claude-code");
+        let claude_ids: Vec<&str> = active[0].models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(claude_ids, vec!["opus", "sonnet", "haiku"]);
+        assert_eq!(active[1].provider_id, "codex");
+        let codex_ids: Vec<&str> = active[1].models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(codex_ids, vec!["default"]);
+
+        // Local server with discovered models -> included (with no effort levels).
+        list[3].models = vec!["qwen3-coder".into()];
+        let active = active_chat_models(&list);
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[2].provider_id, "llama-cpp");
+        assert_eq!(active[2].models[0].id, "qwen3-coder");
+        assert!(!active[2].models[0].supports_effort());
+
+        // Discovered catalog replaces static fallback (and removes "default" for Codex).
+        list[1].model_catalog = vec![ProviderModel {
+            id: "gpt-5.4".into(),
+            display_name: "GPT-5.4".into(),
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::High),
+            effort_models: Vec::new(),
+        }];
+        let active = active_chat_models(&list);
+        assert_eq!(active[1].models.len(), 1);
+        assert_eq!(active[1].models[0].id, "gpt-5.4");
+        assert!(is_known_model_in(&list, "codex", "gpt-5.4"));
     }
 
     #[test]

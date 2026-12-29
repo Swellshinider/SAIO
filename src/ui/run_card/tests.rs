@@ -131,6 +131,7 @@ fn every_run_control_works_from_the_conversation(cx: &mut TestAppContext) {
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
             permission_mode: None,
+            ..Default::default()
         })
         .unwrap();
     let card = |seq: u64, run_id: &str| ThreadItem {
@@ -447,6 +448,7 @@ fn every_run_control_works_from_the_conversation(cx: &mut TestAppContext) {
                     skill_overrides: Default::default(),
                     instruction_overrides: Default::default(),
                     permission_mode: None,
+                    ..Default::default()
                 },
             )
             .unwrap()

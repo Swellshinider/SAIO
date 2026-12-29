@@ -2,6 +2,71 @@
 
 use super::*;
 
+/// Synthesizes an internal writable `AgentProfile` for direct-chat conversations that run
+/// against a provider and model without a configured agent profile.
+pub(crate) fn direct_chat_profile(
+    provider_id: &str,
+    provider_name: &str,
+    model: &str,
+    policy: &ToolPolicy,
+) -> AgentProfile {
+    let network = if policy.network_mode == NetworkMode::Unrestricted {
+        NetworkMode::Unrestricted
+    } else {
+        NetworkMode::Disabled
+    };
+    // Codex refuses a writable sandbox with network enabled unless `git.push` is permitted;
+    // Codex interactive sessions still run in `Ask` mode, so every command asks the operator.
+    let allow_push = provider_id == "codex" && network == NetworkMode::Unrestricted;
+    AgentProfile {
+        id: String::new(),
+        name: provider_name.to_owned(),
+        description: String::new(),
+        role: "chat".into(),
+        version: 1,
+        enabled: true,
+        model_policy: ModelPolicy {
+            provider: provider_id.to_owned(),
+            model: model.to_owned(),
+            fallbacks: Vec::new(),
+        },
+        instructions: Instructions {
+            preset: String::new(),
+            custom: None,
+        },
+        permissions: AgentPermissions {
+            filesystem: FilesystemPermissions {
+                read: true,
+                write: true,
+                delete: true,
+                allowed_paths: vec!["**".into()],
+            },
+            shell_execute: true,
+            git: GitPermissions {
+                read: true,
+                commit: true,
+                push: allow_push,
+                pull_request: false,
+            },
+            network,
+            secrets: SecretsMode::None,
+            tools: Vec::new(),
+            can_ask: false,
+            guarded_shell: true,
+            load_user_config: false,
+            writable_roots: Vec::new(),
+        },
+        limits: AgentLimits::default(),
+        output_schema: String::new(),
+        skill_ids: Vec::new(),
+        excluded_skill_ids: Vec::new(),
+        instruction_ids: Vec::new(),
+        excluded_instruction_ids: Vec::new(),
+        updated_at: String::new(),
+        versions: Vec::new(),
+    }
+}
+
 impl Worker {
     pub(super) fn validate_runnable_profile(
         &self,
@@ -28,6 +93,48 @@ impl Worker {
         }
         let policy = self.store.tool_policy()?;
         Ok((profile, policy))
+    }
+
+    /// Validates a direct-chat `(provider_id, model)` target against enabled/available providers
+    /// and returns a synthesized `AgentProfile`, provider display name, and project `ToolPolicy`.
+    pub(super) fn validate_direct_chat_target(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<(AgentProfile, String, ToolPolicy)> {
+        let app_store = self
+            .app_store
+            .as_ref()
+            .ok_or(Error::Validation("provider_not_runnable"))?;
+        let providers_list = app_store.providers()?;
+        if let Some(code) = providers::not_ready(&providers_list, provider_id) {
+            return Err(Error::Validation(code));
+        }
+        let model = model.trim();
+        if !agent::safe_model(model)
+            || !providers::is_known_model_in(&providers_list, provider_id, model)
+        {
+            return Err(Error::Validation("model_required"));
+        }
+        let provider_name = providers::provider_name(&providers_list, provider_id);
+        let policy = self.store.tool_policy()?;
+        let profile = direct_chat_profile(provider_id, &provider_name, model, &policy);
+        Ok((profile, provider_name, policy))
+    }
+
+    /// Resolves the runtime `(AgentProfile, ToolPolicy)` for either a direct-chat thread
+    /// (`profile_id.is_empty()`) or a legacy/workflow-hosted thread with a configured profile.
+    pub(super) fn resolve_thread_runtime(
+        &self,
+        thread: &Thread,
+    ) -> Result<(AgentProfile, ToolPolicy)> {
+        if thread.is_direct_chat() {
+            let (profile, _, policy) =
+                self.validate_direct_chat_target(&thread.provider_id, thread.effective_model())?;
+            Ok((profile, policy))
+        } else {
+            self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())
+        }
     }
 
     /// The address of a local server provider's server, as the app database holds it now.
@@ -75,6 +182,7 @@ impl Worker {
         profile: &AgentProfile,
         policy: &ToolPolicy,
         model_override: Option<String>,
+        effort: ReasoningEffort,
         permission_mode: PermissionMode,
         workdir: PathBuf,
         skills_fingerprint: String,
@@ -85,10 +193,44 @@ impl Worker {
         let (ev_tx, ev_rx) = mpsc::channel();
         let limits = self.limits();
         let config_endpoint = self.local_endpoint(profile);
+        let providers_list = self
+            .app_store
+            .as_ref()
+            .and_then(|s| s.providers().ok())
+            .unwrap_or_default();
+        let raw_model = model_override
+            .as_deref()
+            .unwrap_or(&profile.model_policy.model);
+        let (resolved_model, effort_in_model) = providers::resolve_native_model(
+            &providers_list,
+            &profile.model_policy.provider,
+            raw_model,
+            effort,
+        );
+        let session_model_override = if effort_in_model {
+            Some(resolved_model)
+        } else {
+            model_override.clone()
+        };
+        let session_effort = if effort_in_model {
+            ReasoningEffort::Default
+        } else if let Some(meta) =
+            providers::find_model(&providers_list, &profile.model_policy.provider, raw_model)
+        {
+            if !meta.supports_effort() || effort == ReasoningEffort::Default {
+                ReasoningEffort::Default
+            } else {
+                meta.effective_effort(Some(effort))
+                    .unwrap_or(ReasoningEffort::Default)
+            }
+        } else {
+            effort
+        };
         let config = SessionOpen {
             thread_id: thread_id.to_owned(),
             profile: profile.clone(),
-            model_override: model_override.clone(),
+            model_override: session_model_override,
+            effort: session_effort,
             policy: policy.clone(),
             permission_mode,
             workdir: workdir.clone(),
@@ -123,6 +265,7 @@ impl Worker {
             policy: policy.clone(),
             permission_mode,
             model_override,
+            effort,
             skills_fingerprint,
             instructions_fingerprint,
             memory: limits.project_memory,
@@ -269,10 +412,12 @@ impl Worker {
         };
         let profile = self.app_store.as_ref().and_then(|app_store| {
             profile_id
+                .filter(|pid| !pid.is_empty())
                 .and_then(|pid| app_store.agent(pid).ok())
                 .or_else(|| {
                     thread_id
                         .and_then(|tid| self.store.thread(tid).ok())
+                        .filter(|th| !th.is_direct_chat())
                         .and_then(|th| app_store.agent(&th.profile_id).ok())
                 })
         });

@@ -474,6 +474,15 @@ impl Backend for Scripted {
             .lock()
             .unwrap()
             .push(config.profile.id.clone());
+        let effective_model = config
+            .model_override
+            .clone()
+            .unwrap_or_else(|| config.profile.model_policy.model.clone());
+        self.sessions.opened_targets.lock().unwrap().push((
+            config.profile.model_policy.provider.clone(),
+            effective_model,
+            config.effort,
+        ));
         self.sessions.memory.lock().unwrap().push(config.memory);
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {

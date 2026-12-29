@@ -10,14 +10,16 @@ impl Worker {
     ) -> Result<()> {
         let thread = self.store.thread(thread_id)?;
         self.ensure_thread_idle_for_plan(thread_id, &thread)?;
-        let app_store = self
-            .app_store
-            .as_ref()
-            .ok_or(Error::Validation("app_db_unavailable"))?;
-        let profile = app_store.agent(&thread.profile_id)?;
         let target_mode = if mode == PermissionMode::Plan {
             PermissionMode::Plan
+        } else if thread.is_direct_chat() {
+            PermissionMode::default_for_provider(&thread.provider_id)
         } else {
+            let app_store = self
+                .app_store
+                .as_ref()
+                .ok_or(Error::Validation("app_db_unavailable"))?;
+            let profile = app_store.agent(&thread.profile_id)?;
             PermissionMode::default_for(&profile)
         };
 
@@ -84,7 +86,7 @@ impl Worker {
         let (target_profile, _) = if let Some(pid) = build_profile_id {
             self.validate_runnable_profile(pid, None)?
         } else {
-            self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())?
+            self.resolve_thread_runtime(&thread)?
         };
         if !target_profile.permissions.can_write() {
             return Err(Error::Validation("plan_profile_read_only"));
@@ -132,7 +134,7 @@ impl Worker {
             }
             *status = PlanProposalStatus::Approved;
             *decided_at = Some(now.clone());
-            *recorded_profile = Some(target_profile.id.clone());
+            *recorded_profile = (!target_profile.id.is_empty()).then(|| target_profile.id.clone());
 
             if switch_profile {
                 thread.profile_id = target_profile.id.clone();
@@ -170,12 +172,16 @@ impl Worker {
     pub(super) fn dismiss_plan(&mut self, thread_id: &str, proposal_id: &str) -> Result<()> {
         let thread = self.store.thread(thread_id)?;
         self.ensure_thread_idle_for_plan(thread_id, &thread)?;
-        let app_store = self
-            .app_store
-            .as_ref()
-            .ok_or(Error::Validation("app_db_unavailable"))?;
-        let profile = app_store.agent(&thread.profile_id)?;
-        let target_mode = PermissionMode::default_for(&profile);
+        let target_mode = if thread.is_direct_chat() {
+            PermissionMode::default_for_provider(&thread.provider_id)
+        } else {
+            let app_store = self
+                .app_store
+                .as_ref()
+                .ok_or(Error::Validation("app_db_unavailable"))?;
+            let profile = app_store.agent(&thread.profile_id)?;
+            PermissionMode::default_for(&profile)
+        };
 
         self.store.atomic(|store| {
             let mut thread = store.thread(thread_id)?;

@@ -59,8 +59,9 @@ no disco; veja [como desinstalar](docs/installation.md#uninstall).
 3. Abra **Configurações → Provedores** e ative os clientes nativos que você usa em **Assinatura**.
 4. Revise ou personalize seus agentes, funções, habilidades e instruções globais em **Agentes**, e
    seus fluxos de trabalho globais em **Fluxos**.
-5. Clique em **Nova conversa**, escolha um agente, descreva o que você quer e pressione
-   **Enviar**. Para executar um fluxo de trabalho, escolha **Fluxo** e pressione **Executar**.
+5. Clique em **Nova conversa**, escolha um modelo e o esforço de raciocínio dos seus provedores
+   ativos, descreva o que você quer e pressione **Enviar**. Para executar um fluxo de trabalho,
+   escolha **Fluxo** e pressione **Executar**.
 
 Veja o guia do usuário para detalhes de configuração e política de fluxos de trabalho do
 [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) e do

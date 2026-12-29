@@ -199,7 +199,11 @@ pub(super) fn render_thread_item(
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(s.secondary)
-                                        .child(thread.profile_name.clone()),
+                                        .child(if thread.is_direct_chat() {
+                                            thread.effective_model().to_owned()
+                                        } else {
+                                            thread.profile_name.clone()
+                                        }),
                                 )
                                 .when(*streaming, |row| row.child(Spinner::new().xsmall())),
                         )
