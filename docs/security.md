@@ -235,7 +235,6 @@ fail-closed rules for its direct HTTPS client (`ureq` with `rustls` and OS trust
   command. Staging and cache writes always create unique temporary files with `create_new(true)` so
   pre-existing symlinks cannot be followed.
 - **Release provenance.** Every GitHub Release built by `.github/workflows/release.yml` ships
-  `SHA256SUMS.txt` and `saio-update-manifest.json`. A release built while the repository is
-  public also has GitHub SLSA Build Provenance Attestations
+  `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA Build Provenance Attestations
   (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are unsigned:
   there is no Windows Authenticode certificate.

@@ -76,11 +76,11 @@ Architecture: amd64
 Installed-Size: $INSTALLED_KB
 Maintainer: SAIO Contributors <https://github.com/Swellshinider/SAIO>
 Homepage: https://github.com/Swellshinider/SAIO
-Depends: libc6, libvulkan1, libfontconfig1, libfreetype6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Depends: libc6 (>= 2.39), libvulkan1, libfontconfig1, libfreetype6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
 Description: Super AI Orchestrator - local AI workflows for solo developers
  SAIO (Super AI Orchestrator) is a native local AI workflow desktop app
  for solo developers.
- Open project folders, chat with native Claude Code or Codex agents in
+ Open project folders, chat with native Claude Code, Codex or Antigravity agents in
  isolated Git worktrees, and run multi-agent
  workflows locally.
 EOF

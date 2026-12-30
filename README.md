@@ -5,133 +5,119 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO is a desktop app that puts AI coding agents to work on your projects, your way. Open a
-project folder, chat with an agent or hand it a task, using the Claude Code, Codex or Antigravity
-client you already use. SAIO is in **Alpha**.
+project folder, chat with an agent or hand it a task, then review what it changed. It uses the
+Claude Code, Codex or Antigravity client you already have, and is free and open source. SAIO is
+in **Beta**.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
 </p>
 
-## Quick Start
+<p align="center">
+  <img src="docs/images/workflow.png" alt="A workflow open in the SAIO editor" width="900">
+</p>
 
-### Requirements
+## Download
 
-- [Git](https://git-scm.com/), and a project folder that is a Git repository with at least one
-  commit.
-- [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
-  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in. To run
-  a model on your own computer instead, Claude Code with a
-  [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` or
-  [LM Studio](https://lmstudio.ai/) server ([local models](docs/user-guide.md#use-a-local-model-llamacpp-or-lm-studio)).
+Open the [releases page](https://github.com/Swellshinider/SAIO/releases), pick the version at the
+top and download the file for your system from its **Assets**:
+
+| System | File | Then |
+| --- | --- | --- |
+| Windows (x64) | `saio-<version>-x86_64-setup.exe` | Run it and follow the installer |
+| Ubuntu 24.04, Debian 13 or later (x64) | `saio_<version>_amd64.deb` | `sudo apt install ./saio_<version>_amd64.deb` |
+
+**Windows shows a "Windows protected your PC" message?** The installer is not code-signed. If you
+downloaded it from the page above, click **More info**, then **Run anyway**. You can
+[verify the download](docs/installation.md#verify-a-download) first.
+
+SAIO tells you when a newer version is available. The [installation guide](docs/installation.md)
+covers portable versions, updates and [uninstalling](docs/installation.md#uninstall).
+
+## What you need
+
+- [Git](https://git-scm.com/) 2.40 or later, and a project folder that is a Git repository with at
+  least one commit.
+- One AI client, installed and signed in: [Claude Code](https://claude.com/claude-code),
+  [Codex](https://openai.com/codex/) or [Antigravity CLI](https://antigravity.google/)
+  (`agy` `1.5.x`). To run a model on your own computer, use Claude Code with a
+  [llama.cpp or LM Studio server](docs/user-guide.md#use-a-local-model-llamacpp-or-lm-studio).
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 
-| | Windows x64 | Linux x64 |
+| | Windows | Linux |
 | --- | --- | --- |
 | Chat | Yes | Not verified |
 | Workflow runs | Yes | Yes |
 
 Chat is checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
 
-### Installation
-
-Download SAIO from [GitHub Releases](https://github.com/Swellshinider/SAIO/releases):
-
-| Platform | File | Then |
-| --- | --- | --- |
-| Windows | `saio-<version>-x86_64-setup.exe` | Run it |
-| Linux | `saio_<version>_amd64.deb` | `sudo apt install ./saio_<version>_amd64.deb` |
-
-The binaries are unsigned, so Windows may ask for confirmation on first launch. The
-[installation guide](docs/installation.md) covers portable archives, download verification,
-updates and building from source.
-
-### Uninstallation
-
-Remove SAIO the way you remove any app on your system. Your project data stays on disk; see
-[uninstalling](docs/installation.md#uninstall).
-
 ## First steps
 
 1. Open SAIO, click **Add project** and choose your project folder.
-2. Give the project a **Name** and click **Create**. SAIO keeps its project data in a `.saio/`
-   folder that Git ignores.
-3. Open **Settings → Providers** and enable the native clients you use under **Subscription**.
-4. Review or customize your global agents, roles, skills and instructions under **Agents**, and
-   your global workflows under **Workflows**.
-5. Click **New conversation**, pick a model and reasoning effort from your active providers,
-   describe what you want and press **Send**. To run a workflow instead, choose **Workflow** and
-   press **Run**.
+2. Give the project a **Name** and click **Create**.
+3. Open **Settings → Providers** and enable the AI client you use under **Subscription**.
+4. Click **New conversation**, pick a model, describe what you want and press **Send**.
+   The agent edits your files directly; choose **Worktree** to give it a separate copy.
+5. Check the files the agent changed, then commit them. In a **Worktree** conversation you can also
+   merge them or open a pull request.
 
-See the user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) and
-[Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code) setup and workflow policy
-details.
+Codex and Antigravity need a few extra settings to run workflows. See the user guide for
+[Codex](docs/user-guide.md#use-codex-instead-of-claude-code) and
+[Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code).
 
 ## What you can do
 
-- **Chat with an agent** on a separate copy of your project — use `/plan` mode to inspect and
-  approve an approach before editing, `/config` to configure SAIO and build custom workflows
-  without touching project files, or `/help` to ask where features and settings live, then check
-  every changed file and commit, merge or open a pull request.
-- **Decide how far agents go:** push permission is set per agent, and each workflow step sets
-  whether to push, open a pull request, wait for CI checks, merge and sync the local base branch
-  with or without your approval.
-- **Hand a task or ad-hoc input to workflows** with visual **Condition (IF)** branching, **Loop**
-  steps that repeat once per item, data of earlier steps inserted by name, a searchable step
-  catalog, inline step editing, and undo and redo.
-- **Automate with or without Git:** workflows that do not touch version control run in isolated
-  `.saio/workspaces/` snapshots with per-node file output policies (`RunOnly`, `AutoWrite`,
-  `AwaitDiffReview`) and conflict preservation. Combine agents, files (JSON, CSV/TSV, TXT, MD),
-  data transformations, commands, authorized HTTP requests, GitHub (`gh`), and Discord webhooks.
-- **Pin versions and run multiple workflows per project:** global workflows store full version
-  snapshots that each project activates independently, with per-project concurrency limits, a
-  persistent FIFO queue, and unified local triggers (schedule, file watch, task events, Git events,
-  and flow chaining) — all paused on project reopen until you click **Resume**.
-- **Work on several projects** in one window, each with its own tasks.
-- **Reuse agents, roles, workflows, skills and instructions** across projects, with token
-  estimates and per-project limits and tools.
-- **See what is waiting for you** in the Inbox.
-- **Make it yours:** define your own roles, agents, permissions, workflows and limits.
+- **Chat with an agent** in your project folder or on a separate copy of it. Type `/plan` to approve
+  an approach before anything is edited.
+- **Build workflows** on a visual canvas: chain agents, commands, files, conditions and loops, and
+  run them on a task.
+- **Automate** workflows on a schedule, when files change or when a task or Git event
+  happens.
+- **Stay in control:** choose what each agent may do, and approve pushes, pull requests and merges
+  before they happen, or let them run on their own.
+- **Work on several projects** in one window, and see in the **Inbox** what is waiting for you.
+- **Make it yours** with your own agents, roles, skills, instructions and spending limits.
 
 The [user guide](docs/user-guide.md) explains each of these.
 
 ## Your data
 
-- Project data stays on your computer, in `<project>/.saio/`.
-- SAIO makes no AI provider calls itself. Agents run through your own client and account.
+- Project data stays on your computer, in a `.saio/` folder inside each project that Git ignores.
+- SAIO makes no AI provider calls itself. Agents run through your own client and account, under
+  that provider's terms and prices.
 
 The [security model](docs/security.md) describes permissions and safety limits.
 
-## Development
+## Get help
 
-SAIO is written in Rust. See the [development guide](docs/development.md) for requirements,
-commands and tests, and the [contribution guide](CONTRIBUTING.md) for the repository workflow.
+- In a conversation, type `/help` to ask where a feature or setting lives, or `/config` to have
+  SAIO configured for you.
+- Found a bug or have an idea? [Open an issue](https://github.com/Swellshinider/SAIO/issues).
+- Found a vulnerability? [Report it privately](https://github.com/Swellshinider/SAIO/security/advisories/new),
+  not in an issue.
 
-## AI Coding Assistant
+## For developers
 
-Read the [agent instructions](AGENTS.md), the [specification](docs/agents/specification.md)
-and the documentation relevant to your change before editing the project.
+SAIO is a native desktop app written in Rust with GPUI. To run it from source you need
+[Rust](https://rustup.rs/) stable and, on Linux, the libraries in the
+[development guide](docs/development.md#requirements):
 
-## Documentation
+```sh
+git clone https://github.com/Swellshinider/SAIO.git
+cd SAIO
+cargo run
+```
 
-Using SAIO:
+Read the [contribution guide](CONTRIBUTING.md) before opening a pull request. AI coding assistants
+follow the [agent instructions](AGENTS.md).
 
-- [Installation](docs/installation.md)
-- [User guide](docs/user-guide.md)
-
-Working on SAIO:
-
-- [Architecture](docs/architecture.md)
-- [Security and permissions](docs/security.md)
 - [Local development](docs/development.md)
-- [Versioning and releases](docs/releasing.md)
+- [Architecture](docs/architecture.md)
 - [Specifications](docs/agents/specification.md)
+- [Security and permissions](docs/security.md)
+- [Versioning and releases](docs/releasing.md)
 - [Writing documentation](docs/documentation.md)
 
-## Project policies
-
-- [Contributing](CONTRIBUTING.md)
-- Report vulnerabilities through the repository's private GitHub security advisory reporting.
-
-## LICENSE
+## License
 
 SAIO is licensed under the [GNU Affero General Public License v3.0](LICENSE).

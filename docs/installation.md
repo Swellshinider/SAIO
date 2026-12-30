@@ -5,7 +5,7 @@
 - [Git](https://git-scm.com/) 2.40 or later on your `PATH`.
 - [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
   [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
-- [GitHub CLI](https://cli.github.com/) (`gh`), only to open pull requests.
+- [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 - A system with GPU graphics: DirectX on Windows, Vulkan on Linux.
 
 Chat is [checked](security/verified-clients.md) on Windows with Claude
@@ -24,13 +24,14 @@ Download a file from [GitHub Releases](https://github.com/Swellshinider/SAIO/rel
 
 ### Linux (x64)
 
-- **Debian and Ubuntu:** `sudo apt install ./saio_<version>_amd64.deb`.
+- **Ubuntu 24.04, Debian 13 or later:** `sudo apt install ./saio_<version>_amd64.deb`.
 - **Portable:** extract `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`. It needs the
   graphics and windowing libraries that the `.deb` package declares.
 
 ## First launch
 
-The binaries are unsigned, so Windows SmartScreen may ask for confirmation.
+The binaries are unsigned, so Windows SmartScreen may show **Windows protected your PC**. For a
+file you downloaded from the releases page, click **More info**, then **Run anyway**.
 
 ## Verify a download
 
@@ -48,7 +49,7 @@ On Linux, with `SHA256SUMS.txt` in the same folder as the download:
 sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
-A release built while the repository is public also has GitHub build provenance attestations:
+The files of a release also have GitHub build provenance attestations, which `gh` checks:
 
 ```sh
 gh attestation verify <file> -R Swellshinider/SAIO
