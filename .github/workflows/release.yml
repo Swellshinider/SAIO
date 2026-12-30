@@ -23,7 +23,7 @@ env:
 
 jobs:
   meta:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -72,7 +72,7 @@ jobs:
 
   build-windows:
     needs: meta
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -102,16 +102,15 @@ jobs:
 
   build-linux:
     needs: meta
-    runs-on: [self-hosted, Linux, X64]
+    # The build image sets the oldest glibc the Linux packages run on.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install window libraries (Linux)
         run: |
-          if ! dpkg -s build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev
       - name: Build release binary
         env:
           SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
@@ -133,7 +132,7 @@ jobs:
 
   publish:
     needs: [meta, build-windows, build-linux]
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
