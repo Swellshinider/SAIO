@@ -204,12 +204,24 @@ old release and its checksums stay available. Never delete a published release o
 
 ## Repository settings
 
-These are configured once on GitHub:
+These are configured on GitHub:
 
-- Default branch `develop`; merged branches are deleted automatically.
-- Rulesets on `main` and `develop`: no deletion or force-push, changes through a pull
-  request with the `CI` checks and `PR policy` green. Both accept merge commits only.
-  Repository admins may bypass them for
-  emergencies.
+- Default branch `develop`; merge commits only at repository level, automatic head-branch
+  deletion after merge, and the update-branch button enabled.
+- Ruleset on `main`: no deletion or force-push, changes through a pull request with merge
+  commits only, required `CI` checks and `PR policy` passing on the latest base branch (strict
+  status checks), and all review threads resolved. Repository admins may bypass for emergencies.
+- Ruleset on `develop`: no deletion or force-push, changes through a pull request with merge
+  commits only, required `CI` checks and `PR policy` green, and all review threads resolved.
+  Repository admins may bypass for emergencies.
+- Ruleset on `release/*` and `hotfix/*`: blocks force-pushes while stabilization branches are
+  active.
 - The tag ruleset (no bypass) and Immutable Releases described under
   [Immutability](#immutability).
+- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on `main`, `develop`,
+  `release/**`, and `hotfix/**` pushes and on pull requests, including `cargo-deny`
+  (`deny.toml`) for advisories, licenses, bans, and sources.
+- Supply-chain and vulnerability controls: Dependabot security and version updates
+  ([`.github/dependabot.yml`](../.github/dependabot.yml)), Secret Scanning with Push Protection,
+  Private Vulnerability Reporting ([`SECURITY.md`](../SECURITY.md)), and OpenSSF Scorecard
+  ([`.github/workflows/scorecard.yml`](../.github/workflows/scorecard.yml)).

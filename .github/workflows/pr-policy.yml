@@ -11,19 +11,24 @@ jobs:
   # and the branch model from docs/releasing.md: only release/* and hotfix/* reach main.
   pr-policy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Check PR title and source branch
         env:
           TITLE: ${{ github.event.pull_request.title }}
           HEAD: ${{ github.head_ref }}
           BASE: ${{ github.base_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: |
           re='^(feat|fix|perf|docs|refactor|test|chore|ci|build|security|revert)(\([a-z0-9._/-]+\))?!?: .+'
           if [[ ! "$TITLE" =~ $re ]]; then
             echo "::error::PR title must follow Conventional Commits, e.g. 'feat(ui): add X'. Got: $TITLE"
             exit 1
           fi
-          if [[ "$BASE" == "main" && ! "$HEAD" =~ ^(release|hotfix)/ ]]; then
-            echo "::error::Only release/* and hotfix/* branches may target main (got $HEAD)."
-            exit 1
+          if [[ "$BASE" == "main" ]]; then
+            if [[ "$HEAD_REPO" != "$REPO" || ! "$HEAD" =~ ^(release|hotfix)/ ]]; then
+              echo "::error::Only release/* and hotfix/* branches from $REPO may target main (got $HEAD_REPO:$HEAD)."
+              exit 1
+            fi
           fi
