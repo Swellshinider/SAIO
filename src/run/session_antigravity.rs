@@ -5,8 +5,9 @@
 //! path check, which is answered here.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,7 +19,8 @@ use super::agent::{self, Client, Controls, antigravity};
 use super::process::normal;
 use super::session::{
     ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn, check_file_path,
-    clean_absolute_lexical, default_redactor, is_denied_path_clean, sanitize_multiline,
+    clean_absolute_lexical, default_redactor, has_unsafe_path_char, is_denied_path_clean,
+    is_link_meta, sanitize_multiline,
 };
 use super::session_claude::url_authority;
 use super::session_wire::{self, Launch, Wire};
@@ -134,9 +136,11 @@ pub(super) fn open(
         config.effort,
         servers,
     )?;
+    let step_outputs = step_outputs_dir(&launch.files, &session_id)?;
     {
         let mut state = lock(&session.state);
         state.session_id = session_id.clone();
+        state.step_outputs = Some(step_outputs);
         state.quiet = false;
     }
     let _ = events.send(SessionEvent::Started {
@@ -213,6 +217,20 @@ fn prepare(
 fn mcp_schemas(files: &Path, server: &str) -> Result<PathBuf, Failure> {
     let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
     Ok(home.join("antigravity-cli").join("mcp").join(server))
+}
+
+/// Where the client spills large tool outputs for `session_id`.
+fn step_outputs_dir(files: &Path, session_id: &str) -> Result<PathBuf, Failure> {
+    if !agent::safe_session(session_id) {
+        return Err("session_closed");
+    }
+    let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
+    Ok(home
+        .join("antigravity-cli")
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("steps"))
 }
 
 /// `initialize`, `session/new`, then the model and optional effort: the new session's id.
@@ -407,6 +425,8 @@ struct State {
     memory_schemas: Option<PathBuf>,
     /// With SAIO config MCP on, the folder of its tool descriptions.
     config_schemas: Option<PathBuf>,
+    /// The active session's spilled tool-output folder under its `--gemini-dir`.
+    step_outputs: Option<PathBuf>,
     session_id: String,
     next_id: u64,
     approvals: u64,
@@ -424,6 +444,7 @@ impl State {
             read,
             memory_schemas: None,
             config_schemas: None,
+            step_outputs: None,
             session_id: String::new(),
             next_id: 1,
             approvals: 0,
@@ -797,8 +818,21 @@ impl State {
                         && paths.iter().all(|p| describes_a_tool(p, schemas)))
             })
         };
+        // Large tool outputs spill under the active session's
+        // `antigravity-cli/brain/<session_id>/.system_generated/steps/<step>/output.txt`;
+        // read-only file inspection of those outputs runs without asking.
+        let allowed_step_output = self.step_outputs.as_deref().is_some_and(|steps_dir| {
+            matches!(name, "read_file" | "view_file" | "grep_search")
+                && !matches!(
+                    tool["kind"].as_str(),
+                    Some("edit" | "delete" | "move" | "execute")
+                )
+                && !paths.is_empty()
+                && paths.iter().all(|p| is_step_output(p, steps_dir))
+        });
         if allowed_mcp(self.memory_schemas.as_deref(), crate::memory::SERVER)
             || allowed_mcp(self.config_schemas.as_deref(), crate::config_mcp::SERVER)
+            || allowed_step_output
         {
             let allow = pending.allow.as_deref().or(pending.reject.as_deref());
             outs.push(Out::Send(outcome(&pending.id, allow)));
@@ -937,12 +971,111 @@ fn input(tool: &Value) -> &Value {
     }
 }
 
-/// Whether `path` is one of the `.json` descriptions in `schemas`, links resolved.
+/// Validates an absolute regular file path from the client before canonicalization:
+/// normalizes `/C:/...`, rejects unsafe characters, UNC paths, Windows Alternate Data Streams,
+/// `..` traversal, non-regular files, and symlinks/reparse points.
+fn safe_absolute_file(path: &str) -> Option<&Path> {
+    let raw = native(path);
+    if raw.is_empty() || raw.ends_with(['/', '\\']) || has_unsafe_path_char(raw) {
+        return None;
+    }
+    let slashed = raw.replace('\\', "/");
+    if slashed.starts_with("//") {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let bytes = raw.as_bytes();
+        let valid_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        if !valid_drive || bytes[2..].contains(&b':') {
+            return None;
+        }
+    }
+    let target = Path::new(raw);
+    if !target.is_absolute()
+        || target
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        || slashed.split('/').any(|seg| seg.trim() == "..")
+    {
+        return None;
+    }
+    let meta = fs::symlink_metadata(target).ok()?;
+    if !meta.is_file() || is_link_meta(&meta) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Whether `path` is a regular `.json` description directly inside `schemas`, with no symlinks.
 fn describes_a_tool(path: &str, schemas: &Path) -> bool {
-    let path = Path::new(path);
-    path.is_absolute()
-        && path.extension().is_some_and(|e| e == "json")
-        && normal(path).parent() == Some(normal(schemas).as_path())
+    let Some(target) = safe_absolute_file(path) else {
+        return false;
+    };
+    if target.extension().and_then(OsStr::to_str) != Some("json") {
+        return false;
+    }
+    let Ok(schemas_meta) = fs::symlink_metadata(schemas) else {
+        return false;
+    };
+    if !schemas_meta.is_dir() || is_link_meta(&schemas_meta) {
+        return false;
+    }
+    let (Ok(canon_schemas), Ok(canon_target)) =
+        (fs::canonicalize(schemas), fs::canonicalize(target))
+    else {
+        return false;
+    };
+    canon_target.parent() == Some(canon_schemas.as_path())
+        && canon_target.extension().and_then(OsStr::to_str) == Some("json")
+}
+
+/// Whether `path` is a regular `output.txt` inside a numeric step subfolder of `steps_dir`,
+/// with no symlinks or traversal.
+fn is_step_output(path: &str, steps_dir: &Path) -> bool {
+    let Some(target) = safe_absolute_file(path) else {
+        return false;
+    };
+    if target.file_name().and_then(OsStr::to_str) != Some("output.txt") {
+        return false;
+    }
+    let Some(step_dir) = target.parent() else {
+        return false;
+    };
+    let (Ok(step_meta), Ok(steps_meta)) = (
+        fs::symlink_metadata(step_dir),
+        fs::symlink_metadata(steps_dir),
+    ) else {
+        return false;
+    };
+    if !step_meta.is_dir()
+        || is_link_meta(&step_meta)
+        || !steps_meta.is_dir()
+        || is_link_meta(&steps_meta)
+    {
+        return false;
+    }
+    let (Ok(canon_steps), Ok(canon_target)) =
+        (fs::canonicalize(steps_dir), fs::canonicalize(target))
+    else {
+        return false;
+    };
+    let Ok(rel) = canon_target.strip_prefix(&canon_steps) else {
+        return false;
+    };
+    let mut comps = rel.components();
+    let (Some(Component::Normal(step)), Some(Component::Normal(file)), None) =
+        (comps.next(), comps.next(), comps.next())
+    else {
+        return false;
+    };
+    let Some(step) = step.to_str() else {
+        return false;
+    };
+    !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit()) && file == OsStr::new("output.txt")
 }
 
 /// The client writes some paths as `/C:/...`.

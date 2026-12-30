@@ -886,3 +886,350 @@ fn config_mcp_prepares_settings_acp_servers_and_auto_approvals() {
             .any(|e| matches!(e, SessionEvent::ApprovalRequested { .. }))
     );
 }
+
+#[test]
+fn step_outputs_of_the_active_session_are_allowed_in_local_and_worktree_layouts() {
+    let work = Work::new("step-outputs-allow");
+    let files = work.0.join(".saio/sessions/th-1");
+    let worktree = work.0.join(".saio/worktrees/th-1/th-1");
+    std::fs::create_dir_all(&worktree).unwrap();
+
+    let steps = step_outputs_dir(&files, SESSION).unwrap();
+    let step_3 = steps.join("3/output.txt");
+    let step_12 = steps.join("12/output.txt");
+    std::fs::create_dir_all(step_3.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(step_12.parent().unwrap()).unwrap();
+    std::fs::write(&step_3, "spilled tool output").unwrap();
+    std::fs::write(&step_12, "more output").unwrap();
+
+    let path_str = |p: &Path| p.to_string_lossy().into_owned();
+    let slash_prefixed = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        format!("/{}", s.trim_start_matches('/'))
+    };
+
+    // Both Local (workdir is project root containing `.saio`) and Worktree (workdir separate
+    // from `launch.files`) layouts allow read-only inspection of the active session's outputs.
+    for workdir in [&work.0, &worktree] {
+        let mut state = State::new(workdir, ToolPolicy::default(), vec!["**".into()], true);
+        state.session_id = SESSION.into();
+        state.step_outputs = Some(steps.clone());
+        state.quiet = false;
+        state.start_turn(&turn(3)).unwrap();
+
+        let cases = [
+            ("read_file", "read", "Path", path_str(&step_3)),
+            ("view_file", "read", "AbsolutePath", slash_prefixed(&step_3)),
+            ("grep_search", "search", "SearchPath", path_str(&step_12)),
+        ];
+        for (name, kind, key, path) in cases {
+            let outs = state.on_message(&ask(call(
+                &format!("{name}-{path}"),
+                name,
+                kind,
+                json!({key: path}),
+                "pending",
+            )));
+            assert_eq!(sent(&outs), [&selected("allow")], "{workdir:?} {name}");
+            assert!(
+                emitted(&outs)
+                    .iter()
+                    .all(|e| !matches!(e, SessionEvent::ApprovalRequested { .. })),
+                "{workdir:?} {name} must not prompt"
+            );
+        }
+    }
+
+    // Reopening a thread with a fresh session id under the same `launch.files` allows only the
+    // active session's spilled outputs and denies the earlier session's outputs.
+    let second_id = "sess-2";
+    let second_steps = step_outputs_dir(&files, second_id).unwrap();
+    let second_out = second_steps.join("1/output.txt");
+    std::fs::create_dir_all(second_out.parent().unwrap()).unwrap();
+    std::fs::write(&second_out, "session 2 output").unwrap();
+
+    let mut state = State::new(&work.0, ToolPolicy::default(), vec!["**".into()], true);
+    state.session_id = second_id.into();
+    state.step_outputs = Some(second_steps);
+    state.quiet = false;
+    state.start_turn(&turn(1)).unwrap();
+
+    let ask_as = |state: &mut State, path: String| {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": second_id,
+                "toolCall": call(&path, "read_file", "read", json!({"Path": path}), "pending"),
+                "options": [
+                    {"optionId": "allow", "kind": "allow_once"},
+                    {"optionId": "deny", "kind": "reject_once"},
+                ],
+            }
+        });
+        sent(&state.on_message(&req))
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ask_as(&mut state, path_str(&second_out)),
+        [selected("allow")]
+    );
+    assert_eq!(ask_as(&mut state, path_str(&step_3)), [selected("deny")]);
+}
+
+#[test]
+fn non_step_output_paths_and_non_read_tools_under_saio_stay_denied() {
+    let work = Work::new("step-outputs-deny");
+    let files = work.0.join(".saio/sessions/th-1");
+    let steps = step_outputs_dir(&files, SESSION).unwrap();
+    let valid = steps.join("3/output.txt");
+    let other_file = steps.join("3/other.txt");
+    let nested = steps.join("3/sub/output.txt");
+    let non_numeric = steps.join("abc/output.txt");
+    let other_session = step_outputs_dir(&files, "sess-other")
+        .unwrap()
+        .join("3/output.txt");
+    let logs = steps.parent().unwrap().join("logs");
+    let transcript = logs.join("transcript.jsonl");
+    let transcript_full = logs.join("transcript_full.jsonl");
+    let settings = files.join("agy/antigravity-cli/settings.json");
+    let hooks = files.join("agy/config/hooks.json");
+    let db = work.0.join(".saio/saio.db");
+
+    for file in [
+        &valid,
+        &other_file,
+        &nested,
+        &non_numeric,
+        &other_session,
+        &transcript,
+        &transcript_full,
+        &settings,
+        &hooks,
+        &db,
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "data").unwrap();
+    }
+
+    assert_eq!(step_outputs_dir(&files, ""), Err("session_closed"));
+    assert_eq!(step_outputs_dir(&files, "../other"), Err("session_closed"));
+    assert_eq!(step_outputs_dir(&files, "-bad"), Err("session_closed"));
+
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let (mut state, _) = work.in_turn();
+
+    // Without `step_outputs` configured, even the valid file stays denied.
+    assert_eq!(
+        sent(&state.on_message(&ask(call(
+            "no-dir",
+            "read_file",
+            "read",
+            json!({"Path": text(&valid)}),
+            "pending",
+        )))),
+        [&selected("deny")]
+    );
+
+    state.step_outputs = Some(steps.clone());
+    let mut read = |name: &str, kind: &str, input: Value| {
+        let outs = state.on_message(&ask(call(&input.to_string(), name, kind, input, "pending")));
+        let answers: Vec<Value> = sent(&outs).into_iter().cloned().collect();
+        let asked = emitted(&outs)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ApprovalRequested { .. }));
+        (answers, asked)
+    };
+    let refused = (vec![selected("deny")], false);
+
+    // Every non-matching file, traversal, directory, and relative path stays refused.
+    let traversal_logs = format!("{}/../logs/transcript.jsonl", text(valid.parent().unwrap()));
+    let traversal_step = format!("{}/../3/output.txt", text(valid.parent().unwrap()));
+    let missing = text(&steps.join("99/output.txt"));
+    let trailing_dot = format!("{}.", text(&valid));
+    let mut denied_paths = vec![
+        text(&other_session),
+        text(&transcript),
+        text(&transcript_full),
+        traversal_logs,
+        traversal_step,
+        text(&other_file),
+        text(&nested),
+        text(&non_numeric),
+        missing,
+        trailing_dot,
+        "steps/3/output.txt".into(),
+        text(&steps),
+        text(valid.parent().unwrap()),
+        text(&settings),
+        text(&hooks),
+        text(&db),
+    ];
+    if cfg!(windows) {
+        denied_paths.push(format!("{}:$DATA", text(&valid)));
+    }
+    for path in denied_paths {
+        assert_eq!(
+            read("read_file", "read", json!({"Path": path})),
+            refused,
+            "path must be denied: {path}"
+        );
+    }
+
+    // Directory-listing tools and multi-path smuggling are never auto-allowed on step outputs.
+    assert_eq!(
+        read("list_dir", "read", json!({"DirectoryPath": text(&steps)})),
+        refused
+    );
+    assert_eq!(
+        read(
+            "list_dir",
+            "read",
+            json!({"DirectoryPath": text(valid.parent().unwrap())})
+        ),
+        refused
+    );
+    assert_eq!(
+        read(
+            "find_by_name",
+            "read",
+            json!({"SearchDirectory": text(&steps)})
+        ),
+        refused
+    );
+    assert_eq!(
+        read("find_by_name", "read", json!({"Path": text(&valid)})),
+        refused
+    );
+    assert_eq!(
+        read(
+            "read_file",
+            "read",
+            json!({"Path": text(&valid), "TargetFile": text(&db)})
+        ),
+        refused
+    );
+
+    // Mutating tools targeting `steps/3/output.txt` are never auto-allowed (they go to the gate).
+    for (name, kind, expected) in [
+        (
+            "write_file",
+            "edit",
+            ThreadApprovalAction::WriteFile { path: text(&valid) },
+        ),
+        (
+            "replace_file_content",
+            "edit",
+            ThreadApprovalAction::WriteFile { path: text(&valid) },
+        ),
+        (
+            "rm_file",
+            "delete",
+            ThreadApprovalAction::DeleteFile { path: text(&valid) },
+        ),
+        (
+            "read_file",
+            "delete",
+            ThreadApprovalAction::DeleteFile { path: text(&valid) },
+        ),
+    ] {
+        let outs = state.on_message(&ask(call(
+            &format!("mut-{name}-{kind}"),
+            name,
+            kind,
+            json!({"Path": text(&valid)}),
+            "pending",
+        )));
+        assert!(sent(&outs).is_empty(), "{name}/{kind} must not auto-allow");
+        assert_eq!(approval(&outs).1, expected);
+    }
+}
+
+#[test]
+fn symlinked_step_output_and_schema_are_denied() {
+    let work = Work::new("step-outputs-symlink");
+    let outside = Work::new("step-outputs-outside");
+    let files = work.0.join(".saio/sessions/th-1");
+    let steps = step_outputs_dir(&files, SESSION).unwrap();
+    let step_3 = steps.join("3");
+    let outside_dir = outside.0.join("secret-dir");
+    let outside_file = outside_dir.join("output.txt");
+    std::fs::create_dir_all(&step_3).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(&outside_file, "secret").unwrap();
+
+    let linked_file = step_3.join("output.txt");
+    #[cfg(unix)]
+    let file_linked = std::os::unix::fs::symlink(&outside_file, &linked_file).is_ok();
+    #[cfg(windows)]
+    let file_linked = std::os::windows::fs::symlink_file(&outside_file, &linked_file).is_ok();
+    if !file_linked {
+        // Skip when the OS account lacks symlink privileges (per docs/development.md).
+        return;
+    }
+
+    let linked_dir = steps.join("4");
+    #[cfg(unix)]
+    let dir_linked = std::os::unix::fs::symlink(&outside_dir, &linked_dir).is_ok();
+    #[cfg(windows)]
+    let dir_linked = std::os::windows::fs::symlink_dir(&outside_dir, &linked_dir).is_ok();
+
+    let schemas = mcp_schemas(&files, crate::memory::SERVER).unwrap();
+    std::fs::create_dir_all(&schemas).unwrap();
+    let linked_schema = schemas.join("escape.json");
+    #[cfg(unix)]
+    let schema_linked = std::os::unix::fs::symlink(&outside_file, &linked_schema).is_ok();
+    #[cfg(windows)]
+    let schema_linked = std::os::windows::fs::symlink_file(&outside_file, &linked_schema).is_ok();
+
+    assert!(!is_step_output(&linked_file.to_string_lossy(), &steps));
+    if dir_linked {
+        assert!(!is_step_output(
+            &linked_dir.join("output.txt").to_string_lossy(),
+            &steps
+        ));
+    }
+    if schema_linked {
+        assert!(!describes_a_tool(
+            &linked_schema.to_string_lossy(),
+            &schemas
+        ));
+    }
+
+    let (mut state, _) = work.in_turn();
+    state.step_outputs = Some(steps);
+    state.memory_schemas = Some(schemas);
+
+    let outs = state.on_message(&ask(call(
+        "sym-file",
+        "read_file",
+        "read",
+        json!({"Path": linked_file.to_string_lossy()}),
+        "pending",
+    )));
+    assert_eq!(sent(&outs), [&selected("deny")]);
+
+    if dir_linked {
+        let outs = state.on_message(&ask(call(
+            "sym-dir",
+            "read_file",
+            "read",
+            json!({"Path": linked_dir.join("output.txt").to_string_lossy()}),
+            "pending",
+        )));
+        assert_eq!(sent(&outs), [&selected("deny")]);
+    }
+    if schema_linked {
+        let outs = state.on_message(&ask(call(
+            "sym-schema",
+            "read_file",
+            "read",
+            json!({"Path": linked_schema.to_string_lossy()}),
+            "pending",
+        )));
+        assert_eq!(sent(&outs), [&selected("deny")]);
+    }
+}

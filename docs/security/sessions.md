@@ -196,7 +196,12 @@ checks the client's start-up controls before it accepts a turn.
   `ReadOnly` and `Plan`). Every other tool arrives as a
   `session/request_permission`, answered once. A read of an absolute path inside the workspace,
   whose name as given and resolved file both pass the gate's path check, is answered without
-  asking, as is the project memory ([below](#project-memory)). A search of a folder goes to the
+  asking, as is the project memory ([below](#project-memory)). Read-only file inspection
+  (`read_file`, `view_file`, `grep_search`) of the active session's own spilled tool outputs at
+  `antigravity-cli/brain/<session_id>/.system_generated/steps/<step>/output.txt` (verified as a
+  regular, non-symlink file inside a numeric step folder of that session) is also answered without
+  asking, while every other path under `.saio/` (including other sessions, transcripts, settings
+  and hooks) stays denied. A search of a folder goes to the
   gate as an opaque tool call, and the gate decides
   everything else, denied paths and commands included. A command whose folder is outside the
   workspace is rejected. A write of
@@ -227,8 +232,8 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   elicitation is still declined.
 - **Antigravity** gets the server in ACP `session/new`, with the allow rule
   `mcp(saio_memory/*)`. The client still asks in a conversation, so SAIO answers yes to a
-  `call_mcp_tool` of `saio_memory` and to a read of a `.json` tool description in its own
-  `antigravity-cli/mcp/saio_memory/` folder, and to nothing else under `.saio/`.
+  `call_mcp_tool` of `saio_memory` and to a read of a regular `.json` tool description in its own
+  `antigravity-cli/mcp/saio_memory/` folder.
 - The server is the SAIO executable started with the project folder as its only argument. It
   reads standard input only, with a line limit, and opens no socket.
 
