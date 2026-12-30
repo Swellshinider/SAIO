@@ -807,6 +807,10 @@ impl State {
             outs.extend(reject(&pending));
             return outs;
         }
+        let non_mutating_kind = !matches!(
+            tool["kind"].as_str(),
+            Some("edit" | "delete" | "move" | "execute")
+        );
         // Built-in SAIO MCP servers (`saio_memory` / `saio_config`) run without asking, as on
         // the other clients: the client reads a tool's description in its own folder, then calls
         // the tool.
@@ -814,6 +818,7 @@ impl State {
             schemas.is_some_and(|schemas| {
                 (name == "call_mcp_tool" && args["ServerName"] == server)
                     || (antigravity::READ.contains(&name)
+                        && non_mutating_kind
                         && !paths.is_empty()
                         && paths.iter().all(|p| describes_a_tool(p, schemas)))
             })
@@ -823,10 +828,7 @@ impl State {
         // read-only file inspection of those outputs runs without asking.
         let allowed_step_output = self.step_outputs.as_deref().is_some_and(|steps_dir| {
             matches!(name, "read_file" | "view_file" | "grep_search")
-                && !matches!(
-                    tool["kind"].as_str(),
-                    Some("edit" | "delete" | "move" | "execute")
-                )
+                && non_mutating_kind
                 && !paths.is_empty()
                 && paths.iter().all(|p| is_step_output(p, steps_dir))
         });
@@ -1010,72 +1012,194 @@ fn safe_absolute_file(path: &str) -> Option<&Path> {
     Some(target)
 }
 
-/// Whether `path` is a regular `.json` description directly inside `schemas`, with no symlinks.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link_meta(&m))
+}
+
+/// Verifies `is_real_dir` on `start` and each named ancestor walking upward through
+/// `expected_up`, plus the owning directory immediately above the suffix (`launch.files`).
+/// Never checks OS ancestors above `launch.files` (e.g. macOS `/var -> /private/var`).
+fn walk_real_ancestors<'a>(start: &'a Path, expected_up: &[&OsStr]) -> Option<&'a Path> {
+    let mut cur = start;
+    for expected in expected_up {
+        if cur.file_name() != Some(*expected) || !is_real_dir(cur) {
+            return None;
+        }
+        cur = cur.parent()?;
+    }
+    is_real_dir(cur).then_some(cur)
+}
+
+fn clean_root_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => text.as_ref(),
+    };
+    let slashed = text.replace('\\', "/");
+    let trimmed = slashed.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// True when `candidate` names the same `launch.files` root as `expected` (or its canonical path).
+fn matches_root(candidate: &Path, expected: &Path, canon_expected: &Path) -> bool {
+    let key = clean_root_key(candidate);
+    key == clean_root_key(expected) || key == clean_root_key(canon_expected)
+}
+
+/// True when `path` is `base` followed by the exact normal components in `parts`.
+fn has_exact_rel(path: &Path, base: &Path, parts: &[&OsStr]) -> bool {
+    let Ok(rel) = path.strip_prefix(base) else {
+        return false;
+    };
+    let mut comps = rel.components();
+    for expected in parts {
+        match comps.next() {
+            Some(Component::Normal(actual)) if actual == *expected => {}
+            _ => return false,
+        }
+    }
+    comps.next().is_none()
+}
+
+/// Whether `path` is a regular `.json` description directly inside `schemas`, with every
+/// SAIO-owned ancestor under `launch.files` and the client path's suffix free of symlinks.
 fn describes_a_tool(path: &str, schemas: &Path) -> bool {
+    let Some(server) = schemas.file_name() else {
+        return false;
+    };
+    let expected = [
+        server,
+        OsStr::new("mcp"),
+        OsStr::new("antigravity-cli"),
+        OsStr::new("agy"),
+    ];
+    let Some(launch_files) = walk_real_ancestors(schemas, &expected) else {
+        return false;
+    };
     let Some(target) = safe_absolute_file(path) else {
         return false;
     };
-    if target.extension().and_then(OsStr::to_str) != Some("json") {
+    let valid_json = |p: &Path| {
+        p.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|n| n.len() > 5 && n.ends_with(".json"))
+    };
+    if !valid_json(target) {
         return false;
     }
-    let Ok(schemas_meta) = fs::symlink_metadata(schemas) else {
+    let Some(target_dir) = target.parent() else {
         return false;
     };
-    if !schemas_meta.is_dir() || is_link_meta(&schemas_meta) {
-        return false;
-    }
-    let (Ok(canon_schemas), Ok(canon_target)) =
-        (fs::canonicalize(schemas), fs::canonicalize(target))
-    else {
+    let Some(target_files) = walk_real_ancestors(target_dir, &expected) else {
         return false;
     };
-    canon_target.parent() == Some(canon_schemas.as_path())
-        && canon_target.extension().and_then(OsStr::to_str) == Some("json")
+    let (Ok(canon_files), Ok(canon_schemas), Ok(canon_target)) = (
+        fs::canonicalize(launch_files),
+        fs::canonicalize(schemas),
+        fs::canonicalize(target),
+    ) else {
+        return false;
+    };
+    matches_root(target_files, launch_files, &canon_files)
+        && has_exact_rel(
+            &canon_schemas,
+            &canon_files,
+            &[
+                OsStr::new("agy"),
+                OsStr::new("antigravity-cli"),
+                OsStr::new("mcp"),
+                server,
+            ],
+        )
+        && canon_target.parent() == Some(canon_schemas.as_path())
+        && valid_json(&canon_target)
 }
 
 /// Whether `path` is a regular `output.txt` inside a numeric step subfolder of `steps_dir`,
-/// with no symlinks or traversal.
+/// with every SAIO-owned ancestor under `launch.files` and the client path's suffix free of
+/// symlinks or traversal.
 fn is_step_output(path: &str, steps_dir: &Path) -> bool {
+    let Some(session_id) = steps_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+    else {
+        return false;
+    };
+    if !session_id.to_str().is_some_and(agent::safe_session) {
+        return false;
+    }
+    let expected = [
+        OsStr::new("steps"),
+        OsStr::new(".system_generated"),
+        session_id,
+        OsStr::new("brain"),
+        OsStr::new("antigravity-cli"),
+        OsStr::new("agy"),
+    ];
+    let Some(launch_files) = walk_real_ancestors(steps_dir, &expected) else {
+        return false;
+    };
     let Some(target) = safe_absolute_file(path) else {
         return false;
     };
-    if target.file_name().and_then(OsStr::to_str) != Some("output.txt") {
+    if target.file_name() != Some(OsStr::new("output.txt")) {
         return false;
     }
     let Some(step_dir) = target.parent() else {
         return false;
     };
-    let (Ok(step_meta), Ok(steps_meta)) = (
-        fs::symlink_metadata(step_dir),
-        fs::symlink_metadata(steps_dir),
+    let is_step_num = |s: &OsStr| {
+        s.to_str()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if !step_dir.file_name().is_some_and(is_step_num) || !is_real_dir(step_dir) {
+        return false;
+    }
+    let Some(target_steps) = step_dir.parent() else {
+        return false;
+    };
+    let Some(target_files) = walk_real_ancestors(target_steps, &expected) else {
+        return false;
+    };
+    let (Ok(canon_files), Ok(canon_steps), Ok(canon_target)) = (
+        fs::canonicalize(launch_files),
+        fs::canonicalize(steps_dir),
+        fs::canonicalize(target),
     ) else {
         return false;
     };
-    if !step_meta.is_dir()
-        || is_link_meta(&step_meta)
-        || !steps_meta.is_dir()
-        || is_link_meta(&steps_meta)
+    if !matches_root(target_files, launch_files, &canon_files)
+        || !has_exact_rel(
+            &canon_steps,
+            &canon_files,
+            &[
+                OsStr::new("agy"),
+                OsStr::new("antigravity-cli"),
+                OsStr::new("brain"),
+                session_id,
+                OsStr::new(".system_generated"),
+                OsStr::new("steps"),
+            ],
+        )
     {
         return false;
     }
-    let (Ok(canon_steps), Ok(canon_target)) =
-        (fs::canonicalize(steps_dir), fs::canonicalize(target))
-    else {
-        return false;
-    };
     let Ok(rel) = canon_target.strip_prefix(&canon_steps) else {
         return false;
     };
     let mut comps = rel.components();
-    let (Some(Component::Normal(step)), Some(Component::Normal(file)), None) =
-        (comps.next(), comps.next(), comps.next())
-    else {
-        return false;
-    };
-    let Some(step) = step.to_str() else {
-        return false;
-    };
-    !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit()) && file == OsStr::new("output.txt")
+    match (comps.next(), comps.next(), comps.next()) {
+        (Some(Component::Normal(step)), Some(Component::Normal(file)), None) => {
+            is_step_num(step) && file == OsStr::new("output.txt")
+        }
+        _ => false,
+    }
 }
 
 /// The client writes some paths as `/C:/...`.
