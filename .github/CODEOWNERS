@@ -1,0 +1,11 @@
+# Default owner for the repository.
+* @Swellshinider
+
+# Security-sensitive workflows, runtime boundaries, updater, and security docs.
+/.github/ @Swellshinider
+/src/update.rs @Swellshinider
+/src/update/ @Swellshinider
+/src/run/ @Swellshinider
+/docs/security.md @Swellshinider
+/docs/security/ @Swellshinider
+/SECURITY.md @Swellshinider

@@ -24,6 +24,7 @@ env:
 jobs:
   meta:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -31,9 +32,10 @@ jobs:
       is_draft: ${{ steps.ver.outputs.is_draft }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: ver
         shell: bash
         run: |
@@ -73,9 +75,12 @@ jobs:
   build-windows:
     needs: meta
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Build release binary
         env:
           SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
@@ -90,8 +95,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "--help failed with exit code $LASTEXITCODE" }
       - name: Package Windows installer and portable zip
         shell: pwsh
-        run: .\scripts\package-windows.ps1 -Version "${{ needs.meta.outputs.version }}" -RequireInstaller
-      - uses: actions/upload-artifact@v4
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: .\scripts\package-windows.ps1 -Version $env:VERSION -RequireInstaller
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-windows
           path: |
@@ -104,9 +111,12 @@ jobs:
     needs: meta
     # The build image sets the oldest glibc the Linux packages run on.
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Install window libraries (Linux)
         run: |
           sudo apt-get update
@@ -120,8 +130,10 @@ jobs:
           ./target/release/saio --version
           ./target/release/saio --help
       - name: Package Linux deb and portable tar.gz
-        run: bash ./scripts/package-linux.sh "${{ needs.meta.outputs.version }}"
-      - uses: actions/upload-artifact@v4
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: bash ./scripts/package-linux.sh "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-linux
           path: |
@@ -133,15 +145,17 @@ jobs:
   publish:
     needs: [meta, build-windows, build-linux]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -153,7 +167,8 @@ jobs:
           COMMIT: ${{ needs.meta.outputs.commit }}
         run: |
           cd dist
-          LC_ALL=C sha256sum $(ls -1 | sort) > SHA256SUMS.txt
+          mapfile -t files < <(find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | LC_ALL=C sort)
+          LC_ALL=C sha256sum "${files[@]}" > SHA256SUMS.txt
           python3 - <<'PY'
           import json, os, datetime
           from pathlib import Path
@@ -200,7 +215,7 @@ jobs:
       - name: Attest build provenance
         # GitHub has no attestations for a user-owned private repository.
         if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             dist/saio-*-x86_64-setup.exe
