@@ -36,6 +36,8 @@ Every release builds these from one tag, on Windows and Linux:
 | Windows x64 | An Inno Setup installer, `saio-<version>-x86_64-setup.exe` (`packaging/windows/saio.iss`), and a portable `saio-<version>-x86_64-pc-windows-msvc.zip`. |
 | Linux x64 | `saio_<version>_amd64.deb`, built with `dpkg-deb` (the binary, `packaging/linux/saio.desktop`, hicolor icons, AppStream metainfo, the AGPL-3.0 copyright and the GPU and windowing runtime dependencies), and a portable `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`. |
 
+- The Linux packages are built on Ubuntu 24.04 and need glibc 2.39 or later, which the `.deb`
+  declares.
 - The Windows installer runs with `PrivilegesRequired=lowest` and
   `PrivilegesRequiredOverridesAllowed=dialog`, so the operator chooses a per-user install
   (no UAC) or an all-users install (UAC), with an optional `PATH` entry. An upgrade keeps the
@@ -45,10 +47,8 @@ Every release builds these from one tag, on Windows and Linux:
   with `winresource` (a build-only dependency).
 - Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
   binary attaches to the parent console only to print CLI output or a startup error.
-- Every release ships `SHA256SUMS.txt` and `saio-update-manifest.json`. A release built while
-  the repository is public also has GitHub SLSA build provenance attestations
-  (`actions/attest-build-provenance`), which GitHub does not offer to a user-owned private
-  repository. The binaries are unsigned, so Windows SmartScreen may ask for confirmation on
+- Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
+  provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so Windows SmartScreen may ask for confirmation on
   first launch.
 
 The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
@@ -100,8 +100,8 @@ the changelog.
 Every release follows the same steps: set the version, merge, tag. Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which checks that the tag
 matches `Cargo.toml`, builds and smoke-tests Windows and Linux, writes
-`SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance when the repository
-is public, and creates the release.
+`SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance and
+creates the release.
 
 To bump the version, edit `version` in `Cargo.toml` and run `cargo check` so `Cargo.lock`
 follows. Commit as `chore(release): X.Y.Z-stage.N`.
@@ -149,8 +149,7 @@ Only fixes land on the release branch (PRs from `fix/*` into `release/0.1`). Bum
    gh release edit vX.Y.0 --draft=false --latest
    ```
 
-   Nothing reaches users until this step. The Draft is the approval gate; it needs no GitHub
-   environment, whose required reviewers need a public repository or GitHub Enterprise.
+   Nothing reaches users until this step. The Draft is the approval gate.
 4. Merge `main` back into `develop` (merge commit) and delete `release/X.Y`. Bump `develop`
    to the next pre-release (for example `X.(Y+1).0-alpha.1`) when work on it starts.
 
@@ -187,8 +186,7 @@ newest release whose stage ranks at least as high as the installed one:
 - a dev build sees everything.
 
 GitHub's `/releases/latest` lists only stable releases, so the updater picks the channel from
-the list itself. It calls the API without credentials, which works only while the repository is
-public; a private repository makes every check fail with `update_check_failed`.
+the list itself. It calls the API without credentials, so the repository must be public.
 
 ## Rollback
 
@@ -210,8 +208,8 @@ These are configured once on GitHub:
 
 - Default branch `develop`; merged branches are deleted automatically.
 - Rulesets on `main` and `develop`: no deletion or force-push, changes through a pull
-  request with the `CI` checks and `PR policy` green. `main` accepts merge commits only;
-  `develop` accepts squash and merge commits. Repository admins may bypass them for
+  request with the `CI` checks and `PR policy` green. Both accept merge commits only.
+  Repository admins may bypass them for
   emergencies.
 - The tag ruleset (no bypass) and Immutable Releases described under
   [Immutability](#immutability).
