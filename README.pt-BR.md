@@ -62,7 +62,8 @@ O chat é verificado no Windows com o Claude Code `2.1.x` e o Codex `0.172.x`.
 4. Clique em **Nova conversa**, escolha um modelo, descreva o que você quer e pressione **Enviar**.
    O agente edita os seus arquivos diretamente; escolha **Worktree** para dar a ele uma cópia
    separada.
-5. Confira os arquivos que o agente alterou e então faça commit, merge ou abra um pull request.
+5. Confira os arquivos que o agente alterou e faça o commit. Em uma conversa em **Worktree**, você
+   também pode fazer merge ou abrir um pull request.
 
 O Codex e o Antigravity precisam de algumas configurações extras para executar fluxos de trabalho.
 Veja no guia do usuário as seções do [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) e

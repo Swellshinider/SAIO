@@ -48,8 +48,8 @@ Every release builds these from one tag, on Windows and Linux:
 - Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
   binary attaches to the parent console only to print CLI output or a startup error.
 - Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
-  provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so Windows SmartScreen may ask for confirmation on
-  first launch.
+  provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so
+  Windows SmartScreen may ask for confirmation on first launch.
 
 The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
 verifies and applies these packages.

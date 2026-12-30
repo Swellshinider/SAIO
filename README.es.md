@@ -60,7 +60,8 @@ El chat está verificado en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
 3. Abre **Configuración → Proveedores** y activa el cliente de IA que usas en **Suscripción**.
 4. Haz clic en **Nueva conversación**, elige un modelo, describe lo que quieres y pulsa **Enviar**.
    El agente edita tus archivos directamente; elige **Worktree** para darle una copia aparte.
-5. Revisa los archivos que cambió el agente y luego haz commit, merge o abre un pull request.
+5. Revisa los archivos que cambió el agente y haz el commit. En una conversación en **Worktree**
+   también puedes hacer merge o abrir un pull request.
 
 Codex y Antigravity necesitan algunos ajustes adicionales para ejecutar flujos de trabajo. Consulta
 en la guía de usuario las secciones de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code)
