@@ -288,6 +288,7 @@
   "workflows.catalog.empty": "No matching steps.",
   "flow.issue.invalid_node_config": "This step is incomplete.",
   "flow.issue.will_not_start": "The run would not start. {rule}",
+  "flow.issue.permission_not_enforceable": "The run would not start on step {node} ({agent}): client {provider} cannot enforce {reason}.",
   "flow.issue.loop_no_target": "Link \"For each item\" to the first step to repeat. Without it the loop repeats nothing.",
   "flow.issue.loop_nested": "A loop cannot be inside the loop {loop}. Link this one to \"After\" of {loop}.",
   "flow.issue.loop_shared": "This step follows both \"For each item\" and \"After\" of {loop}. Keep only one of them.",

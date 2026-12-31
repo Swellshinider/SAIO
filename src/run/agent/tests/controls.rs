@@ -484,3 +484,41 @@ fn a_local_server_profile_never_loads_the_operators_client_configuration() {
     native.model_policy.model = "sonnet".into();
     assert!(controls(Client::ClaudeCode, &native, &ToolPolicy::default()).is_ok());
 }
+
+#[test]
+fn check_flow_permissions_names_step_agent_and_exact_reason() {
+    use crate::model::{FlowNode, NodeKind};
+
+    let restricted = profile(|i| {
+        i.name = "Lead Finder".into();
+        i.permissions.filesystem.allowed_paths = vec!["leads/**".into()];
+    });
+    let mut codex_agent = profile(|i| {
+        i.name = "Codex Worker".into();
+        i.model_policy.provider = "codex".into();
+        i.model_policy.model = "default".into();
+    });
+    codex_agent.id = "codex-w".into();
+
+    let mut n1 = FlowNode::new("find_leads", NodeKind::Agent);
+    n1.profile_id = Some(restricted.id.clone());
+    let mut n2 = FlowNode::new("codex_step", NodeKind::Agent);
+    n2.profile_id = Some(codex_agent.id.clone());
+    let nodes = vec![n1, n2];
+    let agents = vec![restricted.clone(), codex_agent.clone()];
+
+    // Without a project policy, policy-independent allowed_paths is caught while Codex denied_paths is not.
+    let without_policy = check_flow_permissions(&nodes, &agents, None);
+    assert_eq!(without_policy.len(), 1);
+    assert_eq!(without_policy[0].node_id, "find_leads");
+    assert_eq!(without_policy[0].agent_name, "Lead Finder");
+    assert_eq!(without_policy[0].reason, "allowed_paths");
+
+    // With default project ToolPolicy (factory denied_paths), both are caught with exact reasons.
+    let with_policy = check_flow_permissions(&nodes, &agents, Some(&ToolPolicy::default()));
+    assert_eq!(with_policy.len(), 2);
+    assert_eq!(with_policy[0].reason, "allowed_paths");
+    assert_eq!(with_policy[1].node_id, "codex_step");
+    assert_eq!(with_policy[1].agent_name, "Codex Worker");
+    assert_eq!(with_policy[1].reason, "denied_paths");
+}

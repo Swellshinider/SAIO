@@ -74,7 +74,9 @@ programs never run, including ones named by repository configuration or attribut
 Every one of them:
 
 - **Is found only on the PATH**, in absolute entries outside the project folder (compared
-  with links resolved, without a `\\?\` prefix and, on Windows, ignoring case), never in
+  with links resolved, without a `\\?\` or `\\?\UNC\` prefix — converting `\\?\UNC\server\share`
+  to `\\server\share` so Windows network shares work with `git worktree add` — and, on Windows,
+  ignoring case), never in
   the project folder or the current directory (`NoDefaultCurrentDirectoryInExePath=1`). It
   runs as a direct executable, not through `cmd` or a shell, so no task, title or branch
   text reaches a shell. What it starts gets a `PATH` rebuilt the same way, so a program

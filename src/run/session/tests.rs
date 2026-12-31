@@ -845,3 +845,97 @@ fn git_metadata_is_left_to_denied_paths_while_saio_stays_protected() {
         EffectDecision::PolicyDenied("protected_path")
     );
 }
+
+#[test]
+fn unc_paths_stay_blocked_on_local_workdirs_and_confined_on_unc_workdirs() {
+    let local = Scratch::new("sess-unc-local");
+    let profile = test_profile(true, true, true, NetworkMode::Disabled);
+    let policy = ToolPolicy::default();
+
+    // On a local workspace, any UNC path is rejected.
+    assert_eq!(
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile {
+                path: r"\\SERVER\share\Project\src\lib.rs".into(),
+            },
+            &profile,
+            &policy,
+            PermissionMode::Auto,
+            &local.0,
+        ),
+        EffectDecision::PolicyDenied("outside_workspace")
+    );
+
+    // On a UNC workspace, paths strictly inside the same UNC root pass while foreign shares,
+    // .saio, and denied_paths are rejected.
+    let unc_root = Path::new(r"\\SERVER\share\Project");
+    assert_eq!(
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile {
+                path: r"\\SERVER\share\Project\src\lib.rs".into(),
+            },
+            &profile,
+            &policy,
+            PermissionMode::Auto,
+            unc_root,
+        ),
+        EffectDecision::Allow
+    );
+    assert_eq!(
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile {
+                path: r"\\OTHER\share\Project\src\lib.rs".into(),
+            },
+            &profile,
+            &policy,
+            PermissionMode::Auto,
+            unc_root,
+        ),
+        EffectDecision::PolicyDenied("outside_workspace")
+    );
+    assert_eq!(
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile {
+                path: r"\\SERVER\share\Project\.env".into(),
+            },
+            &profile,
+            &policy,
+            PermissionMode::Auto,
+            unc_root,
+        ),
+        EffectDecision::PolicyDenied("denied_path")
+    );
+    assert_eq!(
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile {
+                path: r"\\SERVER\share\Project\.saio\saio.db".into(),
+            },
+            &profile,
+            &policy,
+            PermissionMode::Auto,
+            unc_root,
+        ),
+        EffectDecision::PolicyDenied("protected_path")
+    );
+    // Device namespaces, parent traversal, and trailing-dot server/share spoofing are rejected.
+    for bad in [
+        r"\\?\UNC\SERVER\share\Project\src\lib.rs",
+        r"\\.\PhysicalDrive0",
+        r"\\SERVER\share\Project\src\..\lib.rs",
+        r"\\SERVER.\share\Project\src\lib.rs",
+        r"\\SERVER\share.\Project\src\lib.rs",
+        r"\\SERVER\share\Project\...\lib.rs",
+    ] {
+        assert_eq!(
+            evaluate_effect(
+                &ThreadApprovalAction::WriteFile { path: bad.into() },
+                &profile,
+                &policy,
+                PermissionMode::Auto,
+                unc_root,
+            ),
+            EffectDecision::PolicyDenied("outside_workspace"),
+            "expected outside_workspace for {bad}"
+        );
+    }
+}

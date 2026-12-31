@@ -162,8 +162,11 @@ focused on SAIO itself (see [SAIO Config and Help modes](../security/sessions.md
 - **`/config`**: attaches the local `saio_config` stdio MCP server so the assistant can inspect
   and update SAIO's app-wide settings, providers, roles, agent profiles, skills, instructions,
   workflows, and the active project's budget, tool policy, workflow bindings, task automation,
-  triggers, destinations, tasks, and safe App Settings preferences. Changes reload the live UI
-  automatically.
+  triggers, destinations, tasks, and safe App Settings preferences. Saving an agent, validating
+  or saving a workflow, and updating the project tool policy also check client permission
+  enforceability against the active project policy and report any `workflow_warnings` or
+  `run_blockers` (naming the step, agent, provider, and reason) before a run is started. Changes
+  reload the live UI automatically.
 - **`/help`**: injects the embedded SAIO Help Reference (`src/saio_help.rs`) and a compact,
   redacted summary of the setup into the session context to answer questions about screens,
   settings, workflows, shortcuts, and security rules.

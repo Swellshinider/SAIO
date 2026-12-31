@@ -974,28 +974,42 @@ fn input(tool: &Value) -> &Value {
 }
 
 /// Validates an absolute regular file path from the client before canonicalization:
-/// normalizes `/C:/...`, rejects unsafe characters, UNC paths, Windows Alternate Data Streams,
-/// `..` traversal, non-regular files, and symlinks/reparse points.
-fn safe_absolute_file(path: &str) -> Option<&Path> {
+/// normalizes `/C:/...`, rejects unsafe characters, Windows Alternate Data Streams, `..`
+/// traversal, non-regular files, symlinks/reparse points, and UNC paths unless `allow_unc` is set
+/// (when the expected `launch.files` root itself resides on a UNC share).
+fn safe_absolute_file(path: &str, allow_unc: bool) -> Option<&Path> {
     let raw = native(path);
     if raw.is_empty() || raw.ends_with(['/', '\\']) || has_unsafe_path_char(raw) {
         return None;
     }
     let slashed = raw.replace('\\', "/");
-    if slashed.starts_with("//") {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        let bytes = raw.as_bytes();
-        let valid_drive = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\');
-        if !valid_drive || bytes[2..].contains(&b':') {
+    let is_unc = if slashed.starts_with("//") {
+        if !allow_unc || super::session::clean_unc_lexical(&slashed).is_none() {
             return None;
         }
+        true
+    } else {
+        false
+    };
+    #[cfg(windows)]
+    {
+        if is_unc {
+            if raw.contains(':') {
+                return None;
+            }
+        } else {
+            let bytes = raw.as_bytes();
+            let valid_drive = bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'/' | b'\\');
+            if !valid_drive || bytes[2..].contains(&b':') {
+                return None;
+            }
+        }
     }
+    #[cfg(not(windows))]
+    let _ = is_unc;
     let target = Path::new(raw);
     if !target.is_absolute()
         || target
@@ -1031,12 +1045,8 @@ fn walk_real_ancestors<'a>(start: &'a Path, expected_up: &[&OsStr]) -> Option<&'
 }
 
 fn clean_root_key(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let text = match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
-        _ => text.as_ref(),
-    };
-    let slashed = text.replace('\\', "/");
+    let stripped = crate::project::strip_windows_verbatim(path);
+    let slashed = stripped.to_string_lossy().replace('\\', "/");
     let trimmed = slashed.trim_end_matches('/');
     if cfg!(windows) {
         trimmed.to_ascii_lowercase()
@@ -1081,7 +1091,8 @@ fn describes_a_tool(path: &str, schemas: &Path) -> bool {
     let Some(launch_files) = walk_real_ancestors(schemas, &expected) else {
         return false;
     };
-    let Some(target) = safe_absolute_file(path) else {
+    let allow_unc = super::session::clean_unc_lexical(&clean_root_key(launch_files)).is_some();
+    let Some(target) = safe_absolute_file(path, allow_unc) else {
         return false;
     };
     let valid_json = |p: &Path| {
@@ -1145,7 +1156,8 @@ fn is_step_output(path: &str, steps_dir: &Path) -> bool {
     let Some(launch_files) = walk_real_ancestors(steps_dir, &expected) else {
         return false;
     };
-    let Some(target) = safe_absolute_file(path) else {
+    let allow_unc = super::session::clean_unc_lexical(&clean_root_key(launch_files)).is_some();
+    let Some(target) = safe_absolute_file(path, allow_unc) else {
         return false;
     };
     if target.file_name() != Some(OsStr::new("output.txt")) {

@@ -45,10 +45,55 @@ impl ProjectEntry {
             inbox_tasks: Vec::new(),
             sidebar_runs_limit: SIDEBAR_RUNS_PAGE,
             attention_items: Vec::new(),
+            start_errors: Vec::new(),
+            next_start_error_id: 1,
+            cached_tool_policy: None,
+            policy_gen: 0,
             admitting: false,
             wired: false,
             drawn: None,
             expanded: false,
+        }
+    }
+
+    /// Records a refused workflow start so it stays visible in Inbox until dismissed or a run
+    /// of that workflow succeeds. Deduplicates identical entries and keeps at most 5.
+    pub(crate) fn record_start_refusal(
+        &mut self,
+        flow_id: String,
+        flow_name: String,
+        refusal: ui::runs::Refusal,
+    ) {
+        self.start_errors
+            .retain(|e| !(e.flow_id == flow_id && e.refusal == refusal));
+        let id = self.next_start_error_id;
+        self.next_start_error_id = self.next_start_error_id.saturating_add(1);
+        let at = match &self.mode {
+            Mode::Project(ws) => ws.store.now().unwrap_or_default(),
+            _ => String::new(),
+        };
+        self.start_errors.insert(
+            0,
+            StartErrorRecord {
+                id,
+                flow_id,
+                flow_name,
+                refusal,
+                at,
+            },
+        );
+        self.start_errors.truncate(5);
+    }
+
+    pub(crate) fn dismiss_start_error(&mut self, id: u64) {
+        self.start_errors.retain(|e| e.id != id);
+    }
+
+    /// Updates the cached `ToolPolicy` without querying SQLite per frame.
+    pub(crate) fn set_cached_tool_policy(&mut self, policy: crate::model::ToolPolicy) {
+        if self.cached_tool_policy.as_ref() != Some(&policy) {
+            self.cached_tool_policy = Some(policy);
+            self.policy_gen = self.policy_gen.wrapping_add(1);
         }
     }
 
@@ -117,6 +162,7 @@ impl ProjectEntry {
             self.sidebar_open_tasks = 0;
             self.inbox_tasks.clear();
             self.attention_items.clear();
+            self.cached_tool_policy = None;
             return;
         };
 
@@ -204,6 +250,7 @@ impl ProjectEntry {
                     active_approvals.push((run.id.clone(), pending));
                 }
             }
+            let tool_policy = store.tool_policy().ok();
             Ok((
                 recent,
                 live_threads,
@@ -216,6 +263,7 @@ impl ProjectEntry {
                 active_live,
                 active_list,
                 active_approvals,
+                tool_policy,
             ))
         });
 
@@ -231,6 +279,7 @@ impl ProjectEntry {
             active_live,
             active_list,
             active_approvals,
+            tool_policy,
         )) = snapshot
         else {
             self.run_live = self.run_in_progress();
@@ -238,6 +287,9 @@ impl ProjectEntry {
             self.live = self.run_live || self.thread_live;
             return;
         };
+        if let Some(policy) = tool_policy {
+            self.set_cached_tool_policy(policy);
+        }
 
         let run_live = self.runner.as_ref().is_some_and(Runner::admitting) || active_live;
         let thread_live =
@@ -349,6 +401,22 @@ impl ProjectEntry {
             }
         }
 
+        for err in &self.start_errors {
+            active_attention += 1;
+            run_attention += 1;
+            items.push(AttentionItem {
+                project_root: project_root.clone(),
+                project_name: project_name.clone(),
+                run_id: String::new(),
+                task_title: err.flow_name.clone(),
+                kind: AttentionKind::RunStartFailed {
+                    id: err.id,
+                    refusal: err.refusal.clone(),
+                },
+                at: err.at.clone(),
+            });
+        }
+
         self.attention_count = active_attention;
         self.run_attention = run_attention;
         self.thread_attention = thread_attention;
@@ -434,124 +502,174 @@ impl ProjectEntry {
         let mut changed = false;
         let mut config_changed = false;
 
-        if let Some(runner) = &self.runner {
-            for notice in runner.notices() {
-                changed = true;
-                // A refusal the picker repeats is not said again.
-                let mut said = false;
-                // Only a refused claim concerns the picker.
-                let claim = matches!(notice, Notice::ClaimRefused(_));
-                let background = matches!(notice, Notice::BackgroundFailed(_));
-                if let Notice::ClaimRefused(error) = &notice
-                    && let Some(automation) = &self.automation
-                {
-                    said = error.code() != "task_not_open" && !automation.new_refusal(error.code());
-                    automation.notify_start_refused(error.code().to_owned());
-                }
-                match notice {
-                    Notice::ThreadRunStarted {
-                        run_id,
-                        thread_id,
-                        operator,
-                    } => {
-                        if let (Some(automation), Mode::Project(ws)) =
-                            (&self.automation, &self.mode)
-                            && let Ok(run) = ws.store.run(&run_id)
-                            && let Some(task_id) = run.task_id().map(str::to_owned)
+        let runner_notices = self
+            .runner
+            .as_ref()
+            .map(|runner| runner.notices().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for notice in runner_notices {
+            changed = true;
+            // A refusal the picker repeats is not said again.
+            let mut said = false;
+            // Only a refused claim concerns the picker.
+            let claim = matches!(notice, Notice::StartRefused { claim: true, .. });
+            let background = matches!(
+                notice,
+                Notice::BackgroundFailed(_)
+                    | Notice::StartRefused {
+                        background: true,
+                        ..
+                    }
+            );
+            if let Notice::StartRefused {
+                error, claim: true, ..
+            } = &notice
+                && let Some(automation) = &self.automation
+            {
+                said = error.code() != "task_not_open" && !automation.new_refusal(error.code());
+                automation.notify_start_refused(error.code().to_owned());
+            }
+            match notice {
+                Notice::ThreadRunStarted {
+                    run_id,
+                    thread_id,
+                    operator,
+                } => {
+                    if let Mode::Project(ws) = &self.mode
+                        && let Ok(run) = ws.store.run(&run_id)
+                    {
+                        self.start_errors.retain(|e| e.flow_id != run.flow.id);
+                        if let (Some(automation), Some(task_id)) =
+                            (&self.automation, run.task_id().map(str::to_owned))
                         {
                             automation.notify_run_started(run.id.clone(), task_id.clone());
                             automation.notify_run_status(run.id, run.status, task_id);
                         }
-                        if operator {
-                            // The start dialog and Run now leave the operator on Automations.
-                            if self.tab == Tab::Runs && self.screens.runs.following() {
-                                // Selected, not followed: that would clear the composer draft,
-                                // which this start never used.
-                                self.tab = Tab::Threads;
-                                self.screens.threads.select_thread(thread_id.clone());
-                            }
-                            self.screens.runs.changed();
-                        } else {
-                            self.screens.runs.mark_stale();
-                        }
-                        self.screens.tasks.refresh();
-                        self.screens.threads.on_run_changed(&run_id);
-                        self.screens
-                            .threads
-                            .on_thread_run_started(thread_id, operator);
                     }
-                    notice @ (Notice::Changed(_) | Notice::Started(_)) => {
-                        // Only a run the operator asked for stops being awaited.
-                        let (id, started) = match notice {
-                            Notice::Started(id) => (id, true),
-                            Notice::Changed(id) => (id, false),
-                            _ => unreachable!(),
-                        };
-                        if let Mode::Project(ws) = &self.mode
-                            && let Ok(run) = ws.store.run(&id)
-                        {
-                            if let (Some(automation), Some(task_id)) =
-                                (&self.automation, run.task_id().map(str::to_owned))
-                            {
-                                automation.notify_run_started(run.id.clone(), task_id.clone());
-                                automation.notify_run_status(run.id.clone(), run.status, task_id);
-                            }
-                            if matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
-                                && let Some(runner) = &self.runner
-                            {
-                                let fired = self.triggers.on_run_finished(
-                                    &ws.store,
-                                    &run.id,
-                                    &run.flow.id,
-                                    run.status,
-                                    &run.trigger.chain,
-                                );
-                                for trig in fired {
-                                    fire(&ws.store, runner, &mut self.screens.runs, trig);
-                                }
-                            }
+                    if operator {
+                        // The start dialog and Run now leave the operator on Automations.
+                        if self.tab == Tab::Runs && self.screens.runs.following() {
+                            // Selected, not followed: that would clear the composer draft,
+                            // which this start never used.
+                            self.tab = Tab::Threads;
+                            self.screens.threads.select_thread(thread_id.clone());
                         }
+                        self.screens.runs.changed();
+                    } else {
+                        self.screens.runs.mark_stale();
+                    }
+                    self.screens.tasks.refresh();
+                    self.screens.threads.on_run_changed(&run_id);
+                    self.screens
+                        .threads
+                        .on_thread_run_started(thread_id, operator);
+                }
+                notice @ (Notice::Changed(_) | Notice::Started(_)) => {
+                    // Only a run the operator asked for stops being awaited.
+                    let (id, started) = match notice {
+                        Notice::Started(id) => (id, true),
+                        Notice::Changed(id) => (id, false),
+                        _ => unreachable!(),
+                    };
+                    if let Mode::Project(ws) = &self.mode
+                        && let Ok(run) = ws.store.run(&id)
+                    {
                         if started {
-                            self.screens.runs.changed();
-                        } else {
-                            self.screens.runs.mark_stale();
+                            self.start_errors.retain(|e| e.flow_id != run.flow.id);
                         }
-                        self.screens.tasks.refresh();
-                        self.screens.threads.on_run_changed(&id);
+                        if let (Some(automation), Some(task_id)) =
+                            (&self.automation, run.task_id().map(str::to_owned))
+                        {
+                            automation.notify_run_started(run.id.clone(), task_id.clone());
+                            automation.notify_run_status(run.id.clone(), run.status, task_id);
+                        }
+                        if matches!(run.status, RunStatus::Succeeded | RunStatus::Failed)
+                            && let Some(runner) = &self.runner
+                        {
+                            let fired = self.triggers.on_run_finished(
+                                &ws.store,
+                                &run.id,
+                                &run.flow.id,
+                                run.status,
+                                &run.trigger.chain,
+                            );
+                            for trig in fired {
+                                fire(&ws.store, runner, &mut self.screens.runs, trig);
+                            }
+                        }
                     }
-                    Notice::StartQueued => {
-                        // It starts later, on its own: nothing waits to move to it.
+                    if started {
+                        self.screens.runs.changed();
+                    } else {
+                        self.screens.runs.mark_stale();
+                    }
+                    self.screens.tasks.refresh();
+                    self.screens.threads.on_run_changed(&id);
+                }
+                Notice::StartQueued => {
+                    // It starts later, on its own: nothing waits to move to it.
+                    self.screens.runs.refused();
+                    self.screens.runs.mark_stale();
+                }
+                Notice::QueueChanged => {
+                    self.screens.runs.mark_stale();
+                }
+                Notice::StartRefused {
+                    error,
+                    issue,
+                    flow_id,
+                    flow_name,
+                    ..
+                } => {
+                    if error.code() == "task_not_open" {
+                        continue;
+                    }
+                    let refusal = issue
+                        .as_ref()
+                        .map(ui::runs::Refusal::for_permission)
+                        .unwrap_or_else(|| ui::runs::Refusal::for_error(error.code()));
+                    let title = flow_name
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| flow_id.clone());
+                    self.record_start_refusal(flow_id, title, refusal.clone());
+                    if !said {
+                        let text = refusal.text(locale);
+                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                    }
+                    if !claim {
+                        self.screens.runs.refusal(&refusal);
+                    }
+                    self.screens.runs.mark_stale();
+                    if !background && !claim {
                         self.screens.runs.refused();
-                        self.screens.runs.mark_stale();
+                        self.screens.threads.on_run_failed();
                     }
-                    Notice::QueueChanged => {
-                        self.screens.runs.mark_stale();
+                    if self.tab == Tab::Threads {
+                        self.screens.threads.refusal(refusal);
                     }
-                    Notice::Failed(error)
-                    | Notice::BackgroundFailed(error)
-                    | Notice::ClaimRefused(error) => {
-                        // Only the picker claims a task, and losing that race is not the
-                        // operator's problem: it looks again at the next check.
-                        if error.code() == "task_not_open" {
-                            continue;
-                        }
-                        if !said {
-                            let text = ui::error_text(locale, &error);
-                            toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
-                        }
-                        // A refused claim is said by the task automation itself.
-                        if !claim {
-                            self.screens.runs.problem(error.code());
-                        }
-                        self.screens.runs.mark_stale();
-                        // Only the task automation claims, so a refused claim is background too.
-                        if !background && !claim {
-                            self.screens.runs.refused();
-                            self.screens.threads.on_run_failed();
-                        }
-                        if self.tab == Tab::Threads {
-                            self.screens.threads.problem(error.code());
-                        }
+                }
+                Notice::Failed(error) | Notice::BackgroundFailed(error) => {
+                    // Only the picker claims a task, and losing that race is not the
+                    // operator's problem: it looks again at the next check.
+                    if error.code() == "task_not_open" {
+                        continue;
+                    }
+                    if !said {
+                        let text = ui::error_text(locale, &error);
+                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                    }
+                    // A refused claim is said by the task automation itself.
+                    if !claim {
+                        self.screens.runs.problem(error.code());
+                    }
+                    self.screens.runs.mark_stale();
+                    // Only the task automation claims, so a refused claim is background too.
+                    if !background && !claim {
+                        self.screens.runs.refused();
+                        self.screens.threads.on_run_failed();
+                    }
+                    if self.tab == Tab::Threads {
+                        self.screens.threads.problem(error.code());
                     }
                 }
             }

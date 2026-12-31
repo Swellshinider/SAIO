@@ -205,8 +205,13 @@ commands `rm -rf /` and `sudo *`, with the network disabled. The user edits or e
 lists in Limits and tools. With them, a Codex agent is refused until both lists are empty, an
 Antigravity agent until the denied paths are empty, and
 a Claude Code agent with the shell is refused until the policy denies no path and the network
-is open, unless it has a guarded shell. Allowlist and restricted network, allowed-path lists and
-secrets are refused on every client. Model fallbacks are not used.
+is open, unless it has a guarded shell. A Claude Code agent without the shell (or with a guarded
+shell) enforces `denied_paths` automatically and does not require clearing the list. Allowlist
+and restricted network, restricted allowed-path lists (`allowed_paths` other than empty or
+whole-worktree `**`, `**/*`, `./**`) and secrets are refused on every client in workflow runs.
+Workflow validation, `/config` tools, and run pre-checks run these permission enforceability
+checks before execution and name the exact step, agent, and field that blocked the run. Model
+fallbacks are not used.
 
 A commit in the agent's own worktree cannot leave it: the worktree is on its own branch, and
 before SAIO commits, discards or merges there it checks that the Git folder, the `.git` file

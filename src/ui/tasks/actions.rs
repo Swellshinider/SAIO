@@ -79,11 +79,14 @@ pub(super) fn open_task(state: &mut State, id: String) {
 
 pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> bool {
     let Some(app_store) = cx.app_store else {
-        cx.fail(&Error::Validation("app_db_unavailable"));
+        let err = Error::Validation("app_db_unavailable");
+        cx.fail(&err);
+        state.problem = Some(runs::Refusal::for_error(err.code()));
         return false;
     };
     if let Some(reason) = runs::check_start(&cx.ws.store, app_store, task_id, flow_id) {
         cx.toasts.push(reason.text(cx.locale), Tone::Danger);
+        state.problem = Some(reason);
         state.run = None;
         state.flow = None;
         return true;
@@ -98,6 +101,7 @@ pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id:
     };
     match started {
         Ok(()) => {
+            state.problem = None;
             state.selected = None;
             if opens_thread {
                 state.go_to_threads = true;
@@ -105,7 +109,10 @@ pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id:
                 state.go_to_runs = true;
             }
         }
-        Err(error) => cx.fail(&error),
+        Err(error) => {
+            cx.fail(&error);
+            state.problem = Some(runs::Refusal::for_error(error.code()));
+        }
     }
     false
 }

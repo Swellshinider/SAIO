@@ -323,8 +323,8 @@ struct State {
 
 impl State {
     fn new(workdir: &Path) -> Self {
-        let slashed = workdir.to_string_lossy().replace('\\', "/");
-        let slashed = slashed.strip_prefix("//?/").unwrap_or(&slashed);
+        let stripped = crate::project::strip_windows_verbatim(workdir);
+        let slashed = stripped.to_string_lossy().replace('\\', "/");
         Self {
             workdir: slashed.trim_end_matches('/').to_owned(),
             thread_id: String::new(),

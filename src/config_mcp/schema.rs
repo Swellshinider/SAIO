@@ -463,6 +463,16 @@ pub fn workflow_schema() -> Value {
             "skill_activations": skill_activations,
             "reasoning_efforts": reasoning_efforts
         },
+        "agent_permission_constraints": {
+            "allowed_paths": "Must be empty or whole-worktree (`**`, `**/*`, `./**`) for all clients in workflow runs. Folder allowlists (e.g. `leads/**`) are enforced only in interactive conversations and are refused at workflow run start (`allowed_paths`).",
+            "denied_paths": "Claude Code enforces project `denied_paths` via `Read`/`Edit` deny rules when `shell_execute` is false (or when `guarded_shell` is true) — do NOT clear `denied_paths` for Claude Code agents without unconfined shell. Codex and Antigravity cannot enforce `denied_paths` and require the project list to be empty.",
+            "shell_execute": "On Claude Code and Antigravity, an unconfined shell (`shell_execute: true, guarded_shell: false`) requires `read`, `write`, `delete`, `network: unrestricted` on both agent and project, and empty `denied_paths`. Set `guarded_shell: true` to use best-effort rules instead.",
+            "network": "Only `disabled` or `unrestricted` can be enforced in workflow runs; `allowlist` and `restricted` are refused on all clients.",
+            "secrets": "Must be `none` on agent profiles for workflow runs; use project Destinations and OS-encrypted secrets for HTTP/Discord steps instead.",
+            "codex": "Requires `filesystem.read: true`, `git.read: true`, `filesystem.delete: true` whenever `filesystem.write: true`, empty `denied_paths`, empty `denied_commands` when shell/tools are enabled, and `git.push: true` if both `write` and `unrestricted` network are enabled.",
+            "antigravity": "Requires empty `denied_paths`, `load_user_config: false`, and cannot enforce per-tool commands without shell (`shell_execute: true`).",
+            "local_servers": "llama-cpp and lm-studio run on Claude Code and require `load_user_config: false`."
+        },
         "example_minimal_flow": {
             "name": "Build and review",
             "description": "Implements the task and reviews the change.",
@@ -480,6 +490,39 @@ pub fn workflow_schema() -> Value {
             }
         }
     })
+}
+
+/// Actionable explanation for a machine-readable permission refusal reason from
+/// `crate::run::agent::check_profile_permissions` / `check_flow_permissions`.
+pub fn permission_reason_explanation(reason: &str, provider: &str) -> String {
+    match reason {
+        "allowed_paths" => "permissions.filesystem.allowed_paths must be empty or cover the whole worktree (`**`, `**/*`, `./**`) for workflow runs; folder allowlists are only supported in interactive conversations.".to_owned(),
+        "denied_paths" => format!("{provider} cannot enforce project tool_policy.denied_paths; clear denied_paths in the project tool policy or switch the agent to claude-code."),
+        "shell_paths" => "Unconfined shell (shell_execute=true, guarded_shell=false) cannot run while project tool_policy.denied_paths is non-empty; enable guarded_shell, disable shell_execute, or clear denied_paths.".to_owned(),
+        "shell_network" => "Unconfined shell requires network='unrestricted' on both the agent and the project tool policy; enable guarded_shell, disable shell_execute, or set network to unrestricted.".to_owned(),
+        "shell_writes" => "Unconfined shell requires filesystem.write=true and filesystem.delete=true; enable guarded_shell or grant write and delete.".to_owned(),
+        "shell_reads" => "Unconfined shell requires filesystem.read=true; enable guarded_shell or grant read.".to_owned(),
+        "network_hosts" => "Network modes 'allowlist' and 'restricted' cannot be enforced in workflow runs; use 'disabled' or 'unrestricted' on both agent and project tool policy.".to_owned(),
+        "secrets" => "Agent permissions.secrets must be 'none' for workflow runs.".to_owned(),
+        "delete_denied" => "Codex requires permissions.filesystem.delete=true whenever permissions.filesystem.write=true.".to_owned(),
+        "no_read" => "Codex cannot withhold permissions.filesystem.read; set filesystem.read=true.".to_owned(),
+        "denied_commands" => "Codex with shell or assigned tools cannot enforce project tool_policy.denied_commands; clear denied_commands or remove shell/tools.".to_owned(),
+        "git_read" => "Codex requires permissions.git.read=true.".to_owned(),
+        "git_push" => "Codex with write and unrestricted network cannot prevent pushing; set permissions.git.push=true or disable network.".to_owned(),
+        "user_config" => format!("permissions.load_user_config=true is not supported on {provider}."),
+        "no_tools" => "Agent has no usable tools enabled; enable at least read, write, shell, or unrestricted network.".to_owned(),
+        "denied_path" => "A project tool_policy.denied_paths entry contains characters Claude Code cannot parse ('(', ')', '\\\\', ':', or leading '//').".to_owned(),
+        "denied_command" => "A project tool_policy.denied_commands entry contains parentheses or control characters.".to_owned(),
+        "agy_tool_folder" => "Antigravity workflow steps cannot enforce per-tool commands without shell_execute=true; enable guarded_shell or unassign custom tools.".to_owned(),
+        "tool_denied" => "An assigned project custom tool matches project tool_policy.denied_commands.".to_owned(),
+        "tool_runs_written_code" => "A writer agent without shell_execute or guarded_shell cannot be assigned custom tools.".to_owned(),
+        "tool_command_invalid" => "An assigned custom tool command contains unsupported characters.".to_owned(),
+        "tool_git_forbidden" => "An assigned custom tool runs a Git or gh command the agent profile forbids.".to_owned(),
+        "provider_not_runnable" => format!("Provider '{provider}' cannot execute workflow steps; choose an enabled native client or local server."),
+        "model_invalid" => "model_policy.model contains invalid characters that cannot be passed safely to the client.".to_owned(),
+        "review_report_required" => "Reviewer and review_synthesizer roles require output_schema='ReviewReport.v1'.".to_owned(),
+        other => format!("Client cannot enforce permission ({other})."),
+    }
 }
 
 /// Computes stage-column canvas coordinates for `nodes` based on topological dependency depth.

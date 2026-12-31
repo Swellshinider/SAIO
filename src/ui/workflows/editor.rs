@@ -45,6 +45,15 @@ pub(super) fn render_editor(
     }
     sync_placeholders(app, window, cx);
 
+    let (active_policy, policy_key) = app
+        .current()
+        .and_then(|entry| {
+            entry
+                .cached_tool_policy
+                .as_ref()
+                .map(|p| (p.clone(), (entry.root.clone(), entry.policy_gen)))
+        })
+        .map_or((None, None), |(p, k)| (Some(p), Some(k)));
     let (
         input,
         issues,
@@ -72,7 +81,7 @@ pub(super) fn render_editor(
         let layout_moved = ed.form.layout != ed.layout_saved;
         let is_new = ed.id.is_none();
         let saved_info = ed.saved.clone();
-        let checked = ed.checked(&agents);
+        let checked = ed.checked(&agents, active_policy.as_ref(), policy_key);
         (
             checked.input.clone(),
             checked.issues.clone(),

@@ -46,30 +46,53 @@ pub fn can_skip(run: &Run, node: &str) -> bool {
             .is_some_and(|n| n.on_failure.action == FailureAction::AwaitDecision)
 }
 
-/// Why a start is refused: the catalog key of the reason, and the step it is about (the
-/// `{node}` of the text, empty when it is about no step).
+/// Why a start is refused: the catalog key of the reason, the step it is about (`{node}`),
+/// and any extra formatting parameters (`{agent}`, `{provider}`, etc.).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub key: String,
     pub node: String,
+    pub params: Vec<(&'static str, String)>,
 }
 
 impl Refusal {
-    fn plain(key: &str) -> Self {
+    pub fn plain(key: &str) -> Self {
         Self {
             key: key.to_owned(),
             node: String::new(),
+            params: Vec::new(),
+        }
+    }
+
+    pub fn for_error(code: &str) -> Self {
+        Self::plain(&format!("error.{code}"))
+    }
+
+    pub fn for_permission(issue: &crate::run::agent::PermissionIssue) -> Self {
+        Self {
+            key: format!("runs.refusal.permission.{}", issue.reason),
+            node: issue.node_id.clone(),
+            params: vec![
+                ("agent", issue.agent_name.clone()),
+                ("provider", issue.provider.clone()),
+            ],
         }
     }
 
     /// The reason in the operator's language.
     pub fn text(&self, locale: Locale) -> String {
-        locale.format(&self.key, &[("node", &self.node)])
+        let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(self.params.len() + 1);
+        pairs.push(("node", &self.node));
+        for (name, value) in &self.params {
+            pairs.push((name, value.as_str()));
+        }
+        locale.format(&self.key, &pairs)
     }
 }
 
-/// Why a workflow cannot start, before Git or any provider is asked. The rest is
-/// decided by `run::prepare`, and its refusal is shown when the start is tried.
+/// Why a workflow cannot start structurally, before Git, tool policy or any provider is asked.
+/// Used to separate startable workflows in pickers; permission enforceability against the active
+/// project's `ToolPolicy` is checked separately in [`check_flow_start`].
 pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Option<Refusal> {
     if flow::has_errors(&flow::validate(&FlowInput::from_definition(flow), agents)) {
         return Some(Refusal::plain("runs.refusal.flow_invalid"));
@@ -81,23 +104,51 @@ pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Opti
         .map(|refusal| Refusal {
             key: format!("runs.refusal.rule.{}", refusal.rule),
             node: refusal.node,
+            params: Vec::new(),
         })
 }
 
-/// Why `flow_id` cannot start right now, looking at the app store without requiring a task yet.
-pub fn check_flow_start(app_store: &Store, flow_id: &str) -> Option<Refusal> {
-    let flow = match app_store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
-        Ok(Some(flow)) => flow,
-        Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
-        Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
+/// Why `flow_id` cannot start right now, looking at the app store and (when provided) the
+/// project's tool policy without requiring a task yet.
+pub fn check_flow_start(
+    project_store: Option<&Store>,
+    app_store: &Store,
+    flow_id: &str,
+) -> Option<Refusal> {
+    let flow = match project_store {
+        Some(store) => match store.resolve_project_flow(app_store, flow_id) {
+            Ok(flow) => flow,
+            Err(crate::error::Error::NotFound) => {
+                return Some(Refusal::plain("runs.refusal.flow_gone"));
+            }
+            Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
+        },
+        None => match app_store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
+            Ok(Some(flow)) => flow,
+            Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
+            Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
+        },
     };
     let agents = app_store.agents().ok()?;
-    start_refusal(&flow, &agents)
+    if let Some(refusal) = start_refusal(&flow, &agents) {
+        return Some(refusal);
+    }
+    let policy = match project_store {
+        Some(store) => match store.tool_policy() {
+            Ok(policy) => Some(policy),
+            Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
+        },
+        None => None,
+    };
+    crate::run::agent::check_flow_permissions(&flow.nodes, &agents, policy.as_ref())
+        .into_iter()
+        .next()
+        .map(|issue| Refusal::for_permission(&issue))
 }
 
 /// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
-/// project task and global workflow as they are at this moment. `None` when nothing stands in
-/// the way that can be seen without Git: the rest is decided by `run::prepare`.
+/// project task, project tool policy and global workflow as they are at this moment. `None` when
+/// nothing stands in the way that can be seen without Git: the rest is decided by `run::prepare`.
 pub fn check_start(
     project_store: &Store,
     app_store: &Store,
@@ -112,7 +163,7 @@ pub fn check_start(
     if !startable(&task) {
         return Some(Refusal::plain("runs.task.done"));
     }
-    check_flow_start(app_store, flow_id)
+    check_flow_start(Some(project_store), app_store, flow_id)
 }
 
 /// A task can take a new run unless it is done.

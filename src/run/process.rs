@@ -14,15 +14,13 @@ use std::time::{Duration, Instant};
 
 use crate::providers::kill_tree;
 
-/// A path to compare with another: links resolved, no `\\?\` prefix, and on
+/// A path to compare with another: links resolved, no `\\?\` or `\\?\UNC\` prefix, and on
 /// Windows lower case, because that file system ignores case.
 pub fn normal(path: &Path) -> PathBuf {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let text = resolved.to_string_lossy().into_owned();
-    let text = match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-        _ => text,
-    };
+    let text = crate::project::strip_windows_verbatim(&resolved)
+        .to_string_lossy()
+        .into_owned();
     PathBuf::from(if cfg!(windows) {
         text.to_lowercase()
     } else {

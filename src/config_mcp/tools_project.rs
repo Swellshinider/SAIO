@@ -7,12 +7,14 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::model::*;
+use crate::run::agent;
 use crate::store::FLOW_BINDING;
 
 use super::mcp::{
     Context, opt_bool, opt_f64, opt_str, opt_str_vec, opt_u32, opt_u64, parse_json_field, req_str,
     schema, tool_def,
 };
+use super::schema::permission_reason_explanation;
 
 pub(super) fn definitions() -> Vec<Value> {
     vec![
@@ -62,7 +64,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool_def(
             "saio_update_tool_policy",
-            "Update active project tool policy fields and custom tools.",
+            "Update active project tool policy fields and custom tools. Returns the saved policy plus `workflow_run_blockers` if any active project workflow becomes unrunnable.",
             schema(
                 json!({
                     "network_mode": {"type": "string", "enum": ["disabled", "allowlist", "restricted", "unrestricted"]},
@@ -335,7 +337,36 @@ fn update_tool_policy(ctx: &Context<'_>, args: &Value) -> Result<Value> {
         policy.remote = v.to_owned();
     }
     let saved = store.save_tool_policy(&policy)?;
-    Ok(serde_json::to_value(saved)?)
+    let mut out = serde_json::to_value(&saved)?;
+    if let Ok(app) = ctx.open_app_store()
+        && let (Ok(flows), Ok(agents)) = (app.flows(), app.agents())
+    {
+        let mut blockers = Vec::new();
+        for flow in &flows {
+            let resolved = store
+                .resolve_project_flow(&app, &flow.id)
+                .unwrap_or_else(|_| flow.clone());
+            for perm in agent::check_flow_permissions(&resolved.nodes, &agents, Some(&saved)) {
+                blockers.push(json!({
+                    "flow_id": resolved.id,
+                    "flow_name": resolved.name,
+                    "node_id": perm.node_id,
+                    "agent_id": perm.agent_id,
+                    "agent_name": perm.agent_name,
+                    "provider": perm.provider,
+                    "reason": perm.reason,
+                    "conflict_resolver": perm.conflict_resolver,
+                    "explanation": permission_reason_explanation(perm.reason, &perm.provider),
+                }));
+            }
+        }
+        if !blockers.is_empty()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("workflow_run_blockers".to_owned(), Value::Array(blockers));
+        }
+    }
+    Ok(out)
 }
 
 fn list_workflow_bindings(ctx: &Context<'_>) -> Result<Value> {

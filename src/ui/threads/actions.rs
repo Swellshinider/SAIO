@@ -785,16 +785,22 @@ pub(crate) fn launch_from_composer(
             cx.notify();
             return false;
         };
+        let flow_name = app_store
+            .find::<crate::model::WorkflowDefinition>(crate::store::FLOW, &flow_id)
+            .ok()
+            .flatten()
+            .map(|f| f.name)
+            .unwrap_or_else(|| flow_id.clone());
         let refusal = match &task_source {
             RunTaskSource::Existing(id) | RunTaskSource::Claim(id) => {
                 runs::check_start(&ws.store, app_store, id, &flow_id)
             }
             RunTaskSource::Create(_) | RunTaskSource::None { .. } => {
-                runs::check_flow_start(app_store, &flow_id)
+                runs::check_flow_start(Some(&ws.store), app_store, &flow_id)
             }
         };
         if let Some(reason) = refusal {
-            (None, Err(reason.text(app.locale)))
+            (None, Err((flow_name, reason)))
         } else if let Some(runner) = runner {
             // The run gets a conversation when an agent can own one.
             let opens_thread = app_store
@@ -802,12 +808,12 @@ pub(crate) fn launch_from_composer(
                 .is_ok_and(|agents| agents.iter().any(|a| a.enabled));
             let res = runner
                 .start(task_source, &flow_id)
-                .map_err(|err| error_text(app.locale, &err));
+                .map_err(|err| (flow_name, runs::Refusal::for_error(err.code())));
             (Some(opens_thread), res)
         } else {
             (
                 None,
-                Err(app.locale.text("runs.start.unavailable").to_owned()),
+                Err((flow_name, runs::Refusal::plain("runs.start.unavailable"))),
             )
         }
     };
@@ -842,7 +848,10 @@ pub(crate) fn launch_from_composer(
             cx.notify();
             true
         }
-        Err(message) => {
+        Err((flow_name, refusal)) => {
+            let message = refusal.text(app.locale);
+            app.projects[index].screens.threads.refusal(refusal.clone());
+            app.projects[index].record_start_refusal(flow_id.clone(), flow_name, refusal);
             app.projects[index].screens.threads.refresh();
             app.projects[index].screens.tasks.refresh();
             app.refresh_project_summary(root);
@@ -941,10 +950,9 @@ pub(crate) fn launch_workflow_in_thread(
                     return false;
                 };
                 let used_draft = parse_prompt(&draft).is_some();
-                let refusal = app
-                    .app_store
-                    .as_ref()
-                    .and_then(|app_store| runs::check_flow_start(app_store, flow_id));
+                let refusal = app.app_store.as_ref().and_then(|app_store| {
+                    runs::check_flow_start(Some(&ws.store), app_store, flow_id)
+                });
                 (
                     RunTaskSource::Create(TaskInput {
                         title,
@@ -961,8 +969,21 @@ pub(crate) fn launch_workflow_in_thread(
     };
 
     if let Some(reason) = refusal {
+        let flow_name = app
+            .app_store
+            .as_ref()
+            .and_then(|s| {
+                s.find::<crate::model::WorkflowDefinition>(crate::store::FLOW, flow_id)
+                    .ok()
+                    .flatten()
+            })
+            .map(|f| f.name)
+            .unwrap_or_else(|| flow_id.to_owned());
         app.toasts.push(reason.text(app.locale), Tone::Danger);
+        app.projects[index].screens.threads.refusal(reason.clone());
+        app.projects[index].record_start_refusal(flow_id.to_owned(), flow_name, reason);
         app.projects[index].screens.threads.refresh();
+        app.refresh_project_summary(root);
         cx.notify();
         return false;
     }

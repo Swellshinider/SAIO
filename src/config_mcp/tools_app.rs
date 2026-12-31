@@ -7,10 +7,12 @@ use crate::error::{Error, Result};
 use crate::model::*;
 use crate::project::{AppPreferencesPatch, Registry, ThemePreference};
 use crate::providers;
+use crate::run::agent;
 
 use super::mcp::{
     Context, opt_bool, opt_str, opt_str_vec, opt_u32, parse_json_field, req_str, schema, tool_def,
 };
+use super::schema::permission_reason_explanation;
 
 pub(super) fn definitions() -> Vec<Value> {
     vec![
@@ -105,7 +107,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool_def(
             "saio_save_agent",
-            "Create a new agent profile (omit id) or update an existing one (pass id). Omitted fields keep existing values when updating.",
+            "Create a new agent profile (omit id) or update an existing one (pass id). Omitted fields keep existing values when updating. Also checks workflow permission enforceability against the active project tool policy and includes `workflow_warnings` when non-empty.",
             schema(
                 json!({
                     "id": {"type": "string"},
@@ -123,7 +125,10 @@ pub(super) fn definitions() -> Vec<Value> {
                     "fallbacks": {"type": "array", "items": {"type": "string"}},
                     "instructions": {"type": "object"},
                     "custom_instructions": {"type": "string"},
-                    "permissions": {"type": "object"},
+                    "permissions": {
+                        "type": "object",
+                        "description": "AgentPermissions object. For workflow runs: keep filesystem.allowed_paths empty or [\"**\"] (folder allowlists like [\"leads/**\"] are refused in workflows and apply only to conversations); keep network as \"disabled\" or \"unrestricted\"; keep secrets as \"none\"; Claude Code enforces project denied_paths automatically when shell_execute is false or guarded_shell is true."
+                    },
                     "limits": {"type": "object"},
                     "output_schema": {"type": "string"},
                     "skill_ids": {"type": "array", "items": {"type": "string"}},
@@ -623,7 +628,33 @@ fn save_agent(ctx: &Context<'_>, args: &Value) -> Result<Value> {
         Some(id) => app.update_agent(id, input)?,
         None => app.create_agent(input)?,
     };
-    Ok(serde_json::to_value(saved)?)
+    let policy = ctx
+        .open_project_store()
+        .ok()
+        .and_then(|proj| proj.tool_policy().ok());
+    let effective_policy = policy
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(agent::permissive_baseline_policy);
+    let mut workflow_warnings = Vec::new();
+    if let Err(reason) = agent::check_profile_permissions(&saved, &effective_policy) {
+        workflow_warnings.push(json!({
+            "code": "permission_not_enforceable",
+            "reason": reason,
+            "provider": saved.model_policy.provider,
+            "explanation": permission_reason_explanation(reason, &saved.model_policy.provider),
+        }));
+    }
+    let mut out = serde_json::to_value(saved)?;
+    if let Some(obj) = out.as_object_mut()
+        && !workflow_warnings.is_empty()
+    {
+        obj.insert(
+            "workflow_warnings".to_owned(),
+            Value::Array(workflow_warnings),
+        );
+    }
+    Ok(out)
 }
 
 fn parse_effort_arg(raw: &str) -> Result<ReasoningEffort> {

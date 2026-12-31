@@ -8,10 +8,11 @@ use crate::defaults;
 use crate::error::{Error, Result};
 use crate::flow::{self, Severity};
 use crate::model::*;
-use crate::run::dynamic;
+use crate::providers;
+use crate::run::{agent, dynamic};
 
 use super::mcp::{Context, opt_str, opt_u32, parse_json_field, req_str, schema, tool_def};
-use super::schema::{auto_layout_flow, workflow_schema};
+use super::schema::{auto_layout_flow, permission_reason_explanation, workflow_schema};
 
 pub(super) fn definitions() -> Vec<Value> {
     vec![
@@ -43,7 +44,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool_def(
             "saio_validate_workflow",
-            "Validate a workflow definition (graph, node configs, profiles, dynamic wiring) without saving.",
+            "Validate a workflow definition (graph, node configs, profiles, dynamic wiring, and client permission enforceability against the active project tool policy) without saving. Returns `valid`, `runnable`, `errors`, `warnings`, and `run_blockers`.",
             schema(
                 json!({
                     "name": {"type": "string"},
@@ -57,7 +58,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool_def(
             "saio_save_workflow",
-            "Validate and save a workflow (omit id to create, pass id to update). Automatically computes canvas layout when layout is omitted or empty.",
+            "Validate and save a workflow (omit id to create, pass id to update). Automatically computes canvas layout when layout is omitted or empty. Returns `workflow`, `runnable`, `warnings`, and `run_blockers`.",
             schema(
                 json!({
                     "id": {"type": "string"},
@@ -296,6 +297,9 @@ fn issue_json(issue: &flow::FlowIssue) -> Value {
         flow::IssueCode::WillNotStart => {
             "Dynamic wiring or publishing rule prevents the run from starting."
         }
+        flow::IssueCode::PermissionNotEnforceable => {
+            "An agent profile on this step asks for permissions its client cannot enforce in a workflow run."
+        }
         flow::IssueCode::EmptyFlow => "Workflow must contain at least one node.",
     };
     json!({
@@ -306,9 +310,15 @@ fn issue_json(issue: &flow::FlowIssue) -> Value {
     })
 }
 
-fn run_validation(input: &FlowInput, agents: &[AgentProfile]) -> (Vec<Value>, Vec<Value>) {
+fn run_validation(
+    input: &FlowInput,
+    agents: &[AgentProfile],
+    policy: Option<&ToolPolicy>,
+    provider_list: &[Provider],
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let mut run_blockers = Vec::new();
     if input.name.trim().is_empty() {
         errors.push(json!({
             "code": "name_required",
@@ -317,11 +327,16 @@ fn run_validation(input: &FlowInput, agents: &[AgentProfile]) -> (Vec<Value>, Ve
             "explanation": "Workflow name is required."
         }));
     }
-    let issues = flow::validate(input, agents);
+    let issues = flow::validate_with_policy(input, agents, policy);
     let mut has_will_not_start = false;
     for issue in &issues {
         if issue.code == flow::IssueCode::WillNotStart {
             has_will_not_start = true;
+            run_blockers.push(issue_json(issue));
+            continue;
+        }
+        if issue.code == flow::IssueCode::PermissionNotEnforceable {
+            continue;
         }
         match issue.severity {
             Severity::Error => errors.push(issue_json(issue)),
@@ -332,24 +347,111 @@ fn run_validation(input: &FlowInput, agents: &[AgentProfile]) -> (Vec<Value>, Ve
         && !input.nodes.is_empty()
         && let Err(refusal) = dynamic::check(&input.nodes, agents)
     {
-        errors.push(json!({
+        let item = json!({
             "code": "will_not_start",
             "node_id": refusal.node,
             "params": {"rule": refusal.rule},
             "explanation": "Dynamic wiring or publishing rule prevents the run from starting."
+        });
+        errors.push(item.clone());
+        run_blockers.push(item);
+    }
+    for perm in agent::check_flow_permissions(&input.nodes, agents, policy) {
+        run_blockers.push(json!({
+            "code": "permission_not_enforceable",
+            "node_id": perm.node_id,
+            "agent_id": perm.agent_id,
+            "agent_name": perm.agent_name,
+            "provider": perm.provider,
+            "reason": perm.reason,
+            "conflict_resolver": perm.conflict_resolver,
+            "explanation": permission_reason_explanation(perm.reason, &perm.provider),
         }));
     }
-    (errors, warnings)
+    let check_active_agent = |blockers: &mut Vec<Value>,
+                              node_id: &str,
+                              profile: &AgentProfile,
+                              conflict_resolver: bool| {
+        if !profile.enabled {
+            blockers.push(json!({
+                "code": "agent_disabled",
+                "node_id": node_id,
+                "agent_id": profile.id,
+                "agent_name": profile.name,
+                "provider": profile.model_policy.provider,
+                "reason": "agent_disabled",
+                "conflict_resolver": conflict_resolver,
+                "explanation": "Agent profile is disabled; enable it before running.",
+            }));
+        } else if !provider_list.is_empty()
+            && let Some(code) = providers::not_ready(provider_list, &profile.model_policy.provider)
+        {
+            blockers.push(json!({
+                "code": code,
+                "node_id": node_id,
+                "agent_id": profile.id,
+                "agent_name": profile.name,
+                "provider": profile.model_policy.provider,
+                "reason": code,
+                "conflict_resolver": conflict_resolver,
+                "explanation": format!("Provider '{}' is not ready ({code}). Enable and test it in Settings → Providers.", profile.model_policy.provider),
+            }));
+        }
+    };
+    for node in &input.nodes {
+        if let Some(cid) = crate::run::conflict_agent(node)
+            && let Some(profile) = agents.iter().find(|a| a.id == cid)
+        {
+            check_active_agent(&mut run_blockers, &node.id, profile, true);
+            let files = &profile.permissions.filesystem;
+            if !files.write && !files.delete {
+                run_blockers.push(json!({
+                    "code": "conflict_no_agent",
+                    "node_id": node.id,
+                    "agent_id": profile.id,
+                    "agent_name": profile.name,
+                    "provider": profile.model_policy.provider,
+                    "reason": "conflict_no_agent",
+                    "conflict_resolver": true,
+                    "explanation": "Conflict resolver agent must have write or delete filesystem permission.",
+                }));
+            }
+        }
+        let is_condition_agent = node.kind == NodeKind::Condition
+            && node.config.condition.mode == ConditionMode::AgentDecision
+            && node.profile_id.is_some();
+        let writes_text = crate::run::step_writes_text(node);
+        if node.kind != NodeKind::Agent && !is_condition_agent && !writes_text {
+            continue;
+        }
+        let Some(pid) = node.profile_id.as_deref() else {
+            continue;
+        };
+        let Some(profile) = agents.iter().find(|a| a.id == pid) else {
+            continue;
+        };
+        check_active_agent(&mut run_blockers, &node.id, profile, false);
+    }
+    (errors, warnings, run_blockers)
 }
 
 fn validate_workflow(ctx: &Context<'_>, args: &Value) -> Result<Value> {
     let input = parse_flow_input(args)?;
-    let agents = ctx.open_app_store()?.agents()?;
-    let (errors, warnings) = run_validation(&input, &agents);
+    let app = ctx.open_app_store()?;
+    let agents = app.agents()?;
+    let provider_list = app.providers().unwrap_or_default();
+    let policy = ctx
+        .open_project_store()
+        .ok()
+        .and_then(|proj| proj.tool_policy().ok());
+    let (errors, warnings, run_blockers) =
+        run_validation(&input, &agents, policy.as_ref(), &provider_list);
     Ok(json!({
         "valid": errors.is_empty(),
+        "runnable": errors.is_empty() && run_blockers.is_empty(),
         "errors": errors,
         "warnings": warnings,
+        "run_blockers": run_blockers,
     }))
 }
 
@@ -357,7 +459,13 @@ fn save_workflow(ctx: &Context<'_>, args: &Value) -> Result<Value> {
     let input = parse_flow_input(args)?;
     let app = ctx.open_app_store()?;
     let agents = app.agents()?;
-    let (errors, warnings) = run_validation(&input, &agents);
+    let provider_list = app.providers().unwrap_or_default();
+    let policy = ctx
+        .open_project_store()
+        .ok()
+        .and_then(|proj| proj.tool_policy().ok());
+    let (errors, warnings, run_blockers) =
+        run_validation(&input, &agents, policy.as_ref(), &provider_list);
     if !errors.is_empty() {
         return Err(Error::Validation("flow_invalid"));
     }
@@ -379,7 +487,9 @@ fn save_workflow(ctx: &Context<'_>, args: &Value) -> Result<Value> {
 
     Ok(json!({
         "workflow": saved,
+        "runnable": run_blockers.is_empty(),
         "warnings": warnings,
+        "run_blockers": run_blockers,
     }))
 }
 

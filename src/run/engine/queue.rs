@@ -106,7 +106,30 @@ impl Engine {
                     // Remove permanently invalid queued entry so it does not stall later entries.
                     let _ = self.store.remove_queued_run(&entry.id);
                     let _ = self.notices.send(Notice::QueueChanged);
-                    let _ = self.notices.send(Notice::BackgroundFailed(error));
+                    let notice = match self
+                        .app_db
+                        .as_deref()
+                        .and_then(|app_db| Store::open_app(app_db).ok())
+                    {
+                        Some(app_store) => crate::run::start_refusal_notice_with_stores(
+                            &self.store,
+                            &app_store,
+                            &entry.flow_id,
+                            Some(entry.flow_version),
+                            error,
+                            true,
+                            false,
+                        ),
+                        None => Notice::StartRefused {
+                            error,
+                            issue: None,
+                            flow_id: entry.flow_id.clone(),
+                            flow_name: None,
+                            background: true,
+                            claim: false,
+                        },
+                    };
+                    let _ = self.notices.send(notice);
                 }
             }
         }

@@ -50,7 +50,7 @@
   "agents.commit": "Commit",
   "agents.push": "Push",
   "agents.paths": "Allowed paths",
-  "agents.paths_hint": "Allowed paths (one glob per line)",
+  "agents.paths_hint": "Allowed paths (one glob per line; ** for workflows)",
   "agents.shell": "Shell",
   "agents.shell_run": "Run commands",
   "agents.git": "Git",

@@ -43,9 +43,15 @@ fn render_validation(
             cx,
         ));
     }
-    // Warnings alone stay folded; errors are always listed.
+    // Warnings alone stay folded, except run-start blockers which stay visible immediately.
     let errors = flow::has_errors(issues);
-    let open = errors || ed.warnings_open;
+    let has_run_blocker = issues.iter().any(|i| {
+        matches!(
+            i.code,
+            IssueCode::WillNotStart | IssueCode::PermissionNotEnforceable
+        )
+    });
+    let open = errors || has_run_blocker || ed.warnings_open;
     let count = issues.len().to_string();
     let title = if errors {
         loc.format("workflows.canvas.issues", &[("count", &count)])

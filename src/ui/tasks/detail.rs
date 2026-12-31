@@ -247,6 +247,9 @@ pub(super) fn render_detail_drawer(
             .into_any_element()
     };
 
+    let drawer_problem = app.projects[index].screens.tasks.problem.clone();
+    let r_dismiss_drawer = root.to_path_buf();
+
     div()
         .id("task-detail-backdrop")
         .absolute()
@@ -314,6 +317,32 @@ pub(super) fn render_detail_drawer(
                         .overflow_y_scrollbar()
                         .p(px(20.0))
                         .gap(px(16.0))
+                        .when_some(drawer_problem, |col, refusal| {
+                            col.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().min_w_0().child(theme::notice(
+                                        Tone::Danger,
+                                        refusal.text(locale),
+                                        cx,
+                                    )))
+                                    .child(
+                                        Button::new("task-drawer-dismiss-problem")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(locale.text("runs.dismiss").to_owned())
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                if let Some(i) = app.entry_index(&r_dismiss_drawer)
+                                                {
+                                                    app.projects[i].screens.tasks.problem = None;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            )
+                        })
                         .child(widgets::field(
                             locale.text("tasks.detail.status").to_owned(),
                             None,

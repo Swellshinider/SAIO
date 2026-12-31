@@ -36,7 +36,8 @@ fn every_issue_leads_to_the_tab_that_holds_its_field() {
             | C::InvalidCondition
             | C::InvalidNodeConfig
             | C::LoopNoTarget
-            | C::WillNotStart => Target::Step(Configure),
+            | C::WillNotStart
+            | C::PermissionNotEnforceable => Target::Step(Configure),
         };
         assert_eq!(
             issue_target(&issue(code, &[]), Some(&agent)),
@@ -44,6 +45,13 @@ fn every_issue_leads_to_the_tab_that_holds_its_field() {
             "{code:?}"
         );
     }
+    assert_eq!(
+        issue_target(
+            &issue(C::PermissionNotEnforceable, &[("conflict", "true")]),
+            Some(&agent)
+        ),
+        Target::Step(Execution)
+    );
 
     // A way back that is a branch of the step is fixed in the step.
     let mut check = FlowNode::new("step", NodeKind::Condition);

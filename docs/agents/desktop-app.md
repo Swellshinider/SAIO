@@ -149,10 +149,15 @@ permissions bound all guidance, and the order of precedence is in
 ### Inbox
 
 A cross-project feed aggregating pending run and thread approvals, unanswered agent questions,
-blocked run steps, and recent or archived threads and runs across all open
+blocked run steps, dismissible refused workflow start notices, and recent or archived threads
+and runs across all open
 workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`), a
 search input (matching titles, runs and message snippets), a project scope picker, inline
 **Restore** for archived conversations, and direct jump to each thread or run.
+
+Refused workflow starts also stay visible as a dismissible danger banner on the New conversation
+→ Workflow launcher, open conversations, Automations, and Tasks until dismissed or resolved,
+naming the step, agent, and permission field when a client cannot enforce a permission.
 
 The **All** filter also shows open tasks from the selected project scope. The search input
 filters their titles and descriptions. Selecting a task opens New conversation with its content

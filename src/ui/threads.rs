@@ -190,8 +190,8 @@ pub struct State {
     confirm_delete: Option<DeleteTarget>,
     /// Whether deleting the open Worktree conversation also deletes its branch.
     delete_branch: bool,
-    /// Dismissible error key from the thread supervisor or runner.
-    problem: Option<String>,
+    /// Dismissible error or start refusal from the thread supervisor or runner.
+    problem: Option<runs::Refusal>,
     /// Collapsible disclosure state for reasoning, tool calls, diffs, and inline run previews.
     pub(crate) folds: HashMap<String, bool>,
     tool_output_scrolls: HashMap<String, ScrollHandle>,
@@ -716,7 +716,25 @@ impl State {
     }
 
     pub fn problem(&mut self, code: &str) {
-        self.problem = Some(format!("error.{code}"));
+        self.problem = Some(runs::Refusal::for_error(code));
+    }
+
+    pub fn refusal(&mut self, refusal: runs::Refusal) {
+        self.problem = Some(refusal);
+    }
+
+    #[cfg(test)]
+    pub fn problem_refusal(&self) -> Option<&runs::Refusal> {
+        self.problem.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn select_workflow_mode(&mut self, flow_id: &str) {
+        self.selected = None;
+        self.selected_task = None;
+        self.selected_flow = Some(flow_id.to_owned());
+        self.composer_mode = ComposerMode::Workflow;
+        self.prompt_input = None;
     }
 
     #[cfg(test)]

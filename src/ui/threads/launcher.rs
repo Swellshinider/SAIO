@@ -106,6 +106,8 @@ pub(super) fn render_new_thread_launcher(
         ComposerMode::Chat => render_chat_launcher_composer(app, index, cx),
         ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
     };
+    let problem = app.projects[index].screens.threads.problem.clone();
+    let r_dismiss = root.clone();
 
     v_flex()
         .debug_selector(|| "new-conversation-screen".into())
@@ -143,6 +145,32 @@ pub(super) fn render_new_thread_launcher(
                         )
                         .child(mode_switch),
                 )
+                .when_some(problem, |col, refusal| {
+                    col.child(
+                        h_flex()
+                            .debug_selector(|| "launcher-problem-banner".into())
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w_0().child(theme::notice(
+                                Tone::Danger,
+                                refusal.text(locale),
+                                cx,
+                            )))
+                            .child(
+                                Button::new("launcher-dismiss-problem")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(locale.text("runs.dismiss").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_dismiss) {
+                                            app.projects[i].screens.threads.problem = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                })
                 .child(composer_card),
         )
         .into_any_element()

@@ -138,6 +138,11 @@ pub(super) fn issue_target(issue: &FlowIssue, node: Option<&FlowNode>) -> Target
             ) => Execution,
             _ => Configure,
         }),
+        IssueCode::PermissionNotEnforceable => step(if param(issue, "conflict") == Some("true") {
+            Execution
+        } else {
+            Configure
+        }),
         IssueCode::PerItemWithoutFanout
         | IssueCode::InvalidSpawn
         | IssueCode::InvalidCondition

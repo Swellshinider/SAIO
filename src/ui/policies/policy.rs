@@ -573,7 +573,9 @@ pub(super) fn render_policy_section(
                     };
                     save_policy(edit, &mut ctx);
                     if edit.error.is_none() {
+                        let saved = edit.saved.clone();
                         screens.policies.policy_inputs = None;
+                        app.projects[i].set_cached_tool_policy(saved);
                     }
                 }
                 cx.notify();

@@ -610,11 +610,19 @@ pub enum Notice {
     /// The persistent run queue changed (enqueued, cancelled, drained or paused).
     QueueChanged,
     Failed(Error),
+    /// A run start was refused with structured context (e.g. which step, agent and permission
+    /// field prevented execution).
+    StartRefused {
+        error: Error,
+        issue: Option<agent::PermissionIssue>,
+        flow_id: String,
+        flow_name: Option<String>,
+        background: bool,
+        claim: bool,
+    },
     /// A failure of work nobody is waiting on (a trigger, the queue, the engine's own
     /// progress), so a pending start of the operator's keeps its place.
     BackgroundFailed(Error),
-    /// A `RunTaskSource::Claim` start was refused, so the picker's task has no run.
-    ClaimRefused(Error),
 }
 
 pub enum Msg {
@@ -829,8 +837,8 @@ impl Runner {
 
     /// Starts a run of `flow_id` on `task` without blocking the caller: `prepare`
     /// waits on Git, so it runs on its own thread with its own connection. A run it
-    /// makes is begun, and a refusal arrives as `Notice::Failed` with the code
-    /// (`Notice::ClaimRefused` for a `RunTaskSource::Claim`). Only one
+    /// makes is begun, and a refusal arrives as `Notice::StartRefused` (`claim: true`
+    /// for a `RunTaskSource::Claim`). Only one
     /// start prepares at a time, and a second is refused with `run_active`. A start that
     /// panics reports `invalid_state`, and one that finishes while the runner is being
     /// dropped leaves its run `interrupted` instead of beginning it.
@@ -920,11 +928,9 @@ impl Runner {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    let _ = notices.send(if claim {
-                        Notice::ClaimRefused(error)
-                    } else {
-                        Notice::Failed(error)
-                    });
+                    let _ = notices.send(start_refusal_notice(
+                        &database, &app_db, &flow_id, None, error, false, claim,
+                    ));
                 }
             }
         });
@@ -951,6 +957,8 @@ impl Runner {
             &req.task,
             RunTaskSource::None { trigger, .. } if trigger.kind != RunTriggerKind::Manual
         );
+        let flow_id_for_err = req.flow_id.clone();
+        let flow_ver_for_err = req.flow_version;
         let handle = std::thread::spawn(move || {
             struct Dec(Arc<AtomicUsize>);
             impl Drop for Dec {
@@ -1017,11 +1025,15 @@ impl Runner {
                 Ok(None) => {}
                 Err(error) if triggered && error.code() == "task_required" => {}
                 Err(error) => {
-                    let _ = notices.send(if triggered {
-                        Notice::BackgroundFailed(error)
-                    } else {
-                        Notice::Failed(error)
-                    });
+                    let _ = notices.send(start_refusal_notice(
+                        &database,
+                        &app_db,
+                        &flow_id_for_err,
+                        flow_ver_for_err,
+                        error,
+                        triggered,
+                        false,
+                    ));
                 }
             }
         });
@@ -1089,6 +1101,95 @@ impl Drop for Runner {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Builds a `Notice::StartRefused` for any run-start refusal, enriching permission/tool/provider
+/// refusals with the exact matching step, agent, and field details.
+pub(in crate::run) fn start_refusal_notice_with_stores(
+    store: &Store,
+    app_store: &Store,
+    flow_id: &str,
+    flow_version: Option<u32>,
+    error: Error,
+    background: bool,
+    claim: bool,
+) -> Notice {
+    let code = error.code();
+    let reason_matches_error = |reason: &str| match code {
+        "node_not_runnable" => matches!(reason, "model_invalid" | "review_report_required"),
+        "provider_not_runnable" => reason == "provider_not_runnable",
+        c if c.starts_with("tool_") => reason == c,
+        "permission_not_enforceable" => {
+            !matches!(
+                reason,
+                "model_invalid" | "review_report_required" | "provider_not_runnable"
+            ) && !reason.starts_with("tool_")
+        }
+        _ => false,
+    };
+    let wants_permission_detail = code == "permission_not_enforceable"
+        || code == "node_not_runnable"
+        || code == "provider_not_runnable"
+        || code.starts_with("tool_");
+    let mut flow_name = None;
+    let mut matched_issue = None;
+    if let Ok((flow, agents)) = app_store.snapshot(|app| {
+        let flow = match flow_version {
+            Some(version) => app.flow_at_version(flow_id, version)?,
+            None => store.resolve_project_flow(app, flow_id)?,
+        };
+        Ok((flow, app.agents()?))
+    }) {
+        flow_name = Some(flow.name.clone());
+        if wants_permission_detail && let Ok(policy) = store.tool_policy() {
+            // `prepare_or_enqueue` rejects disabled agents before permission checks, so match
+            // only enabled agents here to avoid misattributing an unrelated disabled step.
+            let enabled_agents: Vec<AgentProfile> =
+                agents.into_iter().filter(|a| a.enabled).collect();
+            matched_issue =
+                agent::check_flow_permissions(&flow.nodes, &enabled_agents, Some(&policy))
+                    .into_iter()
+                    .find(|issue| reason_matches_error(issue.reason));
+        }
+    }
+    Notice::StartRefused {
+        error,
+        issue: matched_issue,
+        flow_id: flow_id.to_owned(),
+        flow_name,
+        background,
+        claim,
+    }
+}
+
+fn start_refusal_notice(
+    database: &Path,
+    app_db: &Path,
+    flow_id: &str,
+    flow_version: Option<u32>,
+    error: Error,
+    background: bool,
+    claim: bool,
+) -> Notice {
+    if let (Ok(store), Ok(app_store)) = (Store::open(database), Store::open_app(app_db)) {
+        return start_refusal_notice_with_stores(
+            &store,
+            &app_store,
+            flow_id,
+            flow_version,
+            error,
+            background,
+            claim,
+        );
+    }
+    Notice::StartRefused {
+        error,
+        issue: None,
+        flow_id: flow_id.to_owned(),
+        flow_name: None,
+        background,
+        claim,
     }
 }
 

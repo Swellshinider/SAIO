@@ -233,6 +233,7 @@ fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
                 format!("{head} · {preview}")
             }
         }
+        AttentionKind::RunStartFailed { refusal, .. } => refusal.text(locale),
     }
 }
 
@@ -627,6 +628,7 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
 
     if show_attention {
         let warn = theme::tone_colors(Tone::Warning, cx);
+        let danger = theme::tone_colors(Tone::Danger, cx);
         let mut list = v_flex().w_full().gap(px(8.0));
         for (idx, item) in attention.iter().enumerate() {
             let root = item.project_root.clone();
@@ -635,89 +637,114 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
                 AttentionKind::ThreadApproval { thread_id, .. } => Some(thread_id.clone()),
                 _ => None,
             };
+            let start_err_id = match &item.kind {
+                AttentionKind::RunStartFailed { id, .. } => Some(*id),
+                _ => None,
+            };
+            let is_error = start_err_id.is_some();
+            let dot_tone = if is_error {
+                Tone::Danger
+            } else {
+                Tone::Warning
+            };
+            let border_color = if is_error { danger.border } else { warn.border };
             let reason = attention_summary(locale, &item.kind);
-            list = list.child(
-                h_flex()
-                    .id(("inbox-attention", idx))
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .rounded(px(theme::CARD_RADIUS))
-                    .bg(s.surface)
-                    .border_1()
-                    .border_color(warn.border)
-                    .hover(|st| st.bg(s.hover))
-                    .cursor_pointer()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
+            let root_for_dismiss = root.clone();
+            let trailing: AnyElement = if let Some(err_id) = start_err_id {
+                Button::new(("inbox-dismiss-start-err", err_id as usize))
+                    .ghost()
+                    .xsmall()
+                    .label(locale.text("runs.dismiss").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(tid) = thread_target.clone() {
-                            app.open_thread(root.clone(), tid, cx);
-                        } else {
-                            app.open_run(root.clone(), run_id.clone(), cx);
+                        if let Some(i) = app.entry_index(&root_for_dismiss) {
+                            app.projects[i].dismiss_start_error(err_id);
+                            app.projects[i].refresh_summary(app.locale);
+                            app.inbox.invalidate_cache();
+                            cx.notify();
                         }
                     }))
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(6.0))
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_start()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .pt(px(5.0))
-                                    .child(theme::status_dot(Tone::Warning, cx)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(4.0))
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(s.text)
-                                                    .truncate()
-                                                    .child(item.task_title.clone()),
-                                            )
-                                            .child(theme::chip(item.project_name.clone(), cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(s.secondary)
-                                            .truncate()
-                                            .child(reason),
-                                    ),
-                            ),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(warn.fg)
+                            .child(locale.text("nav.inbox.review").to_owned()),
                     )
                     .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(warn.fg)
-                                    .child(locale.text("nav.inbox.review").to_owned()),
-                            )
-                            .child(
-                                Icon::new(theme::icon::CHEVRON_RIGHT)
-                                    .xsmall()
-                                    .text_color(s.muted),
-                            ),
-                    ),
-            );
+                        Icon::new(theme::icon::CHEVRON_RIGHT)
+                            .xsmall()
+                            .text_color(s.muted),
+                    )
+                    .into_any_element()
+            };
+            let row = h_flex()
+                .id(("inbox-attention", idx))
+                .w_full()
+                .px(px(16.0))
+                .py(px(12.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(border_color)
+                .when(!is_error, |el| {
+                    el.hover(|st| st.bg(s.hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(tid) = thread_target.clone() {
+                                app.open_thread(root.clone(), tid, cx);
+                            } else {
+                                app.open_run(root.clone(), run_id.clone(), cx);
+                            }
+                        }))
+                })
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start()
+                        .gap(px(12.0))
+                        .child(div().pt(px(5.0)).child(theme::status_dot(dot_tone, cx)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(s.text)
+                                                .truncate()
+                                                .child(item.task_title.clone()),
+                                        )
+                                        .child(theme::chip(item.project_name.clone(), cx)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if is_error { danger.fg } else { s.secondary })
+                                        .when(!is_error, |d| d.truncate())
+                                        .child(reason),
+                                ),
+                        ),
+                )
+                .child(trailing);
+            list = list.child(row);
         }
 
         content = content.child(

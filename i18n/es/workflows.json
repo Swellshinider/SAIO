@@ -288,6 +288,7 @@
   "workflows.catalog.empty": "No hay pasos coincidentes.",
   "flow.issue.invalid_node_config": "Este paso está incompleto.",
   "flow.issue.will_not_start": "La ejecución no se iniciaría. {rule}",
+  "flow.issue.permission_not_enforceable": "La ejecución no se iniciaría en el paso {node} ({agent}): el cliente {provider} no puede hacer cumplir {reason}.",
   "flow.issue.loop_no_target": "Conecta \"Para cada elemento\" con el primer paso que se repite. Sin eso, el bucle no repite nada.",
   "flow.issue.loop_nested": "Un bucle no puede estar dentro del bucle {loop}. Conecta este a \"Después\" de {loop}.",
   "flow.issue.loop_shared": "Este paso sigue a la vez a \"Para cada elemento\" y a \"Después\" de {loop}. Deja solo una de las conexiones.",
