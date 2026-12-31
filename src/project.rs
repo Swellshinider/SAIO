@@ -42,17 +42,45 @@ pub fn is_initialized(root: &Path) -> bool {
     db_path(root).is_file()
 }
 
-/// Resolves `path` to an existing directory, without the Windows `\\?\` prefix.
+/// Strips a Windows verbatim path prefix (`\\?\X:\...` -> `X:\...`,
+/// `\\?\UNC\server\share...` -> `\\server\share...`). Leaves other paths untouched.
+pub fn strip_windows_verbatim_str(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let Some(rest) = text.strip_prefix(r"\\?\") else {
+        return Cow::Borrowed(text);
+    };
+    let bytes = rest.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') {
+        return Cow::Borrowed(rest);
+    }
+    if bytes
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"UNC\"))
+    {
+        let tail = &rest[4..];
+        if !tail.is_empty() && !tail.starts_with(['\\', '.', '?']) {
+            return Cow::Owned(format!(r"\\{tail}"));
+        }
+    }
+    Cow::Borrowed(text)
+}
+
+/// Strips a Windows verbatim path prefix (`\\?\X:\...` or `\\?\UNC\...`) from `path`.
+pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match strip_windows_verbatim_str(&text) {
+        std::borrow::Cow::Borrowed(s) if s.len() == text.len() => path.to_path_buf(),
+        stripped => PathBuf::from(stripped.into_owned()),
+    }
+}
+
+/// Resolves `path` to an existing directory, without the Windows `\\?\` or `\\?\UNC\` prefix.
 pub fn canonical(path: &Path) -> Result<PathBuf> {
     let resolved = fs::canonicalize(path).map_err(|_| Error::Validation("path_invalid"))?;
     if !resolved.is_dir() {
         return Err(Error::Validation("path_invalid"));
     }
-    let text = resolved.to_string_lossy();
-    Ok(match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => resolved,
-    })
+    Ok(strip_windows_verbatim(&resolved))
 }
 
 fn acquire_lock(root: &Path) -> Result<File> {

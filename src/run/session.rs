@@ -27,8 +27,8 @@ pub use gate::{EffectDecision, evaluate_effect};
 pub(crate) use paths::check_file_path;
 pub(crate) use paths::{
     MAX_ATTACHMENT_PATH_CHARS, check_read_attachment_lexical, clean_absolute_lexical,
-    has_protected_segment, has_unsafe_path_char, is_allowed_path, is_denied_path_clean,
-    is_link_meta, normal_workdir_slash, open_read_attachment,
+    clean_unc_lexical, has_protected_segment, has_unsafe_path_char, is_allowed_path,
+    is_denied_path_clean, is_link_meta, normal_workdir_slash, open_read_attachment,
 };
 use sanitize::is_format_char;
 pub use sanitize::{StreamRedactor, default_redactor, sanitize_line, sanitize_multiline};

@@ -13,16 +13,27 @@ pub(crate) fn check_file_path(
         return Err("outside_workspace");
     }
 
-    // Reject UNC paths (`\\server\share` or `//server/share`) and Windows drive-relative paths (`C:foo`).
+    // Reject Windows device paths (`\\?\`, `\\.\`), drive-relative paths (`C:foo`), and any UNC
+    // path unless the workspace itself is a UNC share and the path stays strictly inside it.
     let slashed = trimmed.replace('\\', "/");
-    if slashed.starts_with("//") {
+    let work_slash = normal_workdir_slash(workdir);
+    let is_unc_in_workdir = if slashed.starts_with("//") {
         // Still check denied_paths on collapsed form so `//etc/passwd` reports denied_path.
         let collapsed = clean_abs_unix(&slashed);
         if is_denied_path_clean(&collapsed, &policy.denied_paths) {
             return Err("denied_path");
         }
-        return Err("outside_workspace");
-    }
+        if clean_unc_lexical(&work_slash).is_some()
+            && !has_parent_traversal(&slashed)
+            && clean_unc_lexical(&slashed).is_some()
+        {
+            true
+        } else {
+            return Err("outside_workspace");
+        }
+    } else {
+        false
+    };
     let bytes = slashed.as_bytes();
     let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
     if has_drive && bytes.get(2) != Some(&b'/') {
@@ -30,7 +41,7 @@ pub(crate) fn check_file_path(
         return Err("outside_workspace");
     }
 
-    let is_abs = slashed.starts_with('/') || has_drive;
+    let is_abs = is_unc_in_workdir || slashed.starts_with('/') || has_drive;
     let rel_clean = if is_abs {
         let abs_clean = clean_absolute_lexical(&slashed);
         if is_denied_path_clean(&abs_clean, &policy.denied_paths) {
@@ -39,7 +50,7 @@ pub(crate) fn check_file_path(
         if has_parent_traversal(&slashed) {
             return Err("outside_workspace");
         }
-        let work_clean = clean_absolute_lexical(&normal_workdir_slash(workdir));
+        let work_clean = clean_absolute_lexical(&work_slash);
         // A worktree lives under `.saio/`, so only the part below the workdir can be protected.
         match strip_workdir_prefix(&abs_clean, &work_clean) {
             Some(rel) => rel,
@@ -345,7 +356,61 @@ fn clean_abs_unix(slashed: &str) -> String {
     format!("/{}", stack.join("/"))
 }
 
+pub(crate) fn clean_unc_lexical(slashed: &str) -> Option<String> {
+    let rest = slashed.strip_prefix("//")?;
+    if rest.starts_with(['/', '?', '.']) {
+        return None;
+    }
+    let mut parts = rest.split('/');
+    let server = parts.next()?;
+    let share = parts.next()?;
+    let valid_root_part = |seg: &str| {
+        !seg.is_empty()
+            && clean_segment(seg) == seg
+            && !matches!(seg, "." | "?" | "..")
+            && !seg.contains(':')
+            && !seg.chars().any(char::is_whitespace)
+    };
+    if !valid_root_part(server) || !valid_root_part(share) {
+        return None;
+    }
+    let mut stack: Vec<String> = Vec::new();
+    for raw_seg in parts {
+        if raw_seg.is_empty() || raw_seg == "." {
+            continue;
+        }
+        if raw_seg == ".." {
+            stack.pop();
+            continue;
+        }
+        let cleaned = clean_segment(raw_seg);
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+            return None;
+        }
+        stack.push(if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned.to_owned()
+        });
+    }
+    let (server, share) = if cfg!(windows) {
+        (server.to_ascii_lowercase(), share.to_ascii_lowercase())
+    } else {
+        (server.to_owned(), share.to_owned())
+    };
+    if stack.is_empty() {
+        Some(format!("//{server}/{share}"))
+    } else {
+        Some(format!("//{server}/{share}/{}", stack.join("/")))
+    }
+}
+
 pub(crate) fn clean_absolute_lexical(slashed: &str) -> String {
+    if slashed.starts_with("//")
+        && let Some(unc) = clean_unc_lexical(slashed)
+    {
+        return unc;
+    }
     let bytes = slashed.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         let drive = (bytes[0] as char).to_ascii_lowercase();

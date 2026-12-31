@@ -9,9 +9,12 @@ impl Git {
     }
 
     pub fn with_hooks(root: &Path, hooks: PathBuf) -> Self {
+        let root = crate::project::strip_windows_verbatim(root);
+        let hooks = crate::project::strip_windows_verbatim(&hooks);
+        let root_key = normal(&root);
         Self {
-            root: root.to_path_buf(),
-            root_key: normal(root),
+            root,
+            root_key,
             hooks,
             path: None,
             env: Vec::new(),

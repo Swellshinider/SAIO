@@ -624,3 +624,63 @@ fn a_lock_dropped_a_moment_later_is_still_acquired_and_a_held_one_is_refused() {
     assert!(acquire_lock(&dir.0).is_ok());
     release.join().unwrap();
 }
+
+#[test]
+fn windows_verbatim_prefixes_including_unc_are_stripped() {
+    assert_eq!(strip_windows_verbatim_str(r"\\?\B:\Projeto"), r"B:\Projeto");
+    assert_eq!(
+        strip_windows_verbatim_str(r"\\?\UNC\SERVIDOR\pasta\Projeto"),
+        r"\\SERVIDOR\pasta\Projeto"
+    );
+    assert_eq!(
+        strip_windows_verbatim_str(r"\\?\unc\server\share\sub"),
+        r"\\server\share\sub"
+    );
+    // Non-drive, non-UNC verbatim paths (such as volume GUIDs) stay intact.
+    assert_eq!(
+        strip_windows_verbatim_str(r"\\?\Volume{1234}\foo"),
+        r"\\?\Volume{1234}\foo"
+    );
+    // Multi-byte UTF-8 and device/empty UNC tails never panic or become device paths.
+    assert_eq!(strip_windows_verbatim_str(r"\\?\aéé"), r"\\?\aéé");
+    assert_eq!(strip_windows_verbatim_str(r"\\?\UNC\"), r"\\?\UNC\");
+    assert_eq!(
+        strip_windows_verbatim_str(r"\\?\UNC\.\PhysicalDrive0"),
+        r"\\?\UNC\.\PhysicalDrive0"
+    );
+    assert_eq!(strip_windows_verbatim_str(r"\\?\UNC\?"), r"\\?\UNC\?");
+    assert_eq!(strip_windows_verbatim_str(r"\\?\1:\foo"), r"\\?\1:\foo");
+    assert_eq!(
+        strip_windows_verbatim_str(r"\\SERVIDOR\pasta\Projeto"),
+        r"\\SERVIDOR\pasta\Projeto"
+    );
+    assert_eq!(
+        strip_windows_verbatim_str("/home/user/repo"),
+        "/home/user/repo"
+    );
+
+    // Legacy recent.json entries saved with \\?\UNC\ migrate on load without duplicates.
+    let dir = Scratch::new("unc-registry");
+    let file = dir.0.join("recent.json");
+    let raw = serde_json::json!({
+        "locale": null,
+        "projects": [
+            {"path": r"\\?\UNC\SRV\share\App", "name": "App", "last_opened": "2026-01-01T00:00:00Z"},
+            {"path": r"\\SRV\share\App", "name": "App", "last_opened": "2026-01-01T00:00:00Z"}
+        ],
+        "open_projects": [r"\\?\UNC\SRV\share\App", r"\\SRV\share\App"],
+        "selected_project": r"\\?\UNC\SRV\share\App"
+    });
+    fs::write(&file, raw.to_string()).unwrap();
+    let loaded = Registry::load_from(&file);
+    assert_eq!(loaded.projects.len(), 1);
+    assert_eq!(loaded.projects[0].path, r"\\SRV\share\App");
+    assert_eq!(
+        loaded.open_projects,
+        vec![PathBuf::from(r"\\SRV\share\App")]
+    );
+    assert_eq!(
+        loaded.selected_project,
+        Some(PathBuf::from(r"\\SRV\share\App"))
+    );
+}

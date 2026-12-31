@@ -309,6 +309,31 @@ impl Registry {
             .and_then(|text| serde_json::from_str::<Self>(&text).ok())
             .map(|mut registry| {
                 registry.zoom = snap_zoom(registry.zoom);
+                // Normalize any legacy `\\?\UNC\...` or `\\?\X:\...` entries saved by earlier versions.
+                for recent in &mut registry.projects {
+                    recent.path = super::strip_windows_verbatim_str(&recent.path).into_owned();
+                }
+                let mut deduped_recent = Vec::with_capacity(registry.projects.len());
+                for recent in registry.projects {
+                    if !deduped_recent
+                        .iter()
+                        .any(|r: &Recent| r.path == recent.path)
+                    {
+                        deduped_recent.push(recent);
+                    }
+                }
+                registry.projects = deduped_recent;
+                let mut deduped_open = Vec::with_capacity(registry.open_projects.len());
+                for open in registry.open_projects {
+                    let norm = super::strip_windows_verbatim(&open);
+                    if !deduped_open.contains(&norm) {
+                        deduped_open.push(norm);
+                    }
+                }
+                registry.open_projects = deduped_open;
+                registry.selected_project = registry
+                    .selected_project
+                    .map(|p| super::strip_windows_verbatim(&p));
                 registry
             })
             .unwrap_or_default()
