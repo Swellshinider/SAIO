@@ -781,3 +781,154 @@ fn symlink_config_dir_or_recent_json_is_refused() {
         assert!(is_err, "symlinked recent.json must be refused");
     }
 }
+
+#[test]
+fn config_mcp_reports_permission_enforceability_blockers_on_agent_workflow_and_policy() {
+    let (_s, cfg, root) = setup("cfg-mcp-perms");
+
+    // Workflow schema documents agent permission constraints.
+    let (schema_val, err) = call_tool(&cfg, &root, "saio_get_workflow_schema", json!({}));
+    assert!(!err);
+    assert!(schema_val["agent_permission_constraints"]["allowed_paths"].is_string());
+    assert!(schema_val["agent_permission_constraints"]["denied_paths"].is_string());
+
+    // Saving an agent with restricted allowed_paths returns workflow_warnings.
+    let (agent_val, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "name": "Lead Scraper",
+            "role": "worker",
+            "provider": "claude-code",
+            "model": "sonnet",
+            "permissions": {
+                "filesystem": {
+                    "read": true,
+                    "write": true,
+                    "delete": false,
+                    "allowed_paths": ["leads/**"]
+                },
+                "shell_execute": false,
+                "guarded_shell": false,
+                "load_user_config": false,
+                "writable_roots": [],
+                "git": { "read": false, "commit": false, "push": false, "pull_request": false },
+                "network": "unrestricted",
+                "secrets": "none",
+                "can_ask": false
+            }
+        }),
+    );
+    assert!(!err, "{agent_val}");
+    let agent_id = agent_val["id"].as_str().unwrap().to_owned();
+    let warnings = agent_val["workflow_warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{agent_val}");
+    assert_eq!(warnings[0]["reason"], "allowed_paths");
+
+    // Validating a workflow using that agent marks runnable=false and lists the exact blocker.
+    let wf = json!({
+        "name": "Lead flow",
+        "nodes": [{ "id": "scrape", "kind": "agent", "profile_id": agent_id }]
+    });
+    let (val, err) = call_tool(&cfg, &root, "saio_validate_workflow", wf.clone());
+    assert!(!err, "{val}");
+    assert_eq!(val["valid"], true);
+    assert_eq!(val["runnable"], false);
+    let blockers = val["run_blockers"].as_array().unwrap();
+    assert!(
+        blockers.iter().any(|b| b["node_id"] == "scrape"
+            && b["agent_name"] == "Lead Scraper"
+            && b["reason"] == "allowed_paths"),
+        "{blockers:?}"
+    );
+
+    // Clearing allowed_paths to ["**"] with factory denied_paths + unrestricted network clears the blocker on Claude Code!
+    let (fixed, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_save_agent",
+        json!({
+            "id": agent_id,
+            "permissions": {
+                "filesystem": {
+                    "read": true,
+                    "write": true,
+                    "delete": false,
+                    "allowed_paths": ["**"]
+                },
+                "shell_execute": false,
+                "guarded_shell": false,
+                "load_user_config": false,
+                "writable_roots": [],
+                "git": { "read": false, "commit": false, "push": false, "pull_request": false },
+                "network": "unrestricted",
+                "secrets": "none",
+                "can_ask": false
+            }
+        }),
+    );
+    assert!(!err, "{fixed}");
+    assert!(fixed.get("workflow_warnings").is_none(), "{fixed}");
+
+    let (saved_wf, err) = call_tool(&cfg, &root, "saio_save_workflow", wf);
+    assert!(!err, "{saved_wf}");
+
+    // Updating project tool policy to an unenforceable network mode reports workflow_run_blockers.
+    let (pol, err) = call_tool(
+        &cfg,
+        &root,
+        "saio_update_tool_policy",
+        json!({"network_mode": "allowlist"}),
+    );
+    assert!(!err, "{pol}");
+    let pol_blockers = pol["workflow_run_blockers"].as_array().unwrap();
+    assert!(
+        pol_blockers
+            .iter()
+            .any(|b| b["node_id"] == "scrape" && b["reason"] == "network_hosts"),
+        "{pol_blockers:?}"
+    );
+}
+
+#[test]
+fn every_permission_reason_has_dedicated_mcp_explanation_and_will_not_start_blocks_runnable() {
+    for reason in crate::run::agent::ALL_PERMISSION_REASONS {
+        let explanation = super::schema::permission_reason_explanation(reason, "codex");
+        assert!(
+            !explanation.starts_with("Client cannot enforce permission ("),
+            "missing dedicated explanation for {reason}: {explanation}"
+        );
+    }
+
+    // A dynamic::check WillNotStart refusal must set runnable=false in saio_validate_workflow.
+    let (_s, cfg, root) = setup("cfg-mcp-will-not-start");
+    let (agents, _) = call_tool(&cfg, &root, "saio_list_agents", json!({}));
+    let builder_id = agents["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["role"] == "worker")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unwired = json!({
+        "name": "Unwired Fanout",
+        "nodes": [
+            { "id": "work", "kind": "agent", "profile_id": builder_id },
+            { "id": "split", "kind": "dynamic_fanout", "depends_on": ["work"] }
+        ]
+    });
+    let (val, err) = call_tool(&cfg, &root, "saio_validate_workflow", unwired);
+    assert!(!err, "{val}");
+    assert_eq!(val["runnable"], false, "{val}");
+    assert!(
+        val["run_blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["code"] == "will_not_start"),
+        "{val}"
+    );
+}

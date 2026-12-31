@@ -142,6 +142,7 @@ pub(super) struct Editing {
 /// What the editor derives from the form for every frame.
 struct Checked {
     key: (u64, u64),
+    policy_key: Option<(std::path::PathBuf, u64)>,
     input: FlowInput,
     issues: Rc<Vec<FlowIssue>>,
     ids_valid: bool,
@@ -208,14 +209,24 @@ impl Editing {
         )
     }
 
-    /// The validation of the form against `agents`, redone only when either changed.
-    fn checked(&mut self, agents: &[AgentProfile]) -> &Checked {
+    /// The validation of the form against `agents` and `policy`, redone only when any changed.
+    fn checked(
+        &mut self,
+        agents: &[AgentProfile],
+        policy: Option<&crate::model::ToolPolicy>,
+        policy_key: Option<(std::path::PathBuf, u64)>,
+    ) -> &Checked {
         let key = (self.form.edits(), self.agents_gen);
-        if self.checked.as_ref().is_none_or(|c| c.key != key) {
+        if self
+            .checked
+            .as_ref()
+            .is_none_or(|c| c.key != key || c.policy_key != policy_key)
+        {
             let input = self.form.to_input();
             self.checked = Some(Checked {
                 key,
-                issues: Rc::new(flow::validate(&input, agents)),
+                policy_key,
+                issues: Rc::new(flow::validate_with_policy(&input, agents, policy)),
                 ids_valid: self.form.ids_valid(),
                 input_dirty: input != self.baseline,
                 input,
@@ -400,6 +411,27 @@ fn duplicate(def: &WorkflowDefinition, loc: Locale) -> Editing {
 }
 
 pub(super) fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
+    if issue.code == IssueCode::PermissionNotEnforceable
+        && let Some((_, reason)) = issue.params.iter().find(|(name, _)| *name == "reason")
+    {
+        let node = issue.node_id.as_deref().unwrap_or_default();
+        let agent = issue
+            .params
+            .iter()
+            .find(|(name, _)| *name == "agent")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        let provider = issue
+            .params
+            .iter()
+            .find(|(name, _)| *name == "provider")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        return loc.format(
+            &format!("runs.refusal.permission.{reason}"),
+            &[("node", node), ("agent", agent), ("provider", provider)],
+        );
+    }
     if issue.params.iter().any(|(name, _)| *name == "writer") {
         return loc.text("flow.issue.no_writer").to_owned();
     }

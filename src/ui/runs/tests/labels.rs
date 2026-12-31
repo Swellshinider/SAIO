@@ -82,10 +82,13 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "denied_paths",
         "git_push",
         "git_read",
+        "model_invalid",
         "network_hosts",
         "no_read",
         "no_tools",
+        "provider_not_runnable",
         "result",
+        "review_report_required",
         "secrets",
         "shell_network",
         "shell_paths",
@@ -336,4 +339,23 @@ fn the_step_for_the_log_follows_what_needs_attention() {
     assert_eq!(default_node(&run).as_deref(), Some("b"));
     run.nodes[0].status = NodeStatus::Running;
     assert_eq!(default_node(&run).as_deref(), Some("a"));
+}
+
+#[test]
+fn every_permission_refusal_reason_has_a_label_in_every_language() {
+    for locale in Locale::ALL {
+        for reason in crate::run::agent::ALL_PERMISSION_REASONS {
+            let key = format!("runs.refusal.permission.{reason}");
+            let text = locale.format(
+                &key,
+                &[("node", "s1"), ("agent", "Builder"), ("provider", "codex")],
+            );
+            assert_ne!(text, key, "{key} in {}", locale.code());
+            assert!(text.contains("s1"), "{key} should name the step: {text}");
+            assert!(
+                text.contains("Builder"),
+                "{key} should name the agent: {text}"
+            );
+        }
+    }
 }

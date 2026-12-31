@@ -140,8 +140,8 @@ fn only_a_refused_claim_is_reported_as_one() {
         crate::run::fake::wait("a refusal", || {
             for notice in runner.notices() {
                 match notice {
-                    Notice::ClaimRefused(error) => seen = Some((true, error.code())),
                     Notice::Failed(error) => seen = Some((false, error.code())),
+                    Notice::StartRefused { error, claim, .. } => seen = Some((claim, error.code())),
                     _ => {}
                 }
             }
@@ -203,7 +203,7 @@ fn a_trigger_on_a_picker_workflow_is_refused_when_saved_and_starts_nothing() {
     let mut codes = Vec::new();
     crate::run::fake::wait("a refusal", || {
         for notice in runner.notices() {
-            if let Notice::Failed(error) = notice {
+            if let Notice::Failed(error) | Notice::StartRefused { error, .. } = notice {
                 codes.push(error.code());
             }
         }

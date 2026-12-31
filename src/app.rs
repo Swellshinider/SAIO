@@ -276,6 +276,15 @@ pub(crate) struct SidebarRun {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StartErrorRecord {
+    pub id: u64,
+    pub flow_id: String,
+    pub flow_name: String,
+    pub refusal: ui::runs::Refusal,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttentionKind {
     Approval {
         action: ApprovalAction,
@@ -291,6 +300,10 @@ pub(crate) enum AttentionKind {
     ThreadApproval {
         thread_id: String,
         preview: String,
+    },
+    RunStartFailed {
+        id: u64,
+        refusal: ui::runs::Refusal,
     },
 }
 
@@ -429,6 +442,13 @@ pub(crate) struct ProjectEntry {
     pub sidebar_runs_limit: usize,
     /// Cached pending approvals and agent questions for Inbox.
     pub attention_items: Vec<AttentionItem>,
+    /// Recent refused workflow run starts kept visible in Inbox until dismissed or resolved.
+    pub start_errors: Vec<StartErrorRecord>,
+    pub next_start_error_id: u64,
+    /// Cached project `ToolPolicy` and revision counter so workflow validation never queries
+    /// SQLite per frame.
+    pub cached_tool_policy: Option<crate::model::ToolPolicy>,
+    pub policy_gen: u64,
     /// The previous pass saw preparation, a queued resume, or a thread turn admitting.
     admitting: bool,
     /// The runner and thread supervisor wake the foreground loop when they emit a notice.

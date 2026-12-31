@@ -111,6 +111,8 @@ pub struct State {
     run: Option<RunInfo>,
     /// The workflow picked for the Run button.
     flow: Option<String>,
+    /// Dismissible run-start refusal shown on the Tasks screen / detail drawer.
+    problem: Option<runs::Refusal>,
     /// A run was started from here without a thread: the shell shows the Automations screen.
     pub go_to_runs: bool,
     /// A run was started from here into a new linked thread: the shell follows it in Threads.
@@ -348,6 +350,9 @@ pub fn render(
             .map(|task| render_detail_drawer(app, index, &root, task, cx))
     };
 
+    let problem = app.projects[index].screens.tasks.problem.clone();
+    let r_dismiss = root.to_path_buf();
+
     div()
         .relative()
         .size_full()
@@ -358,6 +363,31 @@ pub fn render(
                 .py(px(24.0))
                 .gap(px(theme::SECTION_GAP))
                 .child(header)
+                .when_some(problem, |col, refusal| {
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w_0().child(theme::notice(
+                                Tone::Danger,
+                                refusal.text(locale),
+                                cx,
+                            )))
+                            .child(
+                                Button::new("tasks-dismiss-problem")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(locale.text("runs.dismiss").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_dismiss) {
+                                            app.projects[i].screens.tasks.problem = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                })
                 .children(filters)
                 .child(div().flex_1().min_h_0().w_full().child(board_area)),
         )

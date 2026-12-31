@@ -175,7 +175,7 @@ mod runner_tests {
             .filter_map(|n| match n {
                 Notice::Failed(error)
                 | Notice::BackgroundFailed(error)
-                | Notice::ClaimRefused(error) => Some(error.code()),
+                | Notice::StartRefused { error, .. } => Some(error.code()),
                 Notice::Changed(_)
                 | Notice::Started(_)
                 | Notice::ThreadRunStarted { .. }

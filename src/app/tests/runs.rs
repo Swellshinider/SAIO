@@ -539,3 +539,133 @@ fn automation_resumes_and_marks_task_done_after_approval_succeeds(cx: &mut TestA
 
     assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a", "b"]);
 }
+
+#[gpui_kit::test]
+fn refused_workflow_start_stays_visible_in_launcher_and_inbox(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let (dir, app, _task, flow) = app_on("refused-start", &fake, cx);
+
+    // Restrict allowed_paths on the agent used by the workflow.
+    let agent_name = app.update(cx, |app, _| {
+        let store = app.app_store.as_ref().unwrap();
+        let wf = store.flow(&flow).unwrap();
+        let pid = wf.nodes[0].profile_id.clone().unwrap();
+        let profile = store.agent(&pid).unwrap();
+        let name = profile.name.clone();
+        let mut input = AgentInput::from_profile(&profile);
+        input.permissions.filesystem.allowed_paths = vec!["leads/**".into()];
+        store.update_agent(&pid, input).unwrap();
+        app.projects[0].tab = Tab::Threads;
+        app.projects[0].screens.threads.select_workflow_mode(&flow);
+        *app.projects[0].screens.threads.draft() = "Run lead pipeline".into();
+        name
+    });
+
+    let started = app.update(cx, |app, cx| {
+        ui::threads::launch_from_composer(app, &dir.0, None, cx)
+    });
+    assert!(!started);
+
+    app.update(cx, |app, _| {
+        // Prompt draft stays intact.
+        assert_eq!(app.projects[0].screens.threads.draft(), "Run lead pipeline");
+        // Persistent launcher banner holds the exact step/agent/allowed_paths refusal.
+        let refusal = app.projects[0]
+            .screens
+            .threads
+            .problem_refusal()
+            .expect("persistent launcher problem");
+        assert_eq!(refusal.key, "runs.refusal.permission.allowed_paths");
+        let text = refusal.text(Locale::English);
+        assert!(text.contains(&agent_name), "{text}");
+        // Inbox attention item is recorded and dismissible.
+        let err_id = app.projects[0]
+            .attention_items
+            .iter()
+            .find_map(|item| match &item.kind {
+                AttentionKind::RunStartFailed { id, refusal }
+                    if refusal.key == "runs.refusal.permission.allowed_paths" =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("Inbox RunStartFailed attention item");
+        app.projects[0].dismiss_start_error(err_id);
+        app.projects[0].refresh_summary(Locale::English);
+        assert!(app.projects[0].attention_items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn async_runner_start_refusal_emits_start_refused_into_inbox_and_clears_on_success(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let (_dir, app, task, flow) = app_on("async-refusal", &fake, cx);
+
+    let (pid, agent_name) = app.update(cx, |app, _| {
+        let store = app.app_store.as_ref().unwrap();
+        let wf = store.flow(&flow).unwrap();
+        let pid = wf.nodes[0].profile_id.clone().unwrap();
+        let profile = store.agent(&pid).unwrap();
+        let name = profile.name.clone();
+        let mut input = AgentInput::from_profile(&profile);
+        input.permissions.filesystem.allowed_paths = vec!["leads/**".into()];
+        store.update_agent(&pid, input).unwrap();
+        // Start directly through Runner to exercise async prepare -> Notice::StartRefused -> tick.
+        app.projects[0]
+            .runner
+            .as_ref()
+            .unwrap()
+            .start(crate::run::RunTaskSource::Existing(task.clone()), &flow)
+            .unwrap();
+        (pid, name)
+    });
+
+    pump_until(
+        &app,
+        cx,
+        "async StartRefused notice to reach Inbox and runs problem",
+        |app| {
+            app.projects[0].attention_items.iter().any(|item| {
+                matches!(
+                    &item.kind,
+                    AttentionKind::RunStartFailed { refusal, .. }
+                        if refusal.key == "runs.refusal.permission.allowed_paths"
+                            && refusal.text(Locale::English).contains(&agent_name)
+                )
+            })
+        },
+    );
+
+    // Fix allowed_paths and start again -> Inbox error clears automatically once the run starts.
+    app.update(cx, |app, _| {
+        let store = app.app_store.as_ref().unwrap();
+        let profile = store.agent(&pid).unwrap();
+        let mut input = AgentInput::from_profile(&profile);
+        input.permissions.filesystem.allowed_paths = vec!["**".into()];
+        store.update_agent(&pid, input).unwrap();
+        app.projects[0]
+            .runner
+            .as_ref()
+            .unwrap()
+            .start(crate::run::RunTaskSource::Existing(task.clone()), &flow)
+            .unwrap();
+    });
+
+    pump_until(
+        &app,
+        cx,
+        "run to start and clear RunStartFailed from Inbox",
+        |app| {
+            first_run(app).is_some()
+                && !app.projects[0]
+                    .attention_items
+                    .iter()
+                    .any(|item| matches!(item.kind, AttentionKind::RunStartFailed { .. }))
+        },
+    );
+}

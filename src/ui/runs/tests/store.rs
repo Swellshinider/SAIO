@@ -167,7 +167,10 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     let flow = app_store.flow(&s.flow).unwrap();
     app_store.remove(FLOW, &s.flow).unwrap();
     apply(&mut state, &mut cx, Act::Start);
-    assert!(state.problem.as_deref() == Some("runs.refusal.flow_gone"));
+    assert_eq!(
+        state.problem.as_ref().map(|p| p.key.as_str()),
+        Some("runs.refusal.flow_gone")
+    );
     assert!(!runner.starting(), "nothing was started");
     assert!(!fake.git.entered.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(cx.toasts.len(), 1);

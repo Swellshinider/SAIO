@@ -3,9 +3,162 @@ use crate::model::GitPermissions;
 
 // ---- Permissions -----------------------------------------------------------
 
-/// Why a client cannot enforce what a profile asks for. Only for tests and
-/// diagnosis: the operator sees `permission_not_enforceable`.
+/// Why a client cannot enforce what a profile asks for.
 pub type Refusal = &'static str;
+
+/// Every machine-readable refusal reason that [`check_profile_permissions`] and
+/// [`check_flow_permissions`] can emit. Translated under `runs.refusal.permission.<reason>`.
+#[cfg(test)]
+pub const ALL_PERMISSION_REASONS: [&str; 25] = [
+    "provider_not_runnable",
+    "model_invalid",
+    "review_report_required",
+    "user_config",
+    "secrets",
+    "allowed_paths",
+    "network_hosts",
+    "tool_denied",
+    "tool_runs_written_code",
+    "tool_command_invalid",
+    "tool_git_forbidden",
+    "no_tools",
+    "shell_writes",
+    "shell_reads",
+    "shell_network",
+    "shell_paths",
+    "denied_command",
+    "denied_path",
+    "no_read",
+    "denied_paths",
+    "denied_commands",
+    "delete_denied",
+    "git_read",
+    "git_push",
+    "agy_tool_folder",
+];
+
+/// One workflow step whose agent profile cannot run under a project's tool policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionIssue {
+    pub node_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub provider: String,
+    pub reason: Refusal,
+    /// `true` when this finding is on a join step's conflict-resolution agent.
+    pub conflict_resolver: bool,
+}
+
+/// Permissive baseline policy used when checking global workflows without an active project:
+/// catches policy-independent profile issues (`allowed_paths`, `secrets`, `delete_denied`,
+/// `git_read`, `no_read`, `user_config`, `shell_writes`, `shell_reads`, `no_tools`, agent
+/// `network_hosts`, `model_invalid`, `review_report_required`) without false positives on
+/// project-specific `denied_paths`, `denied_commands`, or custom tools.
+pub fn permissive_baseline_policy() -> ToolPolicy {
+    ToolPolicy {
+        network_mode: NetworkMode::Unrestricted,
+        denied_paths: Vec::new(),
+        denied_commands: Vec::new(),
+        tools: Vec::new(),
+        ..ToolPolicy::default()
+    }
+}
+
+/// Checks whether `profile` can run in a workflow step under `policy`, returning the exact
+/// machine-readable refusal reason (from [`ALL_PERMISSION_REASONS`]) on failure.
+pub fn check_profile_permissions(
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<(), Refusal> {
+    if !safe_model(&profile.model_policy.model) {
+        return Err("model_invalid");
+    }
+    if needs_review_report(profile) {
+        return Err("review_report_required");
+    }
+    let client =
+        Client::for_provider(&profile.model_policy.provider).ok_or("provider_not_runnable")?;
+    flow_controls(client, profile, policy).map(|_| ())
+}
+
+/// Checks every agent-backed step in `nodes` (regular agent nodes, AI `Condition` routers,
+/// `SourceControl` text writers, and join conflict resolvers) against `agents` and `policy`
+/// (or [`permissive_baseline_policy`] when `policy` is `None`).
+pub fn check_flow_permissions(
+    nodes: &[crate::model::FlowNode],
+    agents: &[AgentProfile],
+    policy: Option<&ToolPolicy>,
+) -> Vec<PermissionIssue> {
+    use crate::model::{ConditionMode, NodeKind};
+
+    let baseline;
+    let effective_base = match policy {
+        Some(p) => p,
+        None => {
+            baseline = permissive_baseline_policy();
+            &baseline
+        }
+    };
+    let mut issues = Vec::new();
+    for node in nodes {
+        if let Some(id) = crate::run::engine::conflict_agent(node)
+            && let Some(profile) = agents.iter().find(|p| p.id == id)
+        {
+            let files = &profile.permissions.filesystem;
+            if files.write || files.delete {
+                let (narrowed, allowed) =
+                    crate::run::engine::resolver_profile(profile, effective_base);
+                if let Err(reason) = check_profile_permissions(&narrowed, &allowed) {
+                    issues.push(PermissionIssue {
+                        node_id: node.id.clone(),
+                        agent_id: profile.id.clone(),
+                        agent_name: profile.name.clone(),
+                        provider: profile.model_policy.provider.clone(),
+                        reason,
+                        conflict_resolver: true,
+                    });
+                }
+            }
+        }
+        let is_condition_agent = node.kind == NodeKind::Condition
+            && node.config.condition.mode == ConditionMode::AgentDecision
+            && node.profile_id.is_some();
+        let writes_text = crate::run::engine::step_writes_text(node);
+        if node.kind != NodeKind::Agent && !is_condition_agent && !writes_text {
+            continue;
+        }
+        let Some(profile) = agents
+            .iter()
+            .find(|p| Some(&p.id) == node.profile_id.as_ref())
+        else {
+            continue;
+        };
+        let (effective, effective_policy) = if is_condition_agent {
+            (
+                crate::run::condition_router_profile(profile),
+                crate::run::condition_router_policy(effective_base),
+            )
+        } else if writes_text {
+            (
+                crate::run::engine::writer_profile(profile),
+                crate::run::condition_router_policy(effective_base),
+            )
+        } else {
+            (profile.clone(), effective_base.clone())
+        };
+        if let Err(reason) = check_profile_permissions(&effective, &effective_policy) {
+            issues.push(PermissionIssue {
+                node_id: node.id.clone(),
+                agent_id: profile.id.clone(),
+                agent_name: profile.name.clone(),
+                provider: profile.model_policy.provider.clone(),
+                reason,
+                conflict_resolver: false,
+            });
+        }
+    }
+    issues
+}
 
 /// What a profile and the tool policy become for one client.
 #[derive(Clone, Debug, PartialEq)]

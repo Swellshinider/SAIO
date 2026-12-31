@@ -102,13 +102,20 @@ pub(super) fn render_list(
             if let Err(err_text) = &agents_res {
                 wrap = wrap.child(theme::notice(Tone::Danger, err_text.clone(), cx));
             }
+            let active_policy = app
+                .current()
+                .and_then(|entry| entry.cached_tool_policy.as_ref());
             let agents_ok = agents_res.as_deref().ok();
             let avail = theme::viewport_width(window, cx);
             let cols = theme::grid_columns((avail - 320.0).max(340.0), 340.0, 14.0);
             let mut grid = div().w_full().grid().grid_cols(cols as u16).gap(px(14.0));
             for flow in &flows {
                 let badge = agents_ok.map(|agents| {
-                    let issues = flow::validate(&FlowInput::from_definition(flow), agents);
+                    let issues = flow::validate_with_policy(
+                        &FlowInput::from_definition(flow),
+                        agents,
+                        active_policy,
+                    );
                     let (tone, key) = status_of(&issues);
                     theme::badge(tone, loc.text(key).to_owned(), cx)
                 });

@@ -288,6 +288,7 @@
   "workflows.catalog.empty": "Nenhuma etapa correspondente.",
   "flow.issue.invalid_node_config": "Esta etapa está incompleta.",
   "flow.issue.will_not_start": "A execução não iniciaria. {rule}",
+  "flow.issue.permission_not_enforceable": "A execução não iniciaria na etapa {node} ({agent}): o cliente {provider} não consegue impor {reason}.",
   "flow.issue.loop_no_target": "Conecte \"Para cada item\" à primeira etapa a repetir. Sem isso, o laço não repete nada.",
   "flow.issue.loop_nested": "Um laço não pode ficar dentro do laço {loop}. Conecte este ao \"Depois\" de {loop}.",
   "flow.issue.loop_shared": "Esta etapa vem depois de \"Para cada item\" e também de \"Depois\" de {loop}. Mantenha só uma das conexões.",

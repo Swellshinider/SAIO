@@ -527,7 +527,7 @@ fn render_thread_stream_pane(
             .child(child)
     };
 
-    if let Some(key) = problem {
+    if let Some(refusal) = problem {
         let r_dismiss = root.clone();
         stream_scroll = stream_scroll.child(wrap_row(
             h_flex()
@@ -536,7 +536,7 @@ fn render_thread_stream_pane(
                 .gap(px(8.0))
                 .child(div().flex_1().min_w_0().child(theme::notice(
                     Tone::Danger,
-                    locale.text(&key).to_owned(),
+                    refusal.text(locale),
                     cx,
                 )))
                 .child(

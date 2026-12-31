@@ -796,7 +796,7 @@ impl Rig {
         self.notices.try_iter().find_map(|n| match n {
             Notice::Failed(error)
             | Notice::BackgroundFailed(error)
-            | Notice::ClaimRefused(error) => Some(match error {
+            | Notice::StartRefused { error, .. } => Some(match error {
                 Error::Validation(code) => code,
                 _ => "other",
             }),

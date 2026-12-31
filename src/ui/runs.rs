@@ -123,10 +123,8 @@ pub struct State {
     task: Option<String>,
     flow: Option<String>,
     conflicts: conflict::UiState,
-    /// The catalog key of the last refusal or failure, until it is dismissed.
-    problem: Option<String>,
-    /// The step the problem is about, for the `{node}` of its text.
-    problem_node: String,
+    /// The last refusal or failure, until it is dismissed.
+    problem: Option<Refusal>,
     /// The operator asked for a run that has not appeared yet, so its conversation opens.
     follow: bool,
     /// The last read failed, so it is not said again until one works.
@@ -167,7 +165,6 @@ impl Default for State {
             flow: None,
             conflicts: conflict::UiState::default(),
             problem: None,
-            problem_node: String::new(),
             follow: false,
             failed: false,
             last_shown: None,
@@ -279,13 +276,12 @@ impl State {
 
     /// Something failed. It stays on screen until dismissed, because a toast is gone in seconds.
     pub fn problem(&mut self, code: &str) {
-        self.problem = Some(format!("error.{code}"));
-        self.problem_node.clear();
+        self.problem = Some(Refusal::for_error(code));
     }
 
     /// The last problem as text, until it is dismissed.
     pub(crate) fn problem_text(&self, locale: Locale) -> Option<String> {
-        let why = locale.format(self.problem.as_ref()?, &[("node", &self.problem_node)]);
+        let why = self.problem.as_ref()?.text(locale);
         Some(locale.format("runs.problem", &[("error", &why)]))
     }
 
@@ -294,9 +290,8 @@ impl State {
     }
 
     /// A start was refused before it was sent.
-    fn refusal(&mut self, refusal: &Refusal) {
-        self.problem = Some(refusal.key.clone());
-        self.problem_node = refusal.node.clone();
+    pub fn refusal(&mut self, refusal: &Refusal) {
+        self.problem = Some(refusal.clone());
         self.mark_stale();
     }
 
@@ -391,7 +386,7 @@ impl State {
 
     #[cfg(test)]
     pub fn has_problem(&self, code: &str) -> bool {
-        self.problem.as_deref() == Some(format!("error.{code}").as_str())
+        self.problem.as_ref().map(|p| p.key.as_str()) == Some(format!("error.{code}").as_str())
     }
 
     #[cfg(test)]
@@ -584,7 +579,7 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             // What the form shows may be older than the project: look again at the click.
             let refusal = match &task {
                 Some(task_id) => check_start(&cx.ws.store, app_store, task_id, &flow),
-                None => check_flow_start(app_store, &flow),
+                None => check_flow_start(Some(&cx.ws.store), app_store, &flow),
             };
             if let Some(reason) = refusal {
                 cx.toasts.push(reason.text(cx.locale), Tone::Danger);

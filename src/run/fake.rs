@@ -627,7 +627,7 @@ pub fn failure(runner: &Runner) -> &'static str {
         for notice in runner.notices() {
             if let Notice::Failed(error)
             | Notice::BackgroundFailed(error)
-            | Notice::ClaimRefused(error) = notice
+            | Notice::StartRefused { error, .. } = notice
             {
                 code = Some(error.code());
             }

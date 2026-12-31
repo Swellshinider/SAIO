@@ -23,12 +23,13 @@ mod output;
 mod plan;
 mod prompt;
 
-#[cfg(test)]
-pub use controls::Refusal;
 use controls::destructive_rules;
+#[cfg(test)]
+pub use controls::{ALL_PERMISSION_REASONS, Refusal};
 pub use controls::{
-    Controls, controls, flow_controls, needs_review_report, runnable, safe_model, safe_session,
-    tool_git_allowed,
+    Controls, PermissionIssue, check_flow_permissions, check_profile_permissions, controls,
+    flow_controls, needs_review_report, permissive_baseline_policy, runnable, safe_model,
+    safe_session, tool_git_allowed,
 };
 pub use output::Lines;
 #[cfg(test)]
