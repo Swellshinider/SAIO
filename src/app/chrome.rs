@@ -324,8 +324,9 @@ impl SaioApp {
             _ => None,
         };
 
-        // Top-right container with an invisible 8px top hover bridge overlapping the title bar
-        // so moving the cursor from the `Update` pill into the card never drops hover.
+        // Top-right container with an invisible 8px top gap below the button.
+        // Attach `on_hover` directly to the card because `.occlude()` (`BlockMouse`)
+        // stops GPUI's hit test before it reaches parent wrappers.
         Some(
             div()
                 .id("update-popover-wrapper")
@@ -334,14 +335,14 @@ impl SaioApp {
                 .top(px(28.0))
                 .right(px(12.0))
                 .pt(px(8.0))
-                .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                    app.set_update_card_hovered(*hovered, cx);
-                }))
                 .child(
                     v_flex()
                         .id("update-popover-card")
                         .debug_selector(|| "update-popover-card".into())
                         .occlude()
+                        .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                            app.set_update_card_hovered(*hovered, cx);
+                        }))
                         .w(px(340.0))
                         .p(px(16.0))
                         .gap(px(14.0))
