@@ -38,6 +38,7 @@ mod git;
 mod open;
 mod plan;
 mod prompt;
+mod subagents;
 #[cfg(test)]
 mod tests;
 mod turns;
@@ -47,6 +48,7 @@ use finish::*;
 pub(crate) use open::direct_chat_profile;
 use plan::update_pending_plan_proposals;
 use prompt::*;
+use subagents::{LiveSubagent, PendingWait, SubagentOpenOutcome};
 
 /// Conversation limits the user sets in App Settings. `ThreadSupervisor::set_limits` applies new
 /// values to an open project without a restart.
@@ -60,6 +62,10 @@ pub struct ThreadLimits {
     pub idle_timeout: Duration,
     /// Agents get the project memory tool.
     pub project_memory: bool,
+    /// Interactive conversations can invoke delegated subagents.
+    pub subagents_enabled: bool,
+    /// Maximum concurrent subagents per conversation.
+    pub max_concurrent_subagents: usize,
 }
 
 impl ThreadLimits {
@@ -69,6 +75,8 @@ impl ThreadLimits {
             max_attachments: registry.max_attachments.max(1) as usize,
             idle_timeout: Duration::from_secs(u64::from(registry.idle_timeout_minutes.max(1)) * 60),
             project_memory: registry.project_memory,
+            subagents_enabled: registry.subagents_enabled,
+            max_concurrent_subagents: registry.max_concurrent_subagents.clamp(1, 16) as usize,
         }
     }
 }
@@ -172,6 +180,11 @@ pub enum ThreadCommand {
     },
     Stop {
         thread_id: String,
+    },
+    /// Stops one active subagent without interrupting the parent conversation.
+    StopSubagent {
+        thread_id: String,
+        subagent_id: String,
     },
     Approve {
         thread_id: String,
@@ -281,6 +294,16 @@ enum Msg {
         epoch: u64,
         event: SessionEvent,
     },
+    SubagentOpened {
+        subagent_id: String,
+        epoch: u64,
+        result: std::result::Result<SubagentOpenOutcome, Failure>,
+    },
+    SubagentEvent {
+        subagent_id: String,
+        epoch: u64,
+        event: SessionEvent,
+    },
 }
 
 /// The worktree of a thread: `.saio/worktrees/<thread>/<thread>`, on branch
@@ -347,6 +370,12 @@ struct LiveSession {
     memory: bool,
     /// The app config directory passed to the `saio_config` MCP server, if active.
     pub(super) config_mcp: Option<PathBuf>,
+    /// Whether the session was opened with subagents enabled.
+    pub(super) subagents_enabled: bool,
+    /// Per-session authentication token for `saio_subagents` IPC.
+    pub(super) subagent_token: Option<String>,
+    /// Symlink-checked IPC directory for `saio_subagents`.
+    pub(super) subagent_ipc: Option<PathBuf>,
     /// The local server address the session process was opened with.
     endpoint: Option<String>,
     /// Active turn number if a turn is currently in progress.
@@ -522,6 +551,9 @@ impl ThreadSupervisor {
             notices: notice_tx,
             redactor: default_redactor(),
             sessions: HashMap::new(),
+            subagents: HashMap::new(),
+            pending_waits: HashMap::new(),
+            pending_wakeups: HashMap::new(),
             git_jobs: HashMap::new(),
             paused_queues: HashSet::new(),
             stop_requested: stop_requested.clone(),
@@ -608,6 +640,9 @@ struct Worker {
     notices: Sender<ThreadNotice>,
     redactor: Redactor,
     sessions: HashMap<String, LiveSession>,
+    subagents: HashMap<String, LiveSubagent>,
+    pending_waits: HashMap<String, PendingWait>,
+    pending_wakeups: HashMap<String, Vec<String>>,
     git_jobs: HashMap<String, (String, JoinHandle<std::result::Result<(), Failure>>)>,
     /// Threads whose queue must stay paused (after a turn failure or a Stop that raced with
     /// `TurnCompleted`), even when `thread.status` is `Idle`.

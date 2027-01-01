@@ -210,6 +210,33 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
                 let card = locale.format("threads.run_card", &[("id", &clean_line(run_id))]);
                 let _ = writeln!(block, "- {card}\n");
             }
+            ThreadItemKind::SubagentCard { subagent_id } => {
+                let card = locale.format(
+                    "threads.subagent.export_card",
+                    &[("id", &clean_line(subagent_id))],
+                );
+                let _ = writeln!(block, "- {card}\n");
+            }
+            ThreadItemKind::SubagentNotification {
+                title,
+                status,
+                summary,
+                ..
+            } => {
+                let status_label = locale
+                    .text(&format!("threads.subagent.status.{}", status.key()))
+                    .to_owned();
+                let title = clean_line(title);
+                let summary = clean_line(summary);
+                if summary.is_empty() {
+                    let _ = writeln!(block, "- **Subagent** `{title}` [{status_label}]\n");
+                } else {
+                    let _ = writeln!(
+                        block,
+                        "- **Subagent** `{title}` [{status_label}]: {summary}\n"
+                    );
+                }
+            }
             ThreadItemKind::PlanProposal { status, .. } => {
                 let plan_label = locale.text("threads.export.plan");
                 let status_label = locale

@@ -110,6 +110,9 @@ pub struct SessionOpen {
     pub memory: bool,
     /// The app config directory for the `saio_config` MCP server (`Some` only in `ChatMode::Config`).
     pub config_mcp: Option<PathBuf>,
+    /// Per-session token for the `saio_subagents` MCP server (`Some` only for top-level
+    /// `ChatMode::Project` conversations when subagents are enabled; always `None` for subagents).
+    pub subagents: Option<String>,
     /// The local server the client talks to, for a local server provider.
     pub endpoint: Option<String>,
 }

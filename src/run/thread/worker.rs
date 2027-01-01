@@ -5,7 +5,14 @@ use super::*;
 impl Worker {
     pub(super) fn run_loop(mut self, rx: Receiver<Msg>, closing: Arc<AtomicBool>) {
         loop {
-            match rx.recv_timeout(TICK_INTERVAL) {
+            let poll = if self.sessions.values().any(|s| s.active_turn.is_some())
+                || self.active_subagent_count() > 0
+            {
+                Duration::from_millis(50)
+            } else {
+                TICK_INTERVAL
+            };
+            match rx.recv_timeout(poll) {
                 Ok(Msg::Command(ThreadCommand::Shutdown)) => {
                     self.shutdown_all();
                     break;
@@ -36,6 +43,33 @@ impl Worker {
                         break;
                     }
                     self.handle_event(&thread_id, epoch, event);
+                    self.sync_active_count();
+                }
+                Ok(Msg::SubagentOpened {
+                    subagent_id,
+                    epoch,
+                    result,
+                }) => {
+                    if closing.load(Ordering::SeqCst) {
+                        if let Ok(mut out) = result {
+                            out.session.shutdown();
+                        }
+                        self.shutdown_all();
+                        break;
+                    }
+                    self.on_subagent_opened(&subagent_id, epoch, result);
+                    self.sync_active_count();
+                }
+                Ok(Msg::SubagentEvent {
+                    subagent_id,
+                    epoch,
+                    event,
+                }) => {
+                    if closing.load(Ordering::SeqCst) {
+                        self.shutdown_all();
+                        break;
+                    }
+                    self.handle_subagent_event(&subagent_id, epoch, event);
                     self.sync_active_count();
                 }
                 Ok(Msg::GitFinished { thread_id, result }) => {
@@ -77,8 +111,10 @@ impl Worker {
             .values()
             .filter(|s| s.active_turn.is_some())
             .count();
-        self.active
-            .store(count + self.git_jobs.len(), Ordering::SeqCst);
+        self.active.store(
+            count + self.git_jobs.len() + self.active_subagent_count(),
+            Ordering::SeqCst,
+        );
     }
 
     pub(super) fn emit_created(&self, thread_id: &str) {
@@ -335,6 +371,14 @@ impl Worker {
             }
             ThreadCommand::Stop { thread_id } => {
                 if let Err(err) = self.stop_turn(&thread_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::StopSubagent {
+                thread_id,
+                subagent_id,
+            } => {
+                if let Err(err) = self.stop_subagent(&thread_id, &subagent_id) {
                     self.emit_failed(Some(&thread_id), err, None);
                 }
             }

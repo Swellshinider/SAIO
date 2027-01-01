@@ -261,7 +261,7 @@ fn the_client_starts_on_its_own_folder_with_strict_permissions() {
             .collect::<Vec<_>>()
     };
 
-    let args = prepare(&files, false, &controls, false, true, false).unwrap();
+    let args = prepare(&files, false, &controls, false, true, false, false).unwrap();
     let home = std::path::absolute(files.join("agy")).unwrap();
     assert_eq!(
         args,
@@ -284,7 +284,7 @@ fn the_client_starts_on_its_own_folder_with_strict_permissions() {
     assert!(!files.join("agy/config/mcp_config.json").exists());
 
     // Read-only mode keeps the readers only.
-    prepare(&files, false, &controls, true, false, false).unwrap();
+    prepare(&files, false, &controls, true, false, false, false).unwrap();
     assert_eq!(
         read("antigravity-cli/settings.json")["permissions"]["allow"],
         json!([])
@@ -771,6 +771,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         PermissionMode::Plan.is_read_only(),
         false,
         false,
+        false,
     )
     .unwrap();
     prepare(
@@ -780,6 +781,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         PermissionMode::ReadOnly.is_read_only(),
         false,
         false,
+        false,
     )
     .unwrap();
     prepare(
@@ -787,6 +789,7 @@ fn plan_mode_prepares_read_only_hooks_identical_to_read_only_mode() {
         false,
         &controls,
         PermissionMode::Auto.is_read_only(),
+        false,
         false,
         false,
     )
@@ -814,7 +817,7 @@ fn config_mcp_prepares_settings_acp_servers_and_auto_approvals() {
         codex_off: vec![],
     };
     let files = work.0.join("cfg-home");
-    prepare(&files, false, &controls, true, false, true).unwrap();
+    prepare(&files, false, &controls, true, false, true, false).unwrap();
 
     let settings: Value = serde_json::from_str(
         &std::fs::read_to_string(files.join("agy/antigravity-cli/settings.json")).unwrap(),
@@ -830,7 +833,7 @@ fn config_mcp_prepares_settings_acp_servers_and_auto_approvals() {
 
     let mem = crate::memory::Server::new(Path::new("/bin/saio"), &work.0).unwrap();
     let cfg = crate::config_mcp::Server::new(Path::new("/bin/saio"), &work.0, &work.0).unwrap();
-    let both = acp_servers(Some(&mem), Some(&cfg));
+    let both = acp_servers(Some(&mem), Some(&cfg), None);
     let names: Vec<&str> = both
         .as_array()
         .unwrap()

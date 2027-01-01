@@ -489,6 +489,11 @@ impl Backend for Scripted {
             .lock()
             .unwrap()
             .push(config.config_mcp.clone());
+        self.sessions
+            .subagents
+            .lock()
+            .unwrap()
+            .push(config.subagents.clone());
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {
             session_ref: Some(ThreadSessionRef {

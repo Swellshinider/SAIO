@@ -145,6 +145,12 @@ pub struct Registry {
     /// Agents get the project memory tool (`.saio/memory/`).
     #[serde(default = "default_true")]
     pub project_memory: bool,
+    /// Interactive conversation agents can invoke subagents via `saio_subagents`.
+    #[serde(default = "default_true")]
+    pub subagents_enabled: bool,
+    /// Maximum concurrent subagents allowed per conversation (1..=16).
+    #[serde(default = "default_max_concurrent_subagents")]
+    pub max_concurrent_subagents: u32,
     /// Last-chosen Chat provider id.
     #[serde(default)]
     pub chat_provider: Option<String>,
@@ -183,6 +189,8 @@ impl Default for Registry {
             idle_timeout_minutes: default_idle_minutes(),
             send_with_enter: true,
             project_memory: true,
+            subagents_enabled: true,
+            max_concurrent_subagents: default_max_concurrent_subagents(),
             chat_provider: None,
             chat_model: None,
             chat_effort: ReasoningEffort::default(),
@@ -201,6 +209,10 @@ fn default_max_attachments() -> u32 {
 
 fn default_idle_minutes() -> u32 {
     10
+}
+
+fn default_max_concurrent_subagents() -> u32 {
+    4
 }
 
 /// `SAIO_CONFIG_DIR`, else the platform's per-user config directory.
@@ -255,6 +267,8 @@ pub struct AppPreferencesPatch {
     pub idle_timeout_minutes: Option<u32>,
     pub send_with_enter: Option<bool>,
     pub project_memory: Option<bool>,
+    pub subagents_enabled: Option<bool>,
+    pub max_concurrent_subagents: Option<u32>,
 }
 
 const VALID_LOCALES: [&str; 3] = ["en", "pt-BR", "es"];
@@ -366,6 +380,8 @@ impl Registry {
         let idle_timeout_minutes = disk.idle_timeout_minutes.clamp(1, 1440);
         let send_with_enter = disk.send_with_enter;
         let project_memory = disk.project_memory;
+        let subagents_enabled = disk.subagents_enabled;
+        let max_concurrent_subagents = disk.max_concurrent_subagents.clamp(1, 16);
 
         let changed = self.locale != locale
             || self.theme != theme
@@ -377,7 +393,9 @@ impl Registry {
             || self.max_attachments != max_attachments
             || self.idle_timeout_minutes != idle_timeout_minutes
             || self.send_with_enter != send_with_enter
-            || self.project_memory != project_memory;
+            || self.project_memory != project_memory
+            || self.subagents_enabled != subagents_enabled
+            || self.max_concurrent_subagents != max_concurrent_subagents;
 
         if changed {
             self.locale = locale;
@@ -391,6 +409,8 @@ impl Registry {
             self.idle_timeout_minutes = idle_timeout_minutes;
             self.send_with_enter = send_with_enter;
             self.project_memory = project_memory;
+            self.subagents_enabled = subagents_enabled;
+            self.max_concurrent_subagents = max_concurrent_subagents;
         }
         changed
     }
@@ -436,6 +456,11 @@ impl Registry {
         {
             return Err(Error::Validation("limits_invalid"));
         }
+        if let Some(n) = patch.max_concurrent_subagents
+            && !(1..=16).contains(&n)
+        {
+            return Err(Error::Validation("limits_invalid"));
+        }
 
         let mut registry = Self::load_from(&path);
         if let Some(locale) = locale {
@@ -470,6 +495,12 @@ impl Registry {
         }
         if let Some(project_memory) = patch.project_memory {
             registry.project_memory = project_memory;
+        }
+        if let Some(subagents_enabled) = patch.subagents_enabled {
+            registry.subagents_enabled = subagents_enabled;
+        }
+        if let Some(max_concurrent_subagents) = patch.max_concurrent_subagents {
+            registry.max_concurrent_subagents = max_concurrent_subagents;
         }
         registry.save_to(&path)?;
         registry.file = Some(path);

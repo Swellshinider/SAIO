@@ -24,6 +24,7 @@ mod queue;
 mod runs;
 mod search;
 mod settings;
+mod subagents;
 #[cfg(test)]
 pub(crate) mod tests;
 mod threads;
@@ -54,6 +55,8 @@ pub const RUN_EVENT: &str = "run_event";
 pub const APPROVAL: &str = "approval";
 pub const THREAD: &str = "thread";
 pub const THREAD_ITEM: &str = "thread_item";
+pub const SUBAGENT: &str = "subagent";
+pub const SUBAGENT_ITEM: &str = "subagent_item";
 pub const AUTOMATION: &str = "automation";
 pub const AUTOMATION_LOG: &str = "automation_log";
 const AUTOMATION_ID: &str = "default";

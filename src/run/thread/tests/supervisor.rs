@@ -690,6 +690,13 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
     let tid = created_id.unwrap();
     assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
     assert_eq!(ws.store.thread(&tid).unwrap().title, "First turn");
+    let app_store = app_store_of(&ws);
+    let sub_note = crate::subagents::build_prompt_note(
+        &app_store.agents().unwrap(),
+        &app_store.providers().unwrap(),
+        ThreadLimits::default().max_concurrent_subagents,
+        &default_redactor(),
+    );
     assert_eq!(
         fake.sessions.received_turns.lock().unwrap()[0].text,
         format!(
@@ -701,6 +708,7 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
                 &crate::skills::ResolvedSkills::default(),
                 &crate::skills::ResolvedSkills::default(),
                 true,
+                Some(&sub_note),
                 &default_redactor(),
             )
         )

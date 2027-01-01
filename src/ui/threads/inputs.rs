@@ -76,7 +76,27 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
                             })
                             .map(|run| run.id.clone())
                             .collect();
-                        Ok((thread, items, skipped, runs_map, resumable))
+                        let subagents_list = store.subagents_for_thread(id).unwrap_or_default();
+                        let mut subagents_map = HashMap::new();
+                        let mut subagent_order = Vec::new();
+                        let mut subagent_items = HashMap::new();
+                        for sub in subagents_list {
+                            let (s_items, _) =
+                                store.subagent_items_lenient(&sub.id).unwrap_or_default();
+                            subagent_items.insert(sub.id.clone(), s_items);
+                            subagent_order.push(sub.id.clone());
+                            subagents_map.insert(sub.id.clone(), sub);
+                        }
+                        Ok((
+                            thread,
+                            items,
+                            skipped,
+                            runs_map,
+                            resumable,
+                            subagents_map,
+                            subagent_order,
+                            subagent_items,
+                        ))
                     })
                     .ok()
             })
@@ -104,7 +124,17 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         state.cached_flows = Some(flows);
     }
     if needs_thread {
-        if let Some((thread, items, skipped, runs_map, resumable)) = fetched.5 {
+        if let Some((
+            thread,
+            items,
+            skipped,
+            runs_map,
+            resumable,
+            subagents_map,
+            subagent_order,
+            subagent_items,
+        )) = fetched.5
+        {
             let count = items.len();
             // A thread being opened follows its turn; later, new output is followed only
             // from the end, which includes the blank tail under the last row.
@@ -120,6 +150,19 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             state.cached_thread = Some((thread, items, skipped));
             state.cached_runs = runs_map;
             state.cached_resumable = resumable;
+            state.cached_subagents = subagents_map;
+            state.cached_subagent_order = subagent_order;
+            state.cached_subagent_items = subagent_items;
+            if state
+                .focused_subagent
+                .as_deref()
+                .is_none_or(|id| !state.cached_subagents.contains_key(id))
+            {
+                state.focused_subagent = state.cached_subagent_order.last().cloned();
+            }
+            if state.cached_subagent_order.is_empty() {
+                state.subagents_tab = false;
+            }
             state.reconcile_cancel_confirm();
             state.reconcile_queue_edit();
         } else {
@@ -127,6 +170,11 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             state.cached_thread = None;
             state.cached_runs.clear();
             state.cached_resumable.clear();
+            state.cached_subagents.clear();
+            state.cached_subagent_order.clear();
+            state.cached_subagent_items.clear();
+            state.focused_subagent = None;
+            state.subagents_tab = false;
             state.reconcile_cancel_confirm();
             state.reconcile_queue_edit();
         }

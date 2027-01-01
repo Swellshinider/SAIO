@@ -17,6 +17,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         workdir: fx.work.clone(),
         memory: false,
         config_mcp: None,
+        subagents: None,
         endpoint: None,
     }
 }

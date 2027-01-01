@@ -57,7 +57,11 @@ pub(super) fn open(
     let settings = launch.files.join("claude-settings.json");
     let mcp = launch.files.join("claude-mcp.json");
     let user_config = config.profile.permissions.load_user_config;
-    let mcp_doc = mcp_config_json(launch.memory.as_ref(), launch.config_mcp.as_ref());
+    let mcp_doc = mcp_config_json(
+        launch.memory.as_ref(),
+        launch.config_mcp.as_ref(),
+        launch.subagents.as_ref(),
+    );
     // Relative to the workdir, so a project path with a space still passes a shim.
     let relative = |path: &Path| relative_to(path, &config.workdir).replace('\\', "/");
     let args = args(
@@ -80,6 +84,7 @@ pub(super) fn open(
                 user_config,
                 launch.memory.is_some(),
                 launch.config_mcp.is_some(),
+                launch.subagents.is_some(),
             );
             crate::project::replace_file(&settings, json.as_bytes())
         })
@@ -101,6 +106,7 @@ pub(super) fn open(
     state.user_config = user_config;
     state.memory = launch.memory.is_some();
     state.config_mcp = launch.config_mcp.is_some();
+    state.subagents = launch.subagents.is_some();
     let state = Arc::new(Mutex::new(state));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut ready = Some(ready_tx);
@@ -173,10 +179,11 @@ fn tools(controls: &Controls, mode: PermissionMode) -> Vec<&'static str> {
     tools
 }
 
-/// Combines `saio_memory` and `saio_config` into one `--mcp-config` JSON document.
+/// Combines `saio_memory`, `saio_config` and `saio_subagents` into one `--mcp-config` JSON document.
 fn mcp_config_json(
     memory: Option<&crate::memory::Server>,
     config_mcp: Option<&crate::config_mcp::Server>,
+    subagents: Option<&crate::subagents::Server>,
 ) -> Option<String> {
     let mut servers = serde_json::Map::new();
     if let Some(server) = memory
@@ -188,15 +195,19 @@ fn mcp_config_json(
     if let Some(server) = config_mcp {
         servers.insert(crate::config_mcp::SERVER.to_owned(), server.claude_entry());
     }
+    if let Some(server) = subagents {
+        servers.insert(crate::subagents::SERVER.to_owned(), server.claude_entry());
+    }
     (!servers.is_empty()).then(|| json!({"mcpServers": servers}).to_string())
 }
 
 /// Whether `mcp_servers` in Claude Code's init message contains only the servers SAIO configured.
-fn claude_servers_ok(servers: &Value, memory: bool, config_mcp: bool) -> bool {
+fn claude_servers_ok(servers: &Value, memory: bool, config_mcp: bool, subagents: bool) -> bool {
     servers.as_array().is_some_and(|list| {
         list.iter().all(|s| {
             (memory && s["name"] == crate::memory::SERVER)
                 || (config_mcp && s["name"] == crate::config_mcp::SERVER)
+                || (subagents && s["name"] == crate::subagents::SERVER)
         })
     })
 }
@@ -204,13 +215,14 @@ fn claude_servers_ok(servers: &Value, memory: bool, config_mcp: bool) -> bool {
 /// The settings file. Only the readers are allowed outright: everything else reaches
 /// `can_use_tool`, also in Auto mode, so SAIO's gate decides. No `defaultMode`, unless the
 /// operator's own settings are loaded: then SAIO's file sets the mode it checks for. The
-/// memory and config MCP tools are allowed too when their respective servers are active.
+/// built-in MCP tools are allowed too when their respective servers are active.
 fn settings_json(
     tools: &[&str],
     deny: &[String],
     user_config: bool,
     memory: bool,
     config_mcp: bool,
+    subagents: bool,
 ) -> String {
     let mut allow: Vec<String> = tools
         .iter()
@@ -222,6 +234,9 @@ fn settings_json(
     }
     if config_mcp {
         allow.extend(crate::config_mcp::claude_tools());
+    }
+    if subagents {
+        allow.extend(crate::subagents::claude_tools());
     }
     let ask: Vec<&str> = tools.iter().copied().filter(|t| *t == "Bash").collect();
     let mut permissions = json!({"allow": allow, "deny": deny, "ask": ask});
@@ -311,6 +326,8 @@ struct State {
     memory: bool,
     /// The SAIO configuration MCP server and tools are expected.
     config_mcp: bool,
+    /// The SAIO subagents MCP server and tools are expected.
+    subagents: bool,
     started: bool,
     turn: Option<u32>,
     interrupting: bool,
@@ -339,6 +356,7 @@ impl State {
             user_config: false,
             memory: false,
             config_mcp: false,
+            subagents: false,
             started: false,
             turn: None,
             interrupting: false,
@@ -375,12 +393,18 @@ impl State {
                     self.tools.contains(&t)
                         || (self.memory && crate::memory::is_claude_tool(t))
                         || (self.config_mcp && crate::config_mcp::is_claude_tool(t))
+                        || (self.subagents && crate::subagents::is_claude_tool(t))
                         || (self.user_config && t.starts_with("mcp__"))
                 })
             })
         });
-        let mcp_ok =
-            self.user_config || claude_servers_ok(&v["mcp_servers"], self.memory, self.config_mcp);
+        let mcp_ok = self.user_config
+            || claude_servers_ok(
+                &v["mcp_servers"],
+                self.memory,
+                self.config_mcp,
+                self.subagents,
+            );
         if !tools_ok || !mcp_ok || v["permissionMode"] != "default" {
             self.closed = true;
             return vec![

@@ -71,6 +71,12 @@ The processes SAIO can start are:
   only, opens no socket, enforces symlink checks on the config and project directories, validates
   every write through `Store`, and never reads or writes secret values; see
   [SAIO Config and Help modes](security/sessions.md#saio-config-and-help-modes));
+- the SAIO executable itself as `saio --subagent-mcp <project_root> <thread_id> <token>`, the
+  stdio server for delegated subagents in `ChatMode::Project` conversations (reads stdio only,
+  opens no socket, communicates with `ThreadSupervisor` through atomic, symlink-checked IPC files
+  under `.saio/sessions/<thread_id>/subagent_ipc/` authenticated by a per-session 128-bit token,
+  never attaches itself to child subagents, and enforces monotone permission narrowing; see
+  [Delegated subagents](security/sessions.md#delegated-subagents));
 - the updater's hand-off when the operator applies a staged update: the verified Windows
   installer with fixed arguments or the SAIO executable after a portable swap (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).

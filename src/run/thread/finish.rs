@@ -145,9 +145,16 @@ impl Worker {
         } else {
             self.paused_queues.remove(thread_id);
         }
+        if !interrupted && !stop_requested && thread.status == ThreadStatus::Idle {
+            self.try_dispatch_subagent_wakeup(thread_id);
+        }
         if !interrupted
             && !stop_requested
             && thread.status == ThreadStatus::Idle
+            && !self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some())
             && !thread.queued_messages.is_empty()
             && !self.git_jobs.contains_key(thread_id)
             && let Err(err) = self.dispatch_next_queued(thread_id)
@@ -231,6 +238,7 @@ impl Worker {
     }
 
     pub(super) fn enforce_budget_exceeded(&mut self, thread_id: &str, dim: BudgetDimension) {
+        self.stop_all_subagents_for_thread(thread_id, true);
         let mut remainder_secs = 0u64;
         if let Some(mut live) = self.sessions.remove(thread_id) {
             let (_, rem) = live.take_uncharged_secs();
@@ -336,7 +344,7 @@ impl Worker {
         }
     }
 
-    fn withdraw_pending_items<'a>(&self, ids: impl Iterator<Item = &'a str>) {
+    pub(super) fn withdraw_pending_items<'a>(&self, ids: impl Iterator<Item = &'a str>) {
         let Ok(now) = self.store.now() else {
             return;
         };
@@ -434,9 +442,11 @@ impl Worker {
         for (thread_id, dim) in budget_runtime_exceeded {
             self.enforce_budget_exceeded(&thread_id, dim);
         }
+        self.tick_subagents();
     }
 
     pub(super) fn shutdown_all(&mut self) {
+        self.shutdown_all_subagents();
         let sessions: Vec<(String, LiveSession)> = self.sessions.drain().collect();
         for (_, mut live) in sessions {
             live.deny_pending_and_shutdown("shutdown");

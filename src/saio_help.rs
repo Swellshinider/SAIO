@@ -53,7 +53,7 @@ SAIO is a native desktop app (zero WebView) for solo developers to run AI conver
   - **Recents**: collapsible list of recent conversations with live status dots.
   - **Settings** (sidebar footer): global **App Settings** with four sections:
     - **Appearance**: theme (`System`, `Light`, `Dark`), language (`en`, `pt-BR`, `es`), interface **Zoom** (50%–200%), remember window bounds.
-    - **Conversations**: max queued messages (default 10), max file attachments per message (default 8), idle client timeout in minutes (default 10), Enter vs `Ctrl+Enter` send behavior, and **Give agents a project memory** toggle.
+    - **Conversations**: max queued messages (default 10), max file attachments per message (default 8), idle client timeout in minutes (default 10), Enter vs `Ctrl+Enter` send behavior, **Give agents a project memory** toggle, **Allow agents to invoke subagents** toggle, and max concurrent subagents per conversation (default 4, 1–16).
     - **Providers**: **Subscription** (Claude Code, Codex, Antigravity), **Local** (llama.cpp, LM Studio), and **API Key** tabs; **Test** checks `--version` (or `/v1/models`), **Refresh** queries subscription usage.
     - **Updates**: check GitHub Releases on startup, show **Release Notes** after update, manual check/download/restart.
 
@@ -78,7 +78,8 @@ Type `/` in the composer to open autocomplete for **Commands**, **Skills**, and 
   - **Local** (default in composer): works directly in your project checkout. Only one active `Local` turn runs at a time per project.
   - **Worktree**: isolated Git worktree at `.saio/worktrees/<thread>/<thread>` on branch `saio/<thread>/<thread>`, starting from your last commit (uncommitted changes excluded).
 - **Permission modes**: `ReadOnly` (no writes or shell), `Plan` (read-only until plan approved), `Ask` (one-time inline approval per write/command/network effect), `Auto` (permits actions within profile and project policy; destructive commands still ask under guarded shell).
-- **Inspector** (`Ctrl+\` / `Cmd+\`): metadata, linked task, budget meters (with **Extend limit**), active skills/instructions, **Changes** tab (diffs, **Commit**, **Discard**, plus **Merge**, **Push**, and **Open pull request** on `Worktree` threads), and **Run** tab (**Overview**, **Log**, **Events**) when hosting a workflow run.
+- **Inspector** (`Ctrl+\` / `Cmd+\`): metadata, linked task, budget meters (with **Extend limit**), active skills/instructions, **Changes** tab (diffs, **Commit**, **Discard**, plus **Merge**, **Push**, and **Open pull request** on `Worktree` threads), **Run** tab (**Overview**, **Log**, **Events**) when hosting a workflow run, and **Subagents** tab (live subagent list, metadata, worktree branches, and full transcripts) when a conversation spawns subagents.
+- **Subagents**: in project chat (`ChatMode::Project`), agents can delegate subtasks to isolated child agents across any enabled provider, model, or SAIO `AgentProfile` through the local stdio `saio_subagents` MCP server (`subagent_catalog`, `subagent_spawn`, `subagent_wait`, `subagent_status`, `subagent_list`, `subagent_message`, `subagent_stop`). Subagents run either blocking (`background: false`, showing a live "Waiting for subagent…" bar) or in parallel in the background (`background: true`, with explicit `subagent_wait` or automatic reactive wakeup when finished). Read-only subagents share the parent workspace; parallel write subagents can request `workspace: "worktree"` for an isolated Git worktree. Permissions never exceed the parent conversation (read-only in `/plan`), approvals appear inline with a subagent badge, usage rolls up into the parent thread budget, and subagent cards expand inline or open in the Inspector **Subagents** tab. Toggle globally or adjust concurrency in **Settings → Conversations**.
 - **Queued messages**: follow-up messages queue FIFO while a turn runs (Edit, Remove, Clear, Send next); pauses on Stop, failure, budget limit, or restart.
 - **Archive, Restore & Delete**: in the conversation `⋯` menu or sidebar row (modal confirmation). Archiving commits a worktree to its branch and removes the folder; restoring rebuilds the worktree on the next message. Deleting removes the transcript permanently (optional branch deletion for worktrees).
 
@@ -167,7 +168,7 @@ Opened via project `⋯` → **Automations**:
 ### Quick "Where is...?" Index
 
 - **Theme, language, zoom**: Sidebar **Settings → Appearance**
-- **Enter key behavior, queue/attachment limits, project memory toggle**: Sidebar **Settings → Conversations**
+- **Enter key behavior, queue/attachment limits, project memory, subagents toggle & concurrency**: Sidebar **Settings → Conversations**
 - **Enable/test Claude Code, Codex, Antigravity, llama.cpp, LM Studio**: Sidebar **Settings → Providers**
 - **Check for updates / Release Notes**: Sidebar **Settings → Updates** (or title bar **Update** pill)
 - **Agents, Roles, Skills, Instructions**: Sidebar **Agents** (four tabs)
@@ -280,11 +281,13 @@ fn append_live_summary(
 
     let _ = writeln!(
         out,
-        "- **App preferences**: theme={}, locale={}, zoom={}%, project_memory={}, send_with_enter={}, max_queued_messages={}, max_attachments={}, idle_timeout_minutes={}",
+        "- **App preferences**: theme={}, locale={}, zoom={}%, project_memory={}, subagents_enabled={}, max_concurrent_subagents={}, send_with_enter={}, max_queued_messages={}, max_attachments={}, idle_timeout_minutes={}",
         registry.theme.key(),
         locale,
         registry.zoom,
         registry.project_memory,
+        registry.subagents_enabled,
+        registry.max_concurrent_subagents,
         registry.send_with_enter,
         registry.max_queued_messages,
         registry.max_attachments,

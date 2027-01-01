@@ -936,3 +936,170 @@ fn plan_proposal_card_renders_pending_writable_readonly_and_resolved_states(
         assert!(visual_cx.debug_bounds("plan-approve-prop-ok").is_none());
     }
 }
+
+#[gpui_kit::test]
+fn subagent_card_waiting_banner_and_inspector_tab_render_in_all_locales_and_themes(
+    cx: &mut TestAppContext,
+) {
+    use crate::project::{Registry, ThemePreference};
+    use crate::run::fake::{Scripted, one_agent, seeded};
+    use std::sync::Arc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+        crate::app::bind_keys(cx);
+    });
+
+    let seed = seeded("ui-subagents", one_agent);
+    let root = seed.dir.0.clone();
+    let app_store = crate::store::Store::open_app(&seed.app_db).unwrap();
+    let agent = app_store.agent(&seed.profile).unwrap();
+    let mut thread = seed
+        .create_thread(ThreadCreate {
+            profile_id: agent.id.clone(),
+            location: ExecutionLocation::Worktree,
+            ..Default::default()
+        })
+        .unwrap();
+    thread.status = ThreadStatus::Running;
+    thread.active_turn = 1;
+    let now = thread.created_at.clone();
+
+    let sub = SubagentRun {
+        id: "sa_ui_1".into(),
+        parent_thread_id: thread.id.clone(),
+        parent_turn: 1,
+        title: "Codebase Explorer".into(),
+        profile_id: String::new(),
+        profile_name: "Claude Code".into(),
+        provider_id: "claude-code".into(),
+        model: "haiku".into(),
+        effort: ReasoningEffort::Default,
+        access: SubagentAccess::ReadOnly,
+        workspace: SubagentWorkspace::Inherit,
+        background: false,
+        permission_mode: PermissionMode::ReadOnly,
+        status: SubagentStatus::Running,
+        active_turn: 1,
+        task: "Find all authentication routes".into(),
+        result_summary: Some("Found auth routes in src/auth.rs".into()),
+        error_code: None,
+        error_detail: None,
+        usage: ThreadUsage {
+            turns: 1,
+            input_tokens: 400,
+            output_tokens: 120,
+            total_tokens: 520,
+            cost_usd: Some(0.01),
+            runtime_seconds: 6,
+        },
+        tool_calls_count: 3,
+        worktree_branch: None,
+        base_commit: None,
+        worktree_checkpoint: None,
+        changed_files: Vec::new(),
+        notified_parent: false,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        finished_at: None,
+    };
+
+    let items = vec![
+        ThreadItem {
+            id: "ti_sub_card".into(),
+            thread_id: thread.id.clone(),
+            turn: 1,
+            seq: 1,
+            created_at: now.clone(),
+            kind: ThreadItemKind::SubagentCard {
+                subagent_id: sub.id.clone(),
+            },
+        },
+        ThreadItem {
+            id: "ti_sub_notif".into(),
+            thread_id: thread.id.clone(),
+            turn: 1,
+            seq: 2,
+            created_at: now.clone(),
+            kind: ThreadItemKind::SubagentNotification {
+                subagent_id: sub.id.clone(),
+                title: sub.title.clone(),
+                status: SubagentStatus::Completed,
+                summary: "Found auth routes in src/auth.rs".into(),
+            },
+        },
+    ];
+    let sub_items = vec![ThreadItem {
+        id: "si_1".into(),
+        thread_id: sub.id.clone(),
+        turn: 1,
+        seq: 1,
+        created_at: now,
+        kind: ThreadItemKind::AgentMessage {
+            text: "Found auth routes in `src/auth.rs`.".into(),
+            streaming: true,
+        },
+    }];
+
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    for loc in Locale::ALL {
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            visual_cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.set_locale(loc);
+                    theme::apply(pref, Some(window), cx);
+                    app.inspector_open = true;
+                    let st = &mut app.projects[0].screens.threads;
+                    st.set_thread_for_test(thread.clone(), items.clone());
+                    st.cached_subagents.insert(sub.id.clone(), sub.clone());
+                    st.cached_subagent_order = vec![sub.id.clone()];
+                    st.cached_subagent_items
+                        .insert(sub.id.clone(), sub_items.clone());
+                    st.focus_subagent(&sub.id);
+                    cx.notify();
+                })
+            });
+            draw(visual_cx);
+            assert!(
+                visual_cx.debug_bounds("subagent-card-sa_ui_1").is_some(),
+                "SubagentCard missing for {loc:?}/{pref:?}"
+            );
+            assert!(
+                visual_cx
+                    .debug_bounds("thread-waiting-subagents-banner")
+                    .is_some(),
+                "Waiting banner missing for {loc:?}/{pref:?}"
+            );
+            assert!(
+                visual_cx
+                    .debug_bounds("thread-inspector-subagents")
+                    .is_some(),
+                "Subagents Inspector tab missing for {loc:?}/{pref:?}"
+            );
+        }
+    }
+}

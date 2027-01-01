@@ -8,6 +8,7 @@ mod nodes;
 mod providers;
 mod runs;
 mod skills;
+mod subagents;
 mod threads;
 mod triggers;
 
@@ -19,6 +20,7 @@ pub use nodes::*;
 pub use providers::*;
 pub use runs::*;
 pub use skills::*;
+pub use subagents::*;
 pub use threads::*;
 pub use triggers::*;
 

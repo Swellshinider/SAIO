@@ -66,6 +66,7 @@ impl Worker {
             ChatMode::Help | ChatMode::Project => None,
         };
         let use_memory = !chat_mode.is_saio_assistant() && self.limits().project_memory;
+        let use_subagents = !chat_mode.is_saio_assistant() && self.limits().subagents_enabled;
         // Before anything is made on disk: check session support and static attachment rules so
         // an unsupported backend or denied/malformed attachment never creates and discards a tree.
         if !self.backend.sessions_supported() {
@@ -182,6 +183,7 @@ impl Worker {
             instructions_fp,
             use_memory,
             config_mcp,
+            use_subagents,
         ) {
             Ok(live) => live,
             // The conversation is already on screen: the failure shows in it, and the next
@@ -207,15 +209,19 @@ impl Worker {
                 &self.root,
                 &self.redactor,
             ),
-            ChatMode::Project => build_session_preamble_with_guidance(
-                &profile,
-                &policy,
-                permission_mode,
-                &resolved_skills,
-                &resolved_instructions,
-                live.memory,
-                &self.redactor,
-            ),
+            ChatMode::Project => {
+                let sub_note = self.build_parent_subagents_note(live.subagents_enabled);
+                build_session_preamble_with_guidance(
+                    &profile,
+                    &policy,
+                    permission_mode,
+                    &resolved_skills,
+                    &resolved_instructions,
+                    live.memory,
+                    sub_note.as_deref(),
+                    &self.redactor,
+                )
+            }
         };
         let first_turn_text = match file_block {
             Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{cleaned}"),
@@ -239,7 +245,7 @@ impl Worker {
 
     /// Whether Stop was pressed while the client was opening: the turn then ends unsent, and
     /// the queued Stop command finds nothing left to do.
-    fn stopped_while_opening(&mut self, thread_id: &str) -> bool {
+    pub(super) fn stopped_while_opening(&mut self, thread_id: &str) -> bool {
         let stopped = self.take_stop_requested(thread_id);
         if stopped {
             self.stop_consumed_by_finish.insert(thread_id.to_owned());
@@ -483,6 +489,7 @@ impl Worker {
             ChatMode::Help | ChatMode::Project => None,
         };
         let use_memory = !chat_mode.is_saio_assistant() && self.limits().project_memory;
+        let use_subagents = !chat_mode.is_saio_assistant() && self.limits().subagents_enabled;
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
@@ -550,6 +557,7 @@ impl Worker {
                     || live.skills_fingerprint != skills_fp
                     || live.instructions_fingerprint != instructions_fp
                     || live.memory != use_memory
+                    || live.subagents_enabled != use_subagents
                     || live.chat_mode != chat_mode
                     || live.config_mcp != config_mcp
                     || live.endpoint != self.local_endpoint(&profile)
@@ -571,7 +579,10 @@ impl Worker {
             &prior_items,
             needs_new_session,
         )?;
-        let extra_context = join_context_blocks(run_context.as_deref(), file_block.as_deref());
+        let pending_sub_context = self.take_pending_subagent_context(thread_id);
+        let combined_run_sub =
+            join_context_blocks(run_context.as_deref(), pending_sub_context.as_deref());
+        let extra_context = join_context_blocks(combined_run_sub.as_deref(), file_block.as_deref());
         let turn_text = if needs_new_session {
             let message = build_history_prompt(
                 &self.redactor,
@@ -592,15 +603,19 @@ impl Worker {
                     &self.root,
                     &self.redactor,
                 ),
-                ChatMode::Project => build_session_preamble_with_guidance(
-                    &profile,
-                    &policy,
-                    thread.permission_mode,
-                    &resolved_skills,
-                    &resolved_instructions,
-                    use_memory,
-                    &self.redactor,
-                ),
+                ChatMode::Project => {
+                    let sub_note = self.build_parent_subagents_note(use_subagents);
+                    build_session_preamble_with_guidance(
+                        &profile,
+                        &policy,
+                        thread.permission_mode,
+                        &resolved_skills,
+                        &resolved_instructions,
+                        use_memory,
+                        sub_note.as_deref(),
+                        &self.redactor,
+                    )
+                }
             };
             format!("{preamble}\n\n{message}")
         } else {
@@ -704,6 +719,7 @@ impl Worker {
                 instructions_fp,
                 use_memory,
                 config_mcp,
+                use_subagents,
             ) {
                 Ok(live) => live,
                 Err(err) => {
@@ -748,8 +764,9 @@ impl Worker {
     pub(super) fn stop_turn(&mut self, thread_id: &str) -> Result<()> {
         self.take_stop_requested(thread_id);
         self.paused_queues.insert(thread_id.to_owned());
+        let stopped_subs = self.stop_all_subagents_for_thread(thread_id, true);
         let Some(live) = self.sessions.get_mut(thread_id) else {
-            if self.stop_consumed_by_finish.remove(thread_id) {
+            if self.stop_consumed_by_finish.remove(thread_id) || stopped_subs > 0 {
                 return Ok(());
             }
             let thread = self.store.thread(thread_id)?;
@@ -760,7 +777,7 @@ impl Worker {
             return Err(Error::Validation("invalid_state"));
         };
         if live.active_turn.is_none() {
-            if self.stop_consumed_by_finish.remove(thread_id) {
+            if self.stop_consumed_by_finish.remove(thread_id) || stopped_subs > 0 {
                 return Ok(());
             }
             return Err(Error::Validation("invalid_state"));
@@ -787,6 +804,13 @@ impl Worker {
         request_id: &str,
         approved: bool,
     ) -> Result<()> {
+        let is_parent_approval = self
+            .sessions
+            .get(thread_id)
+            .is_some_and(|live| live.pending_approvals.contains_key(request_id));
+        if !is_parent_approval && request_id.contains(':') {
+            return self.resolve_subagent_approval(thread_id, request_id, approved);
+        }
         let Some(live) = self.sessions.get_mut(thread_id) else {
             return Err(Error::Validation("approval_stale"));
         };
@@ -859,6 +883,7 @@ impl Worker {
         let thread = self.store.thread(thread_id)?;
         if thread.status.is_active()
             || self.git_jobs.contains_key(thread_id)
+            || self.has_active_subagents_for_thread(thread_id)
             || self
                 .sessions
                 .get(thread_id)
@@ -866,6 +891,7 @@ impl Worker {
         {
             return Err(Error::Validation("thread_active"));
         }
+        self.cleanup_subagents_for_thread(thread_id, false, false);
         // The client holds the worktree, so it goes first. If the worktree then cannot be
         // saved, the thread stays as it was and the next message opens a new session.
         if let Some(mut live) = self.sessions.remove(thread_id) {
@@ -900,6 +926,7 @@ impl Worker {
         };
         if thread.status.is_active()
             || self.git_jobs.contains_key(thread_id)
+            || self.has_active_subagents_for_thread(thread_id)
             || self
                 .sessions
                 .get(thread_id)
@@ -916,6 +943,7 @@ impl Worker {
         {
             return Err(Error::Validation("worktree_failed"));
         }
+        self.cleanup_subagents_for_thread(thread_id, true, delete_branch);
         if let Some(mut live) = self.sessions.remove(thread_id) {
             live.deny_pending_and_shutdown("deleted");
         }

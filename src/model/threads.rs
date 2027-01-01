@@ -687,6 +687,10 @@ pub enum ThreadItemKind {
         decided_at: Option<Iso8601>,
         #[serde(default)]
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_title: Option<String>,
     },
     Error {
         code: String,
@@ -700,6 +704,15 @@ pub enum ThreadItemKind {
     },
     /// Embedded workflow run card (populated when workflow-from-thread integration lands).
     RunCard { run_id: String },
+    /// Embedded delegated subagent card inside the parent conversation stream.
+    SubagentCard { subagent_id: String },
+    /// Compact notice recorded when a background subagent wakes up its parent thread.
+    SubagentNotification {
+        subagent_id: String,
+        title: String,
+        status: SubagentStatus,
+        summary: String,
+    },
     PlanProposal {
         proposal_id: String,
         turn: u32,

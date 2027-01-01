@@ -70,19 +70,21 @@ fn tools_follow_controls_and_read_only_mode() {
 fn settings_allow_only_readers_and_ask_for_bash() {
     let all = controls(true, true, true, true);
     let tools = tools(&all, PermissionMode::Auto);
-    let settings: Value =
-        serde_json::from_str(&settings_json(&tools, &all.deny, false, false, false)).unwrap();
+    let settings: Value = serde_json::from_str(&settings_json(
+        &tools, &all.deny, false, false, false, false,
+    ))
+    .unwrap();
     assert_eq!(
         settings,
         json!({"permissions": {"allow": ["Read", "Grep", "Glob"],
             "deny": ["Bash(git push)"], "ask": ["Bash"]}})
     );
     let readers: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false, false)).unwrap();
     assert_eq!(readers["permissions"]["ask"], json!([]));
     // With the operator's settings loaded, SAIO's file still sets the mode it checks for.
     let user: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], true, false, false)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], true, false, false, false)).unwrap();
     assert_eq!(user["permissions"]["defaultMode"], "default");
 }
 
@@ -241,9 +243,9 @@ fn memory_adds_its_configuration_and_permissions_only_when_on() {
     assert_eq!(without, plain);
 
     let off: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, false, false)).unwrap();
     let allowed: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, true, false)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, true, false, false)).unwrap();
     let allow = |v: &Value| -> Vec<String> {
         v["permissions"]["allow"]
             .as_array()
@@ -658,10 +660,10 @@ fn config_mcp_combines_with_memory_and_is_verified_on_init() {
     )
     .unwrap();
 
-    assert!(mcp_config_json(None, None).is_none());
+    assert!(mcp_config_json(None, None, None).is_none());
 
     let only_cfg: Value =
-        serde_json::from_str(&mcp_config_json(None, Some(&cfg)).unwrap()).unwrap();
+        serde_json::from_str(&mcp_config_json(None, Some(&cfg), None).unwrap()).unwrap();
     assert!(
         only_cfg["mcpServers"]
             .get(crate::config_mcp::SERVER)
@@ -670,12 +672,12 @@ fn config_mcp_combines_with_memory_and_is_verified_on_init() {
     assert!(only_cfg["mcpServers"].get(crate::memory::SERVER).is_none());
 
     let both: Value =
-        serde_json::from_str(&mcp_config_json(Some(&mem), Some(&cfg)).unwrap()).unwrap();
+        serde_json::from_str(&mcp_config_json(Some(&mem), Some(&cfg), None).unwrap()).unwrap();
     assert!(both["mcpServers"].get(crate::config_mcp::SERVER).is_some());
     assert!(both["mcpServers"].get(crate::memory::SERVER).is_some());
 
     let cfg_settings: Value =
-        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, true)).unwrap();
+        serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false, true, false)).unwrap();
     let allow: Vec<&str> = cfg_settings["permissions"]["allow"]
         .as_array()
         .unwrap()

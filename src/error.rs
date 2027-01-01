@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 118] = [
+    pub const ALL_CODES: [&'static str; 124] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -139,6 +139,12 @@ impl Error {
         "trigger_cycle",
         "trigger_invalid",
         "effect_uncertain",
+        "subagent_disabled",
+        "subagent_limit_reached",
+        "subagent_write_denied",
+        "subagent_workspace_busy",
+        "subagent_not_found",
+        "subagent_nesting_denied",
     ];
 
     pub fn code(&self) -> &'static str {

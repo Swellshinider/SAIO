@@ -11,6 +11,7 @@ mod instructions;
 mod plan;
 mod preamble;
 mod queue;
+mod subagents;
 mod supervisor;
 mod worktrees;
 

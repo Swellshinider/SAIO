@@ -121,6 +121,8 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
                 status: ThreadApprovalStatus::Pending,
                 decided_at: None,
                 reason: None,
+                subagent_id: None,
+                subagent_title: None,
             },
         })
         .unwrap();

@@ -158,9 +158,10 @@ asked for (`client_mismatch`); the builds checked by hand are listed in
 [verified clients](verified-clients.md#verified-clients). The client is found and started the way the runner starts it: the PATH lookup, plain
 arguments for a `.cmd` shim, the environment allowlist (with the [local server](agent-processes.md#local-servers)
 variables for a local server provider), and a process-tree kill on shutdown, close or crash. Every message goes over stdin. SAIO opens no network listener, and the only MCP servers it
-offers a client are the stdio [project memory](#project-memory) server (`saio_memory`) and,
-exclusively in `/config` conversations, the stdio [SAIO configuration](#saio-config-and-help-modes)
-server (`saio_config`). The wire format alone cannot certify a permission mode, so each adapter
+offers a client are the stdio [project memory](#project-memory) server (`saio_memory`), the stdio
+[subagent delegation](#delegated-subagents) server (`saio_subagents`, only in `ChatMode::Project`
+parent conversations when enabled), and, exclusively in `/config` conversations, the stdio
+[SAIO configuration](#saio-config-and-help-modes) server (`saio_config`). The wire format alone cannot certify a permission mode, so each adapter
 checks the client's start-up controls before it accepts a turn.
 
 - Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers
@@ -260,6 +261,38 @@ strict workspace read-only boundaries:
   nonce (`-----BEGIN SAIO HELP REFERENCE <nonce>-----` /
   `-----END SAIO HELP REFERENCE <nonce>-----`), and labeled as reference data that grants no
   permissions.
+
+## Delegated subagents
+
+When **Allow agents to invoke subagents** is enabled in App Settings → Conversations, top-level
+`ChatMode::Project` conversations attach the local stdio `saio_subagents` MCP server
+(`saio --subagent-mcp <project_root> <thread_id> <token>`):
+
+- **Zero sockets and symlink-safe IPC.** Requests and responses pass through atomic
+  `create_new`/rename files under `.saio/sessions/<thread_id>/subagent_ipc/{req,res}/`,
+  symlink-checked at every path segment and authenticated by a random 128-bit per-session token.
+  When the parent client closes stdin, the MCP process exits cleanly.
+- **No recursive spawning.** Subagents never receive `saio_subagents` or `saio_config`, bounding
+  delegation depth to 1 and limiting concurrent active subagents per conversation to
+  `max_concurrent_subagents` (default 4, 1–16).
+- **Monotone permission narrowing.** A subagent's effective permissions are the intersection of
+  its parent conversation's permissions, the requested `access` (`read_only` by default or
+  `read_write`), any chosen `AgentProfile`'s permissions, and the project's `ToolPolicy`.
+  Read-only and `Plan` conversations reject `read_write` subagents fail-closed
+  (`subagent_write_denied`).
+- **Concurrent writer isolation.** Multiple `read_only` subagents share the parent's `workdir` in
+  parallel. At most one `read_write` subagent may share the parent's `workdir` at a time
+  (`subagent_workspace_busy`); parallel writers must request `workspace: "worktree"`, giving each
+  its own isolated Git worktree (`.saio/worktrees/<subagent_id>/<subagent_id>` on branch
+  `saio/<parent_thread_id>/<subagent_id>`).
+- **Approvals and budget rollup.** Operator approvals required by a subagent surface inline in
+  the parent conversation with a subagent badge and route one-time replies to that subagent's
+  session. Subagent token, cost, and runtime usage roll up into the parent thread's budget;
+  exceeding a hard limit stops both the parent and its active subagents.
+- **Untrusted result boundary.** Subagent outputs returned to the parent (blocking or via
+  reactive wakeup) are sanitized, redacted, capped at 16,000 characters, and wrapped in
+  nonce-delimited `-----BEGIN SUBAGENT RESULT <nonce>-----` / `-----END SUBAGENT RESULT <nonce>-----`
+  markers that grant no permissions and override no rules.
 
 ## Attached files, skills, search and export
 
