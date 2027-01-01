@@ -515,11 +515,17 @@ impl AutomationWorker {
             if !was_enabled {
                 self.paused_reason = None;
             }
+            if self.tracked.is_none()
+                && workflow_deleted
+                && matches!(
+                    self.paused_reason.as_deref(),
+                    None | Some("reopened" | "operator")
+                )
+            {
+                self.fail_check("workflow_not_found", None, None);
+                return;
+            }
             if self.tracked.is_none() && self.paused_reason.is_none() {
-                if workflow_deleted {
-                    self.fail_check("workflow_not_found", None, None);
-                    return;
-                }
                 let current = self.current_phase();
                 match current {
                     AutomationPhase::Stopped => {
@@ -631,6 +637,14 @@ impl AutomationWorker {
                 } else if let Some(reason) = self.paused_reason.clone() {
                     self.next_check_at = None;
                     self.set_phase(AutomationPhase::Paused { reason }, None);
+                } else if !self.config.workflow_id.trim().is_empty()
+                    && matches!(
+                        self.ensure_workflow_exists(self.config.workflow_id.trim()),
+                        Err(Error::Validation("workflow_not_found"))
+                    )
+                {
+                    self.fail_check("workflow_not_found", None, None);
+                    return;
                 } else {
                     let delay = if self.config.chain_on_success {
                         self.chain_delay
@@ -740,7 +754,11 @@ impl AutomationWorker {
                 "error",
             );
         }
-        if code != "run_active" && code != "task_not_open" && self.config.pause_on_failure {
+        if code != "run_active"
+            && code != "task_not_open"
+            && (self.config.pause_on_failure
+                || (self.config.enabled && code == "workflow_not_found"))
+        {
             self.handle_pause(&code);
         } else {
             self.finish_idle_or_wait();
@@ -1059,7 +1077,7 @@ impl AutomationWorker {
     fn fail_check(&mut self, code: &str, task_id: Option<String>, task_title: Option<String>) {
         self.set_error(code);
         self.log_entry(self.config.picker_mode, task_id, task_title, code, "error");
-        if self.config.pause_on_failure {
+        if self.config.pause_on_failure || (self.config.enabled && code == "workflow_not_found") {
             self.handle_pause(code);
         } else {
             self.finish_idle_or_wait();

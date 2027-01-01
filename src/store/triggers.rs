@@ -131,13 +131,6 @@ impl Store {
         Ok(saved)
     }
 
-    /// A workflow with a task picker step takes no taskless run, and every trigger starts one.
-    /// An unreadable workflow is left for its start to report.
-    pub fn flow_needs_task(&self, app_store: &Store, flow_id: &str) -> bool {
-        self.resolve_project_flow(app_store, flow_id)
-            .is_ok_and(|flow| flow.picker_seconds().is_some())
-    }
-
     /// `save_trigger` for the operator: refuses to enable a trigger that could never start.
     pub fn save_usable_trigger(
         &self,
@@ -145,9 +138,23 @@ impl Store {
         trigger: &ProjectTrigger,
     ) -> Result<ProjectTrigger> {
         if trigger.enabled
-            && app_store.is_some_and(|app| self.flow_needs_task(app, &trigger.flow_id))
+            && let Some(app) = app_store
         {
-            return Err(Error::Validation("task_required"));
+            match self.resolve_project_flow(app, trigger.flow_id.trim()) {
+                Err(Error::NotFound) => return Err(Error::Validation("workflow_not_found")),
+                Ok(flow) if flow.picker_seconds().is_some() => {
+                    return Err(Error::Validation("task_required"));
+                }
+                _ => {}
+            }
+            if let TriggerSpec::FlowCompleted { source_flow_id, .. } = &trigger.spec
+                && matches!(
+                    self.resolve_project_flow(app, source_flow_id.trim()),
+                    Err(Error::NotFound)
+                )
+            {
+                return Err(Error::Validation("workflow_not_found"));
+            }
         }
         self.save_trigger(trigger)
     }

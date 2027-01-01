@@ -689,6 +689,25 @@ fn deleted_workflow_shows_clear_notice_and_configure_hint(cx: &mut TestAppContex
     assert!(shown(cx, "runs-auto-missing-flow-notice"));
     assert!(!shown(cx, "runs-auto-error-notice"));
 
+    // Boot-paused ("reopened") with a deleted workflow renders only the paused notice (no duplicate).
+    app.update(cx, |app, cx| {
+        app.projects[0]
+            .screens
+            .runs
+            .automation
+            .set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Paused {
+                    reason: "reopened".into(),
+                },
+                last_error: None,
+                last_check_at: None,
+            }));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(shown(cx, "runs-auto-paused-notice"));
+    assert!(!shown(cx, "runs-auto-missing-flow-notice"));
+
     // Paused with workflow_not_found shows only the pause notice (no duplicate warning or error).
     app.update(cx, |app, cx| {
         app.projects[0]
@@ -713,7 +732,7 @@ fn deleted_workflow_shows_clear_notice_and_configure_hint(cx: &mut TestAppContex
     click(cx, "runs-auto-configure");
     assert!(shown(cx, "runs-auto-workflow-deleted-hint"));
 
-    // Trigger with deleted workflow cannot be saved until a real workflow is chosen.
+    // Trigger with deleted workflow shows warning hint in Edit modal and refuses to save.
     click(cx, "runs-auto-close");
     with_store(&app, cx, |store| {
         store.save_trigger(&schedule(&flow_id)).unwrap();
@@ -727,6 +746,7 @@ fn deleted_workflow_shows_clear_notice_and_configure_hint(cx: &mut TestAppContex
         });
     });
     draw(cx);
+    assert!(shown(cx, "automations-trigger-workflow-deleted-hint"));
     click(cx, "automations-trigger-save");
     assert!(shown(cx, "automations-trigger-error"));
     app.read_with(cx, |app, _| {
@@ -743,11 +763,51 @@ fn deleting_workflow_used_by_automation_warns_in_confirmation(cx: &mut TestAppCo
     let seed = seeded("wf-del-in-use", one_agent);
     let flow_id = seed.flow.clone();
     let (_dir, app, cx) = open(seed, cx);
+    app.read_with(cx, |app, _| {
+        assert!(!crate::ui::workflows::workflow_in_use(app, &flow_id));
+    });
+    // Trigger flow_id match.
+    with_store(&app, cx, |store| {
+        store.save_trigger(&schedule(&flow_id)).unwrap();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(crate::ui::workflows::workflow_in_use(app, &flow_id));
+    });
+    let trig_id = with_store(&app, cx, |s| s.triggers().unwrap()[0].id.clone());
+    with_store(&app, cx, |store| {
+        store.delete_trigger(&trig_id).unwrap();
+    });
+    // FlowCompleted source_flow_id match.
+    with_store(&app, cx, |store| {
+        store
+            .save_trigger(&ProjectTrigger {
+                name: "Chain".into(),
+                flow_id: "wf-other".into(),
+                enabled: true,
+                spec: TriggerSpec::FlowCompleted {
+                    source_flow_id: flow_id.clone(),
+                    on_status: "succeeded".into(),
+                },
+                ..ProjectTrigger::default()
+            })
+            .unwrap();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(crate::ui::workflows::workflow_in_use(app, &flow_id));
+        assert!(!crate::ui::workflows::workflow_in_use(app, "wf-unused"));
+    });
+    let chain_id = with_store(&app, cx, |s| s.triggers().unwrap()[0].id.clone());
+    with_store(&app, cx, |store| {
+        store.delete_trigger(&chain_id).unwrap();
+    });
+    // Task automation match + rendered confirmation warning.
     app.update(cx, |app, cx| {
         let root = app.projects[0].root.clone();
         automation::update_config(app, &root, |c| c.workflow_id = flow_id.clone(), cx);
+        let in_use = crate::ui::workflows::workflow_in_use(app, &flow_id);
+        assert!(in_use);
         app.global_view = crate::app::GlobalView::Workflows;
-        app.workflows_ui.confirm_delete = Some((flow_id.clone(), "One".into(), true));
+        app.workflows_ui.confirm_delete = Some((flow_id.clone(), "One".into(), in_use));
         cx.notify();
     });
     draw(cx);

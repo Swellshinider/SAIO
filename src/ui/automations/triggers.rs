@@ -455,6 +455,15 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 });
             }));
 
+        let missing_target_flow =
+            list.flows_loaded && !list.flows.iter().any(|(fid, _)| fid == &trigger.flow_id);
+        let missing_flow = missing_target_flow
+            || (list.flows_loaded
+                && matches!(
+                    &trigger.spec,
+                    TriggerSpec::FlowCompleted { source_flow_id, .. }
+                        if !list.flows.iter().any(|(fid, _)| fid == source_flow_id)
+                ));
         let view = cx.entity().clone();
         let (r_menu, t_menu, name) = (root.to_path_buf(), id.clone(), trigger.name.clone());
         let menu_selector = format!("trigger-menu-{id}");
@@ -481,6 +490,7 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 )
                 .item(
                     PopupMenuItem::new(locale.text("runs.page.triggers.run_now").to_owned())
+                        .disabled(missing_target_flow)
                         .on_click(move |_, _, cx| {
                             view_run.update(cx, |app, cx| run_now(app, &root_run, &id_run, cx));
                         }),
@@ -497,13 +507,6 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 )
             });
 
-        let missing_flow = list.flows_loaded
-            && (!list.flows.iter().any(|(fid, _)| fid == &trigger.flow_id)
-                || matches!(
-                    &trigger.spec,
-                    TriggerSpec::FlowCompleted { source_flow_id, .. }
-                        if !list.flows.iter().any(|(fid, _)| fid == source_flow_id)
-                ));
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -608,12 +611,20 @@ pub(super) fn modal(
     let s = theme::surfaces(cx);
     let page = &app.projects[index].screens.runs.page;
     let form = page.editor.as_ref()?;
+    let flows_loaded = page.list.as_ref().is_some_and(|list| list.flows_loaded);
     let flows: Vec<(String, String)> = page
         .list
         .as_ref()
         .map(|list| list.flows.clone())
         .unwrap_or_default();
     let choose = locale.text("runs.triggers.choose_flow").to_owned();
+    let deleted_label = locale.text("runs.page.deleted_workflow").to_owned();
+    let flow_missing =
+        flows_loaded && !form.flow.is_empty() && !flows.iter().any(|(id, _)| *id == form.flow);
+    let source_missing = form.kind == "flow_completed"
+        && flows_loaded
+        && !form.source.is_empty()
+        && !flows.iter().any(|(id, _)| *id == form.source);
     let labelled = |label: &str, control: AnyElement, cx: &App| {
         widgets::field(locale.text(label).to_owned(), None, control, cx).min_w_0()
     };
@@ -688,11 +699,16 @@ pub(super) fn modal(
             ));
         }
         "flow_completed" => {
+            let source_empty = if source_missing {
+                &deleted_label
+            } else {
+                &choose
+            };
             let source = select(
                 "automations-trigger-source",
                 &form.source,
                 flows.clone(),
-                &choose,
+                source_empty,
                 |form, picked| form.source = picked.to_owned(),
                 root,
                 cx,
@@ -709,11 +725,16 @@ pub(super) fn modal(
         }
     }
 
+    let flow_empty = if flow_missing {
+        &deleted_label
+    } else {
+        &choose
+    };
     let flow = select(
         "automations-trigger-flow",
         &form.flow,
         flows,
-        &choose,
+        flow_empty,
         |form, picked| form.flow = picked.to_owned(),
         root,
         cx,
@@ -727,6 +748,19 @@ pub(super) fn modal(
     body = body
         .child(part("runs.page.triggers.part_then"))
         .child(labelled("runs.triggers.workflow", flow, cx))
+        .when(flow_missing || source_missing, |col| {
+            col.child(
+                div()
+                    .debug_selector(|| "automations-trigger-workflow-deleted-hint".into())
+                    .child(theme::notice(
+                        Tone::Warning,
+                        locale
+                            .text("runs.automation.workflow_deleted_hint")
+                            .to_owned(),
+                        cx,
+                    )),
+            )
+        })
         .child(labelled("runs.triggers.name", name, cx));
     if let Some(error) = &form.error {
         body = body.child(

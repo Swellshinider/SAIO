@@ -8,6 +8,8 @@ mod clipboard;
 mod condition_inspector;
 mod data_picker;
 mod editor;
+#[cfg(test)]
+pub(crate) use editor::workflow_in_use;
 mod execution_tab;
 mod flow_inspector;
 mod form;

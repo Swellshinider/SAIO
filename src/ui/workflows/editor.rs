@@ -310,7 +310,7 @@ pub(super) fn render_editor(
 }
 
 /// Whether any open project references `flow_id` in its task automation or triggers.
-pub(super) fn workflow_in_use(app: &SaioApp, flow_id: &str) -> bool {
+pub(crate) fn workflow_in_use(app: &SaioApp, flow_id: &str) -> bool {
     app.projects.iter().any(|entry| {
         let Mode::Project(ws) = &entry.mode else {
             return false;

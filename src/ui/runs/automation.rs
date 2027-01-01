@@ -25,6 +25,7 @@ pub(crate) struct UiState {
     pub(crate) draft: AutomationConfig,
     pub(crate) logs: Vec<AutomationLogEntry>,
     workflows: Vec<(String, String)>,
+    workflows_loaded: bool,
     /// Interval of each workflow whose version in this project has a task picker step.
     card_seconds: BTreeMap<String, u32>,
     agents: Vec<(String, String)>,
@@ -44,6 +45,7 @@ impl Default for UiState {
             draft: AutomationConfig::default(),
             logs: Vec::new(),
             workflows: Vec::new(),
+            workflows_loaded: false,
             card_seconds: BTreeMap::new(),
             agents: Vec::new(),
             interval_input: None,
@@ -79,6 +81,10 @@ impl UiState {
         &self.workflows
     }
 
+    pub(in crate::ui) fn workflows_loaded(&self) -> bool {
+        self.workflows_loaded
+    }
+
     pub(super) fn invalidate_inputs(&mut self) {
         self.interval_input = None;
         self.prompt_input = None;
@@ -107,6 +113,7 @@ impl UiState {
         if let Ok(logs) = store.automation_logs() {
             self.logs = logs;
         }
+        self.workflows_loaded = false;
         if let Some(app_store) = app_store {
             if let Ok(flows) = app_store.flows() {
                 self.card_seconds = flows
@@ -117,6 +124,7 @@ impl UiState {
                     })
                     .collect();
                 self.workflows = flows.into_iter().map(|f| (f.id, f.name)).collect();
+                self.workflows_loaded = true;
             }
             if let Ok(agents) = app_store.agents() {
                 self.agents = agents
@@ -326,6 +334,21 @@ fn save_settings(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
         .unwrap_or(entry.screens.runs.automation.saved.enabled);
     let mut to_save = entry.screens.runs.automation.draft.clone();
     to_save.enabled = persisted_enabled;
+    if !to_save.workflow_id.trim().is_empty()
+        && let Some(app_store) = app.app_store.as_ref()
+        && matches!(
+            ws.store
+                .resolve_project_flow(app_store, to_save.workflow_id.trim()),
+            Err(Error::NotFound)
+        )
+    {
+        app.toasts.push(
+            super::super::error_text(locale, &Error::Validation("workflow_not_found")),
+            Tone::Danger,
+        );
+        cx.notify();
+        return;
+    }
     match ws.store.save_automation_config(&to_save) {
         Ok(saved) => {
             let ui = &mut entry.screens.runs.automation;
@@ -484,7 +507,7 @@ pub(in crate::ui) fn render_form(
                 .map(|(_, name)| name.clone())
         })
         .flatten();
-    let wf_missing = !cur_wf.is_empty() && app.app_store.is_some() && found_wf.is_none();
+    let wf_missing = !cur_wf.is_empty() && ui.workflows_loaded && found_wf.is_none();
     let wf_label = if cur_wf.is_empty() {
         locale.text("runs.automation.workflow_choose").to_owned()
     } else if let Some(name) = found_wf {
@@ -715,6 +738,7 @@ pub(in crate::ui) fn render_form(
             .debug_selector(|| "runs-auto-save".into())
             .primary()
             .small()
+            .disabled(wf_missing)
             .label(locale.text("runs.automation.save").to_owned())
             .on_click(cx.listener(move |app, _, _, cx| {
                 save_settings(app, &r_save, cx);
@@ -772,7 +796,10 @@ fn render_activity(logs: &[AutomationLogEntry], locale: Locale, cx: &App) -> Div
             .as_deref()
             .map(logs::plain)
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| locale.text("runs.automation.activity.no_task").to_owned());
+            .or_else(|| {
+                (entry.outcome == "none_ready")
+                    .then(|| locale.text("runs.automation.activity.no_task").to_owned())
+            });
         let reason = reason_text(locale, &entry.reason);
         let (out_tone, out_label) = outcome_badge(locale, &entry.outcome);
 
@@ -803,14 +830,16 @@ fn render_activity(logs: &[AutomationLogEntry], locale: Locale, cx: &App) -> Div
                                 .child(minute(&entry.at)),
                         )
                         .child(theme::chip(mode_chip, cx))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(s.text)
-                                .truncate()
-                                .child(title),
-                        )
+                        .when_some(title, |row, title| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(s.text)
+                                    .truncate()
+                                    .child(title),
+                            )
+                        })
                         .when(!reason.is_empty(), |row| {
                             row.child(
                                 div()

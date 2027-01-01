@@ -35,7 +35,7 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 .map(|(_, name)| name.as_str())
         })
         .flatten();
-    let workflow_missing = chosen && app.app_store.is_some() && found_workflow.is_none();
+    let workflow_missing = chosen && ui.workflows_loaded() && found_workflow.is_none();
 
     let sentence = if chosen {
         let seconds = ui
@@ -179,8 +179,11 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
             AutomationPhase::Paused { reason } => Some(reason.as_str()),
             _ => None,
         };
-        let paused_for_missing =
-            workflow_missing && matches!(reason, Some("workflow_not_found" | "not_found"));
+        let paused_for_missing = workflow_missing
+            && matches!(
+                reason,
+                Some("workflow_not_found" | "not_found" | "reopened" | "operator")
+            );
         if let Some(reason) = reason {
             let notice_reason = if paused_for_missing {
                 "workflow_not_found"
