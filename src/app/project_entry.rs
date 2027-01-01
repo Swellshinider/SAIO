@@ -630,7 +630,13 @@ impl ProjectEntry {
                         .unwrap_or_else(|| ui::runs::Refusal::for_error(error.code()));
                     let title = flow_name
                         .filter(|n| !n.trim().is_empty())
-                        .unwrap_or_else(|| flow_id.clone());
+                        .unwrap_or_else(|| {
+                            if error.code() == "workflow_not_found" {
+                                locale.text("runs.page.deleted_workflow").to_owned()
+                            } else {
+                                flow_id.clone()
+                            }
+                        });
                     self.record_start_refusal(flow_id, title, refusal.clone());
                     if !said {
                         let text = refusal.text(locale);

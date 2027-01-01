@@ -158,9 +158,13 @@ pub fn prepare_or_enqueue(
 ) -> Result<Admission> {
     let (flow, agents) = app_store.snapshot(|app| {
         let flow = match req.flow_version {
-            Some(version) => app.flow_at_version(&req.flow_id, version)?,
-            None => store.resolve_project_flow(app, &req.flow_id)?,
-        };
+            Some(version) => app.flow_at_version(&req.flow_id, version),
+            None => store.resolve_project_flow(app, &req.flow_id),
+        }
+        .map_err(|err| match err {
+            Error::NotFound => Error::Validation("workflow_not_found"),
+            other => other,
+        })?;
         Ok((flow, app.agents()?))
     })?;
 

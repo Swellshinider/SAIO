@@ -26,11 +26,14 @@ pub(super) struct List {
     pub(super) triggers_paused: bool,
     /// Every workflow, as (id, name).
     pub(super) flows: Vec<(String, String)>,
+    /// Whether `flows` was loaded from the app database.
+    pub(super) flows_loaded: bool,
     /// Listed runs that have no conversation and cannot get one: no agent is enabled.
     pub(super) hostless: HashSet<String>,
 }
 
 fn read(store: &Store, app_store: Option<&Store>) -> Result<List> {
+    let flows_loaded = app_store.is_some();
     let flows = match app_store {
         Some(app_store) => app_store
             .flows()?
@@ -64,6 +67,7 @@ fn read(store: &Store, app_store: Option<&Store>) -> Result<List> {
             triggers: store.triggers()?,
             triggers_paused: store.trigger_state()?.paused,
             flows,
+            flows_loaded,
             hostless,
         })
     })
@@ -203,7 +207,16 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
             .flows
             .iter()
             .find(|(id, _)| *id == entry.flow_id)
-            .map_or(entry.flow_id.as_str(), |(_, name)| name.as_str());
+            .map_or_else(
+                || {
+                    if list.flows_loaded {
+                        locale.text("runs.page.deleted_workflow")
+                    } else {
+                        entry.flow_id.as_str()
+                    }
+                },
+                |(_, name)| name.as_str(),
+            );
         let label = format!("#{} {}", position + 1, plain(flow));
         let (id, subject) = (entry.id.clone(), label.clone());
         let cancel = cancel_button(

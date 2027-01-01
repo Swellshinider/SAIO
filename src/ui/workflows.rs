@@ -8,6 +8,8 @@ mod clipboard;
 mod condition_inspector;
 mod data_picker;
 mod editor;
+#[cfg(test)]
+pub(crate) use editor::workflow_in_use;
 mod execution_tab;
 mod flow_inspector;
 mod form;
@@ -274,8 +276,8 @@ pub struct State {
     pub(super) editing: Option<Editing>,
     /// The workflow card under the pointer, which shows its duplicate and delete buttons.
     hovered_flow: Option<String>,
-    /// The workflow (id, name) the delete confirmation asks about.
-    pub(crate) confirm_delete: Option<(String, String)>,
+    /// The workflow (id, name, in_use) the delete confirmation asks about.
+    pub(crate) confirm_delete: Option<(String, String, bool)>,
     /// A workflow waiting to replace the one the project's task picker runs.
     confirm_picker: Option<String>,
     /// The copied steps, pasted into any workflow opened afterwards.

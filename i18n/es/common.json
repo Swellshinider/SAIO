@@ -146,6 +146,7 @@
   "cli.startup": "SAIO no pudo abrir su ventana.",
   "cli.internal": "SAIO encontró un error interno.",
   "error.not_found": "El elemento ya no existe.",
+  "error.workflow_not_found": "El flujo de trabajo se eliminó o ya no existe. Elige otro flujo de trabajo o crea uno en Flujos.",
   "error.task_required": "Este flujo de trabajo empieza con un paso Selector de tareas, así que necesita una tarea.",
   "error.task_not_open": "La tarea ya no está abierta.",
   "error.locked": "Este proyecto ya está abierto en otro proceso de SAIO.",

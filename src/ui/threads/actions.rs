@@ -785,12 +785,11 @@ pub(crate) fn launch_from_composer(
             cx.notify();
             return false;
         };
-        let flow_name = app_store
+        let found_flow_name = app_store
             .find::<crate::model::WorkflowDefinition>(crate::store::FLOW, &flow_id)
             .ok()
             .flatten()
-            .map(|f| f.name)
-            .unwrap_or_else(|| flow_id.clone());
+            .map(|f| f.name);
         let refusal = match &task_source {
             RunTaskSource::Existing(id) | RunTaskSource::Claim(id) => {
                 runs::check_start(&ws.store, app_store, id, &flow_id)
@@ -799,6 +798,18 @@ pub(crate) fn launch_from_composer(
                 runs::check_flow_start(Some(&ws.store), app_store, &flow_id)
             }
         };
+        let flow_name = found_flow_name.unwrap_or_else(|| {
+            if refusal.as_ref().is_some_and(|r| {
+                matches!(
+                    r.key.as_str(),
+                    "runs.refusal.flow_gone" | "error.workflow_not_found"
+                )
+            }) {
+                app.locale.text("runs.page.deleted_workflow").to_owned()
+            } else {
+                flow_id.clone()
+            }
+        });
         if let Some(reason) = refusal {
             (None, Err((flow_name, reason)))
         } else if let Some(runner) = runner {
@@ -978,7 +989,16 @@ pub(crate) fn launch_workflow_in_thread(
                     .flatten()
             })
             .map(|f| f.name)
-            .unwrap_or_else(|| flow_id.to_owned());
+            .unwrap_or_else(|| {
+                if matches!(
+                    reason.key.as_str(),
+                    "runs.refusal.flow_gone" | "error.workflow_not_found"
+                ) {
+                    app.locale.text("runs.page.deleted_workflow").to_owned()
+                } else {
+                    flow_id.to_owned()
+                }
+            });
         app.toasts.push(reason.text(app.locale), Tone::Danger);
         app.projects[index].screens.threads.refusal(reason.clone());
         app.projects[index].record_start_refusal(flow_id.to_owned(), flow_name, reason);

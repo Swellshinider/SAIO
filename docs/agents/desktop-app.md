@@ -482,9 +482,13 @@ lists the runs; a run is followed and controlled [in its conversation](#followin
   priority open task → Build"), with the status badge (`Stopped`, `Waiting · Xm`, `Picking task…`,
   `Running`, `Paused`), **Start** / **Resume** or **Pause**, **Check now** and **Configure**. With
   no workflow chosen the sentence asks for one, and **Start** and **Check now** are disabled. When
-  paused (including on project reopen, run failure, cancellation or pending approval), a warning
-  says why, alongside any other recorded error; a pause caused by a pending approval clears
-  automatically once the run resumes or succeeds. **Configure** opens the **Task automation** form:
+  the configured workflow is deleted, the sentence labels it as a deleted workflow, **Start** /
+  **Resume** and **Check now** are disabled, and a warning directs the operator to **Configure** to
+  choose another workflow. When
+  paused (including on project reopen, run failure, cancellation, deleted workflow or pending
+  approval), a warning says why, alongside any other recorded error; a pause caused by a pending
+  approval clears automatically once the run resumes or succeeds. **Configure** opens the **Task
+  automation** form:
   **Workflow**, **Interval (minutes)** (1 to 1440; a workflow with a **Task Picker** step shows
   the step's seconds instead), **How to choose the task** (**Highest priority (automatic)** or
   **Chosen by an AI agent** with an enabled **Picker agent** and optional **Picker instructions**),
@@ -496,7 +500,9 @@ lists the runs; a run is followed and controlled [in its conversation](#followin
   **Schedule** (10 to 86400 seconds), **File watch** (a directory inside the project and a file
   pattern), **Task event**, **Git event** or **Flow completed** (a source workflow and its
   status). **Then** takes the **Workflow** and a **Name**, which is required. An enabled trigger
-  cannot run a workflow that needs a task. **Run now** starts the workflow as a manual start,
+  cannot run a workflow that needs a task. A trigger referencing a deleted workflow labels it as a
+  deleted workflow with a warning to edit it, and refuses to save until an existing workflow is
+  chosen. **Run now** starts the workflow as a manual start,
   without the inputs a firing carries. Reopening a project with an enabled trigger pauses the
   triggers, and **Resume triggers** turns them back on.
 - **Runs.** The queued starts, each with **Cancel** (which asks), then the newest 50 runs:

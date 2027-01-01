@@ -635,26 +635,182 @@ fn a_sentence_says_when_and_what_in_every_language() {
         on_status: String::new(),
     };
     assert_eq!(
-        triggers::sentence(Locale::English, &spec, "f", &flows),
+        triggers::sentence(Locale::English, &spec, "f", &flows, true),
         "When Build finishes → Build"
+    );
+    assert_eq!(
+        triggers::sentence(Locale::English, &spec, "wf-gone", &flows, true),
+        "When Build finishes → Deleted workflow"
+    );
+    assert_eq!(
+        triggers::sentence(Locale::English, &spec, "wf-gone", &flows, false),
+        "When Build finishes → wf-gone"
     );
     for locale in Locale::ALL {
         for event in ["any", "created", "status_changed"] {
             let spec = TriggerSpec::TaskEvent {
                 event: event.into(),
             };
-            let text = triggers::sentence(locale, &spec, "f", &flows);
+            let text = triggers::sentence(locale, &spec, "f", &flows, true);
             assert!(!text.contains("runs.page"), "{text}");
         }
         for event in ["any", "branch_changed", "head_changed"] {
             let spec = TriggerSpec::GitEvent {
                 event: event.into(),
             };
-            let text = triggers::sentence(locale, &spec, "f", &flows);
+            let text = triggers::sentence(locale, &spec, "f", &flows, true);
             assert!(!text.contains("runs.page"), "{text}");
         }
     }
     assert_eq!(tasks::every(30), "30 s");
     assert_eq!(tasks::every(900), "15 min");
     assert_eq!(tasks::every(7200), "2 h");
+}
+
+#[gpui_kit::test]
+fn deleted_workflow_shows_clear_notice_and_configure_hint(cx: &mut TestAppContext) {
+    let seed = seeded("auto-deleted-flow", one_agent);
+    let flow_id = seed.flow.clone();
+    let (_dir, app, cx) = open(seed, cx);
+    app.update(cx, |app, cx| {
+        let root = app.projects[0].root.clone();
+        automation::update_config(app, &root, |c| c.workflow_id = flow_id.clone(), cx);
+        app.app_store
+            .as_ref()
+            .unwrap()
+            .delete_flow(&flow_id)
+            .unwrap();
+        app.global_config_changed();
+        cx.notify();
+    });
+    draw(cx);
+
+    // Without a workflow_not_found pause reason, the card still warns that the workflow was deleted.
+    assert!(shown(cx, "runs-auto-missing-flow-notice"));
+    assert!(!shown(cx, "runs-auto-error-notice"));
+
+    // Boot-paused ("reopened") with a deleted workflow renders only the paused notice (no duplicate).
+    app.update(cx, |app, cx| {
+        app.projects[0]
+            .screens
+            .runs
+            .automation
+            .set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Paused {
+                    reason: "reopened".into(),
+                },
+                last_error: None,
+                last_check_at: None,
+            }));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(shown(cx, "runs-auto-paused-notice"));
+    assert!(!shown(cx, "runs-auto-missing-flow-notice"));
+
+    // Paused with workflow_not_found shows only the pause notice (no duplicate warning or error).
+    app.update(cx, |app, cx| {
+        app.projects[0]
+            .screens
+            .runs
+            .automation
+            .set_status_override_for_test(Some(AutomationStatus {
+                phase: AutomationPhase::Paused {
+                    reason: "workflow_not_found".into(),
+                },
+                last_error: Some("workflow_not_found".into()),
+                last_check_at: None,
+            }));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(shown(cx, "runs-auto-paused-notice"));
+    assert!(!shown(cx, "runs-auto-missing-flow-notice"));
+    assert!(!shown(cx, "runs-auto-error-notice"));
+
+    // Opening Configure shows the deleted-workflow hint under the Workflow selector.
+    click(cx, "runs-auto-configure");
+    assert!(shown(cx, "runs-auto-workflow-deleted-hint"));
+
+    // Trigger with deleted workflow shows warning hint in Edit modal and refuses to save.
+    click(cx, "runs-auto-close");
+    with_store(&app, cx, |store| {
+        store.save_trigger(&schedule(&flow_id)).unwrap();
+    });
+    reload(&app, cx);
+    let trig_id = with_store(&app, cx, |s| s.triggers().unwrap()[0].id.clone());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let root = app.projects[0].root.clone();
+            triggers::open_editor(app, &root, Some(&trig_id), window, cx);
+        });
+    });
+    draw(cx);
+    assert!(shown(cx, "automations-trigger-workflow-deleted-hint"));
+    click(cx, "automations-trigger-save");
+    assert!(shown(cx, "automations-trigger-error"));
+    app.read_with(cx, |app, _| {
+        let form = app.projects[0].screens.runs.page.editor.as_ref().unwrap();
+        assert_eq!(
+            form.error.as_deref(),
+            Some(app.locale.text("error.workflow_not_found"))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn deleting_workflow_used_by_automation_warns_in_confirmation(cx: &mut TestAppContext) {
+    let seed = seeded("wf-del-in-use", one_agent);
+    let flow_id = seed.flow.clone();
+    let (_dir, app, cx) = open(seed, cx);
+    app.read_with(cx, |app, _| {
+        assert!(!crate::ui::workflows::workflow_in_use(app, &flow_id));
+    });
+    // Trigger flow_id match.
+    with_store(&app, cx, |store| {
+        store.save_trigger(&schedule(&flow_id)).unwrap();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(crate::ui::workflows::workflow_in_use(app, &flow_id));
+    });
+    let trig_id = with_store(&app, cx, |s| s.triggers().unwrap()[0].id.clone());
+    with_store(&app, cx, |store| {
+        store.delete_trigger(&trig_id).unwrap();
+    });
+    // FlowCompleted source_flow_id match.
+    with_store(&app, cx, |store| {
+        store
+            .save_trigger(&ProjectTrigger {
+                name: "Chain".into(),
+                flow_id: "wf-other".into(),
+                enabled: true,
+                spec: TriggerSpec::FlowCompleted {
+                    source_flow_id: flow_id.clone(),
+                    on_status: "succeeded".into(),
+                },
+                ..ProjectTrigger::default()
+            })
+            .unwrap();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(crate::ui::workflows::workflow_in_use(app, &flow_id));
+        assert!(!crate::ui::workflows::workflow_in_use(app, "wf-unused"));
+    });
+    let chain_id = with_store(&app, cx, |s| s.triggers().unwrap()[0].id.clone());
+    with_store(&app, cx, |store| {
+        store.delete_trigger(&chain_id).unwrap();
+    });
+    // Task automation match + rendered confirmation warning.
+    app.update(cx, |app, cx| {
+        let root = app.projects[0].root.clone();
+        automation::update_config(app, &root, |c| c.workflow_id = flow_id.clone(), cx);
+        let in_use = crate::ui::workflows::workflow_in_use(app, &flow_id);
+        assert!(in_use);
+        app.global_view = crate::app::GlobalView::Workflows;
+        app.workflows_ui.confirm_delete = Some((flow_id.clone(), "One".into(), in_use));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(shown(cx, "wf-delete-backdrop"));
+    assert!(shown(cx, "wf-delete-in-use"));
 }

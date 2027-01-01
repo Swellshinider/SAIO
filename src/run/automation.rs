@@ -18,7 +18,7 @@ use super::git::one_line;
 use super::report::{self, Report};
 use super::session::default_redactor;
 use super::{AgentJob, Backend, Waker};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::*;
 use crate::providers;
 use crate::store::Store;
@@ -477,6 +477,34 @@ impl AutomationWorker {
     fn handle_reload_config(&mut self) {
         let was_enabled = self.config.enabled;
         self.reload_from_store();
+        let workflow_id = self.config.workflow_id.trim().to_owned();
+        let workflow_check = if workflow_id.is_empty() {
+            Ok(())
+        } else {
+            self.ensure_workflow_exists(&workflow_id)
+        };
+        let workflow_deleted =
+            matches!(workflow_check, Err(Error::Validation("workflow_not_found")));
+
+        if workflow_check.is_ok() {
+            self.clear_error_if(|code| matches!(code, "workflow_not_found" | "not_found"));
+            if matches!(
+                self.paused_reason.as_deref(),
+                Some("workflow_not_found" | "not_found")
+            ) {
+                self.paused_reason = Some("operator".to_owned());
+                if self.config.enabled && self.tracked.is_none() {
+                    self.next_check_at = None;
+                    self.set_phase(
+                        AutomationPhase::Paused {
+                            reason: "operator".into(),
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+
         if !self.config.enabled {
             self.paused_reason = None;
             if self.tracked.is_none() {
@@ -486,6 +514,16 @@ impl AutomationWorker {
         } else {
             if !was_enabled {
                 self.paused_reason = None;
+            }
+            if self.tracked.is_none()
+                && workflow_deleted
+                && matches!(
+                    self.paused_reason.as_deref(),
+                    None | Some("reopened" | "operator")
+                )
+            {
+                self.fail_check("workflow_not_found", None, None);
+                return;
             }
             if self.tracked.is_none() && self.paused_reason.is_none() {
                 let current = self.current_phase();
@@ -599,6 +637,14 @@ impl AutomationWorker {
                 } else if let Some(reason) = self.paused_reason.clone() {
                     self.next_check_at = None;
                     self.set_phase(AutomationPhase::Paused { reason }, None);
+                } else if !self.config.workflow_id.trim().is_empty()
+                    && matches!(
+                        self.ensure_workflow_exists(self.config.workflow_id.trim()),
+                        Err(Error::Validation("workflow_not_found"))
+                    )
+                {
+                    self.fail_check("workflow_not_found", None, None);
+                    return;
                 } else {
                     let delay = if self.config.chain_on_success {
                         self.chain_delay
@@ -708,7 +754,11 @@ impl AutomationWorker {
                 "error",
             );
         }
-        if code != "run_active" && code != "task_not_open" && self.config.pause_on_failure {
+        if code != "run_active"
+            && code != "task_not_open"
+            && (self.config.pause_on_failure
+                || (self.config.enabled && code == "workflow_not_found"))
+        {
             self.handle_pause(&code);
         } else {
             self.finish_idle_or_wait();
@@ -738,6 +788,10 @@ impl AutomationWorker {
         let workflow_id = self.config.workflow_id.trim().to_owned();
         if workflow_id.is_empty() {
             self.fail_check("workflow_required", None, None);
+            return;
+        }
+        if let Err(err) = self.ensure_workflow_exists(&workflow_id) {
+            self.fail_check(err.code(), None, None);
             return;
         }
 
@@ -1023,7 +1077,7 @@ impl AutomationWorker {
     fn fail_check(&mut self, code: &str, task_id: Option<String>, task_title: Option<String>) {
         self.set_error(code);
         self.log_entry(self.config.picker_mode, task_id, task_title, code, "error");
-        if self.config.pause_on_failure {
+        if self.config.pause_on_failure || (self.config.enabled && code == "workflow_not_found") {
             self.handle_pause(code);
         } else {
             self.finish_idle_or_wait();
@@ -1044,17 +1098,34 @@ impl AutomationWorker {
         }
     }
 
+    fn app_store(&self) -> Result<&Store> {
+        if let Some(store) = self.app_store.get() {
+            return Ok(store);
+        }
+        let store = Store::open_app(&self.app_db)?;
+        let _ = self.app_store.set(store);
+        self.app_store
+            .get()
+            .ok_or(Error::Validation("app_db_unavailable"))
+    }
+
+    fn ensure_workflow_exists(&self, workflow_id: &str) -> Result<()> {
+        let app = self.app_store()?;
+        self.store
+            .resolve_project_flow(app, workflow_id)
+            .map(|_| ())
+            .map_err(|err| match err {
+                Error::NotFound => Error::Validation("workflow_not_found"),
+                other => other,
+            })
+    }
+
     /// The task picker step of the chosen workflow sets the interval; without one, or when the
     /// workflow cannot be read, the configured minutes do.
     fn interval_duration(&self) -> Duration {
-        if self.app_store.get().is_none()
-            && let Ok(app) = Store::open_app(&self.app_db)
-        {
-            let _ = self.app_store.set(app);
-        }
         let card = self
-            .app_store
-            .get()
+            .app_store()
+            .ok()
             .and_then(|app| {
                 let id = self.config.workflow_id.trim();
                 self.store.resolve_project_flow(app, id).ok()
@@ -1109,6 +1180,13 @@ impl AutomationWorker {
     fn clear_error(&self) {
         let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         guard.status.last_error = None;
+    }
+
+    fn clear_error_if(&self, pred: impl FnOnce(&str) -> bool) {
+        let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.status.last_error.as_deref().is_some_and(pred) {
+            guard.status.last_error = None;
+        }
     }
 
     fn set_last_check(&self, at: Option<Iso8601>) {

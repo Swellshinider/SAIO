@@ -894,7 +894,7 @@ fn global_agents_hub_roles_workflows_and_provider_tabs_work_headless(cx: &mut Te
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let flow = app.flows().unwrap().remove(0);
-            app.workflows_ui.confirm_delete = Some((flow.id, flow.name));
+            app.workflows_ui.confirm_delete = Some((flow.id, flow.name, false));
             cx.notify();
         });
     });

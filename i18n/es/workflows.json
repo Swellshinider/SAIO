@@ -10,6 +10,7 @@
   "workflows.duplicate": "Duplicar",
   "workflows.delete_title": "Eliminar flujo",
   "workflows.delete_body": "¿Eliminar este flujo? Las ejecuciones anteriores conservan su propia copia.",
+  "workflows.delete_in_use": "Este flujo de trabajo se usa en Automatización de tareas o en disparadores de un proyecto abierto. Automatización de tareas quedará en pausa y los disparadores no podrán ejecutarse hasta que elijas otro flujo de trabajo.",
   "workflows.deleted": "Flujo eliminado.",
   "workflows.copy_of": "Copia de {name}",
   "workflows.agent_missing": "Agente ausente",
