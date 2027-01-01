@@ -794,7 +794,17 @@ impl Worker {
 
         self.charge_parent_usage(&parent_id, &delta);
         let consumed_by_wait = self.check_pending_waits_for(subagent_id);
-        if !consumed_by_wait && sub.background && !sub.notified_parent && !interrupt_was_sent {
+        let covered_by_wait = self.is_covered_by_pending_wait(subagent_id);
+        let parent_budget_ok = self.store.thread(&parent_id).is_ok_and(|t| {
+            t.status != ThreadStatus::BudgetExceeded && t.budget.exhausted.is_none()
+        });
+        if !consumed_by_wait
+            && !covered_by_wait
+            && parent_budget_ok
+            && sub.background
+            && !sub.notified_parent
+            && !interrupt_was_sent
+        {
             self.enqueue_subagent_wakeup(&parent_id, subagent_id);
         }
         self.emit_changed(&parent_id);
@@ -886,7 +896,16 @@ impl Worker {
 
         self.charge_parent_usage(&parent_id, &delta);
         let consumed_by_wait = self.check_pending_waits_for(subagent_id);
-        if !consumed_by_wait && sub.background && !sub.notified_parent {
+        let covered_by_wait = self.is_covered_by_pending_wait(subagent_id);
+        let parent_budget_ok = self.store.thread(&parent_id).is_ok_and(|t| {
+            t.status != ThreadStatus::BudgetExceeded && t.budget.exhausted.is_none()
+        });
+        if !consumed_by_wait
+            && !covered_by_wait
+            && parent_budget_ok
+            && sub.background
+            && !sub.notified_parent
+        {
             self.enqueue_subagent_wakeup(&parent_id, subagent_id);
         }
         self.emit_changed(&parent_id);

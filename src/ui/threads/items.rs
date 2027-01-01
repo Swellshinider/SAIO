@@ -619,6 +619,9 @@ pub(super) fn render_thread_item(
                         .gap(px(8.0))
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(theme::status_dot(tone, cx))

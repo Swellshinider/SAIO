@@ -228,13 +228,14 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
                     .to_owned();
                 let title = clean_line(title);
                 let summary = clean_line(summary);
+                let heading = locale.format(
+                    "threads.subagent.wakeup_notice",
+                    &[("title", &title), ("status", &status_label)],
+                );
                 if summary.is_empty() {
-                    let _ = writeln!(block, "- **Subagent** `{title}` [{status_label}]\n");
+                    let _ = writeln!(block, "- {heading}\n");
                 } else {
-                    let _ = writeln!(
-                        block,
-                        "- **Subagent** `{title}` [{status_label}]: {summary}\n"
-                    );
+                    let _ = writeln!(block, "- {heading}: {summary}\n");
                 }
             }
             ThreadItemKind::PlanProposal { status, .. } => {

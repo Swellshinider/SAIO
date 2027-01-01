@@ -5,11 +5,11 @@
 //! to the live `ThreadSupervisor` exclusively through atomic files in
 //! `.saio/sessions/<parent_thread_id>/subagent_ipc/`. Opens no network socket.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -36,12 +36,14 @@ pub fn run(root: &Path, thread_id: &str, token: &str) -> i32 {
     if !valid_id(thread_id) || !valid_token(token) {
         return 1;
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let reader_cancel = cancel.clone();
+    let global_cancel = Arc::new(AtomicBool::new(false));
+    let in_flight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
+    let reader_cancel = global_cancel.clone();
+    let reader_in_flight = in_flight.clone();
     let (tx, rx) = mpsc::channel::<io::Result<Vec<u8>>>();
 
-    // Read stdin on a dedicated thread so a parent crash/EOF cancels any blocking wait tool
-    // immediately instead of leaving an orphaned MCP process.
+    // Read stdin on a dedicated thread so a parent crash/EOF cancels all in-flight waits
+    // immediately instead of leaving orphaned MCP processes or threads.
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut input = stdin.lock();
@@ -54,10 +56,16 @@ pub fn run(root: &Path, thread_id: &str, token: &str) -> i32 {
             {
                 Ok(0) => {
                     reader_cancel.store(true, Ordering::SeqCst);
+                    for flag in reader_in_flight.lock().unwrap().values() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
                     break;
                 }
                 Ok(_) if line.len() > MAX_LINE => {
                     reader_cancel.store(true, Ordering::SeqCst);
+                    for flag in reader_in_flight.lock().unwrap().values() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
                     let _ = tx.send(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "line too long",
@@ -71,6 +79,9 @@ pub fn run(root: &Path, thread_id: &str, token: &str) -> i32 {
                 }
                 Err(err) => {
                     reader_cancel.store(true, Ordering::SeqCst);
+                    for flag in reader_in_flight.lock().unwrap().values() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
                     let _ = tx.send(Err(err));
                     break;
                 }
@@ -78,7 +89,12 @@ pub fn run(root: &Path, thread_id: &str, token: &str) -> i32 {
         }
     });
 
-    let mut output = io::stdout().lock();
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let write_reply = |out: &Arc<Mutex<io::Stdout>>, reply: &Value| -> bool {
+        let mut guard = out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(guard, "{reply}").is_ok() && guard.flush().is_ok()
+    };
+
     for msg in rx {
         let line = match msg {
             Ok(line) => line,
@@ -87,12 +103,60 @@ pub fn run(root: &Path, thread_id: &str, token: &str) -> i32 {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(root, thread_id, token, &message, &cancel),
-            Err(_) => Some(failure(Value::Null, PARSE_ERROR, "parse error")),
+        let message = match serde_json::from_slice::<Value>(&line) {
+            Ok(message) => message,
+            Err(_) => {
+                if !write_reply(&stdout, &failure(Value::Null, PARSE_ERROR, "parse error")) {
+                    return 1;
+                }
+                continue;
+            }
         };
-        if let Some(reply) = reply
-            && (writeln!(output, "{reply}").is_err() || output.flush().is_err())
+
+        // Handle MCP cancellation notifications immediately without blocking.
+        if message["method"].as_str() == Some("notifications/cancelled") {
+            if let Some(req_id) = message["params"].get("requestId") {
+                let key = req_id.to_string();
+                if let Some(flag) = in_flight.lock().unwrap().get(&key) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            continue;
+        }
+
+        // Dispatch `tools/call` on a worker thread so parallel blocking waits run
+        // concurrently and `ping` / `tools/list` / `notifications/cancelled` stay responsive.
+        if message["method"].as_str() == Some("tools/call")
+            && let Some(id) = message.get("id").cloned()
+        {
+            let key = id.to_string();
+            let call_cancel = Arc::new(AtomicBool::new(global_cancel.load(Ordering::SeqCst)));
+            in_flight
+                .lock()
+                .unwrap()
+                .insert(key.clone(), call_cancel.clone());
+            let root = root.to_path_buf();
+            let thread_id = thread_id.to_owned();
+            let token = token.to_owned();
+            let params = message["params"].clone();
+            let out = stdout.clone();
+            let map = in_flight.clone();
+            std::thread::spawn(move || {
+                let outcome = call(&root, &thread_id, &token, &params, &call_cancel);
+                map.lock().unwrap().remove(&key);
+                let reply = match outcome {
+                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    Err((code, text)) => failure(id, code, text),
+                };
+                let mut guard = out.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = writeln!(guard, "{reply}");
+                let _ = guard.flush();
+            });
+            continue;
+        }
+
+        if let Some(reply) = handle(root, thread_id, token, &message, &global_cancel)
+            && !write_reply(&stdout, &reply)
         {
             return 1;
         }
@@ -412,7 +476,7 @@ fn call(
             };
             if task.chars().count() > MAX_TASK_CHARS {
                 return Ok(tool_error(format!(
-                    "empty_message: task exceeds {MAX_TASK_CHARS} characters"
+                    "limits_invalid: task exceeds {MAX_TASK_CHARS} characters"
                 )));
             }
             let effort = match parse_effort(opt_str(args, "effort").as_deref()) {
@@ -508,7 +572,7 @@ fn call(
             };
             if message.chars().count() > MAX_TASK_CHARS {
                 return Ok(tool_error(format!(
-                    "empty_message: message exceeds {MAX_TASK_CHARS} characters"
+                    "limits_invalid: message exceeds {MAX_TASK_CHARS} characters"
                 )));
             }
             let background = args

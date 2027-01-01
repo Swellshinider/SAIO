@@ -412,6 +412,7 @@ impl State {
 
     pub(crate) fn focus_run(&mut self, run_id: &str) {
         self.focused_run = Some(run_id.to_owned());
+        self.subagents_tab = false;
     }
 
     pub(crate) fn focus_subagent(&mut self, subagent_id: &str) {
@@ -482,6 +483,8 @@ impl State {
             self.delete_branch = false;
             self.confirm_cancel_run = None;
             self.focused_run = None;
+            self.focused_subagent = None;
+            self.subagents_tab = false;
             self.problem = None;
             self.last_item_count = 0;
             self.reply_input = None;
@@ -498,6 +501,9 @@ impl State {
         self.cached_instructions = None;
         self.cached_policy = None;
         self.cached_runs.clear();
+        self.cached_subagents.clear();
+        self.cached_subagent_order.clear();
+        self.cached_subagent_items.clear();
         self.stale = true;
     }
 

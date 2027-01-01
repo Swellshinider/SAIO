@@ -718,3 +718,343 @@ fn subagent_approval_surfaces_inline_on_parent_and_routes_reply() {
         ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
     });
 }
+
+#[test]
+fn subagent_message_refuses_write_after_parent_switches_to_plan_mode() {
+    let (dir, ws, profile_id) = setup_project("sub-msg-plan", true);
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &project::tests::app_db_beside(&dir.0),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+
+    let thread = ws
+        .store
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile_id, ExecutionLocation::Local),
+        )
+        .unwrap();
+
+    // Turn 1 (writable): spawn a ReadWrite subagent that finishes and stays idle.
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    fake.sessions.push(ScriptedTurn::Reply {
+        deltas: vec!["First edit done".into()],
+        reasoning: vec![],
+        tools: vec![],
+        files: vec![],
+        usage: ThreadUsage::default(),
+    });
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Do edit".into(),
+        attachments: Vec::new(),
+    });
+    wait("parent opened", || {
+        fake.sessions.opened.load(Ordering::SeqCst) >= 1
+    });
+    let token1 = fake
+        .sessions
+        .subagents
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .flatten()
+        .unwrap();
+
+    let w = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token1,
+        IpcOp::Spawn {
+            task: "Edit file".into(),
+            title: Some("Writer".into()),
+            profile: None,
+            provider: None,
+            model: None,
+            effort: ReasoningEffort::Default,
+            access: SubagentAccess::ReadWrite,
+            workspace: SubagentWorkspace::Inherit,
+            background: false,
+            timeout_seconds: Some(10),
+        },
+    );
+    assert!(w.ok, "initial write subagent failed: {w:?}");
+    let sub_id = w.data["subagent_id"].as_str().unwrap().to_owned();
+
+    // Settle parent turn 1, switch parent to Plan mode, then start turn 2.
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("parent idle after turn 1", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+    });
+    sup.send(ThreadCommand::SetPermissionMode {
+        thread_id: thread.id.clone(),
+        mode: PermissionMode::Plan,
+    });
+    wait("parent switched to plan", || {
+        ws.store.thread(&thread.id).unwrap().permission_mode == PermissionMode::Plan
+    });
+
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Now only plan".into(),
+        attachments: Vec::new(),
+    });
+    wait("parent turn 2 opened", || {
+        fake.sessions.opened.load(Ordering::SeqCst) >= 3
+    });
+    let token2 = fake
+        .sessions
+        .subagents
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|t| t.clone())
+        .unwrap();
+
+    // Attempting to message the old writable subagent from Plan mode MUST fail closed.
+    let denied = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token2,
+        IpcOp::Message {
+            subagent_id: sub_id,
+            message: "Edit another file anyway".into(),
+            background: true,
+            timeout_seconds: None,
+        },
+    );
+    assert!(!denied.ok);
+    assert_eq!(denied.error_code.as_deref(), Some("subagent_write_denied"));
+
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("parent settles", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+    });
+}
+
+#[test]
+fn stop_subagent_force_terminates_unresponsive_session_after_grace() {
+    let (dir, ws, profile_id) = setup_project("sub-force-stop", true);
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn_with_timeouts(
+        &project::db_path(&dir.0),
+        &project::tests::app_db_beside(&dir.0),
+        &dir.0,
+        fake.clone(),
+        Duration::from_secs(600),
+        Duration::from_millis(80),
+    )
+    .unwrap();
+
+    let thread = ws
+        .store
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile_id, ExecutionLocation::Local),
+        )
+        .unwrap();
+
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    // Subagent ignores interrupt (confirm_interrupt: false) — grace timer must force-stop it!
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: false,
+        initial_delta: None,
+    });
+
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Start stubborn subagent".into(),
+        attachments: Vec::new(),
+    });
+    wait("parent opened", || {
+        fake.sessions.opened.load(Ordering::SeqCst) >= 1
+    });
+    let token = fake
+        .sessions
+        .subagents
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .flatten()
+        .unwrap();
+
+    let s = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token,
+        IpcOp::Spawn {
+            task: "Hang forever".into(),
+            title: Some("Stubborn".into()),
+            profile: None,
+            provider: None,
+            model: None,
+            effort: ReasoningEffort::Default,
+            access: SubagentAccess::ReadOnly,
+            workspace: SubagentWorkspace::Inherit,
+            background: true,
+            timeout_seconds: None,
+        },
+    );
+    assert!(s.ok);
+    let sub_id = s.data["subagent_id"].as_str().unwrap().to_owned();
+    wait("subagent running", || {
+        ws.store
+            .subagent(&sub_id)
+            .is_ok_and(|r| r.status == SubagentStatus::Running)
+    });
+
+    sup.send(ThreadCommand::StopSubagent {
+        thread_id: thread.id.clone(),
+        subagent_id: sub_id.clone(),
+    });
+    wait("stubborn subagent force cancelled", || {
+        ws.store
+            .subagent(&sub_id)
+            .is_ok_and(|r| r.status == SubagentStatus::Cancelled)
+    });
+
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("parent settles", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+    });
+}
+
+#[test]
+fn subagent_wait_all_does_not_enqueue_duplicate_reactive_wakeup() {
+    let (dir, ws, profile_id) = setup_project("sub-wait-no-dup", true);
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &project::tests::app_db_beside(&dir.0),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+
+    let thread = ws
+        .store
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile_id, ExecutionLocation::Local),
+        )
+        .unwrap();
+
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    fake.sessions.push(ScriptedTurn::Reply {
+        deltas: vec!["Fast A".into()],
+        reasoning: vec![],
+        tools: vec![],
+        files: vec![],
+        usage: ThreadUsage::default(),
+    });
+    fake.sessions.push(ScriptedTurn::Reply {
+        deltas: vec!["Fast B".into()],
+        reasoning: vec![],
+        tools: vec![],
+        files: vec![],
+        usage: ThreadUsage::default(),
+    });
+
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Gather A and B".into(),
+        attachments: Vec::new(),
+    });
+    wait("parent opened", || {
+        fake.sessions.opened.load(Ordering::SeqCst) >= 1
+    });
+    let token = fake
+        .sessions
+        .subagents
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .flatten()
+        .unwrap();
+
+    let s1 = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token,
+        IpcOp::Spawn {
+            task: "A".into(),
+            title: Some("A".into()),
+            profile: None,
+            provider: None,
+            model: None,
+            effort: ReasoningEffort::Default,
+            access: SubagentAccess::ReadOnly,
+            workspace: SubagentWorkspace::Inherit,
+            background: true,
+            timeout_seconds: None,
+        },
+    );
+    let s2 = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token,
+        IpcOp::Spawn {
+            task: "B".into(),
+            title: Some("B".into()),
+            profile: None,
+            provider: None,
+            model: None,
+            effort: ReasoningEffort::Default,
+            access: SubagentAccess::ReadOnly,
+            workspace: SubagentWorkspace::Inherit,
+            background: true,
+            timeout_seconds: None,
+        },
+    );
+    let id1 = s1.data["subagent_id"].as_str().unwrap().to_owned();
+    let id2 = s2.data["subagent_id"].as_str().unwrap().to_owned();
+
+    let gathered = call_ipc(
+        &dir.0,
+        &thread.id,
+        &token,
+        IpcOp::Wait {
+            subagent_ids: vec![id1, id2],
+            wait_all: true,
+            timeout_seconds: Some(10),
+        },
+    );
+    assert!(gathered.ok);
+
+    // Release parent turn 1 -> NO reactive wakeup turn 2 should fire!
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("parent settles", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let th = ws.store.thread(&thread.id).unwrap();
+    assert_eq!(
+        th.active_turn, 1,
+        "subagent_wait(all) should not trigger a duplicate reactive wakeup turn"
+    );
+}

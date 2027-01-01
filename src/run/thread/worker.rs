@@ -4,6 +4,7 @@ use super::*;
 
 impl Worker {
     pub(super) fn run_loop(mut self, rx: Receiver<Msg>, closing: Arc<AtomicBool>) {
+        let mut last_tick = Instant::now();
         loop {
             let poll = if self.sessions.values().any(|s| s.active_turn.is_some())
                 || self.active_subagent_count() > 0
@@ -12,7 +13,8 @@ impl Worker {
             } else {
                 TICK_INTERVAL
             };
-            match rx.recv_timeout(poll) {
+            let wait = poll.saturating_sub(last_tick.elapsed());
+            match rx.recv_timeout(wait) {
                 Ok(Msg::Command(ThreadCommand::Shutdown)) => {
                     self.shutdown_all();
                     break;
@@ -51,8 +53,8 @@ impl Worker {
                     result,
                 }) => {
                     if closing.load(Ordering::SeqCst) {
-                        if let Ok(mut out) = result {
-                            out.session.shutdown();
+                        if let Ok(out) = result {
+                            self.discard_open_outcome(&subagent_id, out);
                         }
                         self.shutdown_all();
                         break;
@@ -84,13 +86,26 @@ impl Worker {
                         self.shutdown_all();
                         break;
                     }
+                    last_tick = Instant::now();
                     self.tick();
                     self.sync_active_count();
+                    continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.shutdown_all();
                     break;
                 }
+            }
+            // Ensure continuous streaming events never starve subagent IPC polling,
+            // wait timeouts, interrupt grace timers, or runtime budget accounting.
+            if last_tick.elapsed() >= poll {
+                if closing.load(Ordering::SeqCst) {
+                    self.shutdown_all();
+                    break;
+                }
+                last_tick = Instant::now();
+                self.tick();
+                self.sync_active_count();
             }
         }
         self.admitting.store(0, Ordering::SeqCst);

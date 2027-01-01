@@ -6,10 +6,11 @@
 //! background subagents finish.
 
 use super::*;
-use crate::subagents::ipc::{IpcOp, IpcRequest, IpcResponse, take_requests, write_response};
+use crate::subagents::ipc::{IpcOp, IpcRequest, IpcResponse, take_requests, write_response_or_err};
 use serde_json::{Value, json};
 
 mod events;
+mod message;
 mod spawn;
 mod wakeup;
 
@@ -98,7 +99,7 @@ impl LiveSubagent {
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.opening || self.active_turn.is_some()
+        !self.cancel_requested && (self.opening || self.active_turn.is_some())
     }
 
     pub(super) fn deny_pending_and_shutdown(&mut self, reason: &'static str) {
@@ -137,6 +138,9 @@ pub(in crate::run::thread) struct SubagentOpenOutcome {
     pub worktree_branch: Option<String>,
     pub base_commit: Option<String>,
     pub worktree_checkpoint: Option<String>,
+    /// True when this open attempt freshly created a Git worktree (so discarding it cleans up
+    /// the worktree and branch instead of leaving orphans).
+    pub created_new_worktree: bool,
     pub session: Box<dyn InteractiveSession>,
 }
 
@@ -146,6 +150,74 @@ impl Worker {
         self.subagents
             .values()
             .any(|s| s.parent_thread_id == thread_id && s.is_active())
+    }
+
+    /// True if any Local conversation (other than `exclude_thread_id`) has an active turn OR
+    /// an active `ReadWrite + Inherit` subagent mutating the project checkout.
+    pub(in crate::run::thread) fn has_active_local_writer(
+        &self,
+        exclude_thread_id: Option<&str>,
+    ) -> Result<bool> {
+        if self.store.has_active_local_thread(exclude_thread_id)? {
+            return Ok(true);
+        }
+        for sub in self.subagents.values() {
+            if !sub.is_active()
+                || sub.access != SubagentAccess::ReadWrite
+                || sub.workspace != SubagentWorkspace::Inherit
+            {
+                continue;
+            }
+            if exclude_thread_id == Some(sub.parent_thread_id.as_str()) {
+                continue;
+            }
+            if let Ok(parent) = self.store.thread(&sub.parent_thread_id)
+                && parent.location == ExecutionLocation::Local
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Cancels and replies to every blocking `PendingWait` owned by `parent_thread_id`.
+    pub(in crate::run::thread) fn cancel_pending_waits_for_thread(
+        &mut self,
+        parent_thread_id: &str,
+        code: &'static str,
+        message: &str,
+    ) {
+        let wait_keys: Vec<String> = self
+            .pending_waits
+            .iter()
+            .filter(|(_, w)| w.parent_thread_id == parent_thread_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in wait_keys {
+            if let Some(wait) = self.pending_waits.remove(&key) {
+                write_response_or_err(
+                    &wait.ipc_dir,
+                    &IpcResponse::err(wait.request_id, code, message),
+                );
+            }
+        }
+    }
+
+    /// Shuts down an unused `SubagentOpenOutcome` and removes any freshly created worktree/branch.
+    pub(in crate::run::thread) fn discard_open_outcome(
+        &self,
+        subagent_id: &str,
+        mut outcome: SubagentOpenOutcome,
+    ) {
+        outcome.session.shutdown();
+        if outcome.created_new_worktree {
+            let policy = self.store.tool_policy().unwrap_or_default();
+            let vcs = self.backend.vcs_with_policy(&policy);
+            let _ = vcs.remove_worktrees(subagent_id, &|| true);
+            if let Some(branch) = outcome.worktree_branch.as_deref() {
+                let _ = vcs.delete_branch(branch, true);
+            }
+        }
     }
 
     /// Number of currently active subagents across all conversations in this project.
@@ -176,7 +248,7 @@ impl Worker {
         for (parent_thread_id, expected_token, ipc_dir) in targets {
             for req in take_requests(&ipc_dir) {
                 if req.token != expected_token {
-                    let _ = write_response(
+                    write_response_or_err(
                         &ipc_dir,
                         &IpcResponse::err(
                             req.request_id,
@@ -196,19 +268,19 @@ impl Worker {
         match req.op {
             IpcOp::Catalog => {
                 let data = self.subagent_catalog_json();
-                let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, data));
+                write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, data));
             }
             IpcOp::List => {
                 let data = self.subagent_list_json(parent_thread_id);
-                let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, data));
+                write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, data));
             }
             IpcOp::Status { subagent_id } => {
                 match self.subagent_status_json(parent_thread_id, &subagent_id) {
                     Ok(data) => {
-                        let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, data));
+                        write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, data));
                     }
                     Err((code, msg)) => {
-                        let _ = write_response(ipc_dir, &IpcResponse::err(request_id, code, msg));
+                        write_response_or_err(ipc_dir, &IpcResponse::err(request_id, code, msg));
                     }
                 }
             }
@@ -222,10 +294,10 @@ impl Worker {
                 };
                 match res {
                     Ok(data) => {
-                        let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, data));
+                        write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, data));
                     }
                     Err(err) => {
-                        let _ = write_response(
+                        write_response_or_err(
                             ipc_dir,
                             &IpcResponse::err(request_id, err.code(), "failed to stop subagent"),
                         );
@@ -341,6 +413,7 @@ impl Worker {
                 json!({
                     "id": p.id,
                     "name": p.name,
+                    "native_read_tools": p.id != "codex",
                     "models": models,
                 })
             })
@@ -436,33 +509,58 @@ impl Worker {
         json!({"subagents": list})
     }
 
-    /// Stops one subagent owned by `parent_thread_id`.
+    /// Stops one subagent owned by `parent_thread_id`. Attempts graceful interruption once
+    /// when running; a second call or grace timeout forces immediate shutdown.
     pub(in crate::run::thread) fn stop_subagent(
         &mut self,
         parent_thread_id: &str,
         subagent_id: &str,
     ) -> Result<()> {
-        let mut sub = self.store.subagent(subagent_id)?;
+        let sub = self.store.subagent(subagent_id)?;
         if sub.parent_thread_id != parent_thread_id {
             return Err(Error::Validation("subagent_not_found"));
         }
         if let Some(live) = self.subagents.get_mut(subagent_id) {
             if live.opening {
                 live.cancel_requested = true;
-            } else if live.active_turn.is_some()
+                if sub.status.is_active() {
+                    let mut sub = sub;
+                    let now = self.store.now()?;
+                    sub.status = SubagentStatus::Cancelled;
+                    sub.updated_at = now.clone();
+                    sub.finished_at = Some(now);
+                    let _ = self.store.save_subagent(&sub);
+                    self.emit_changed(parent_thread_id);
+                    self.check_pending_waits_for(subagent_id);
+                }
+                return Ok(());
+            }
+            if live.active_turn.is_some()
+                && live.interrupt_requested.is_none()
                 && let Some(session) = live.session.as_mut()
                 && session.interrupt().is_ok()
             {
                 live.interrupt_requested = Some(Instant::now());
-                // Still mark cancelled immediately if it does not confirm promptly,
-                // and keep parent responsive.
                 return Ok(());
             }
+        }
+        self.force_stop_subagent(parent_thread_id, subagent_id, "cancelled")
+    }
+
+    fn force_stop_subagent(
+        &mut self,
+        parent_thread_id: &str,
+        subagent_id: &str,
+        reason: &'static str,
+    ) -> Result<()> {
+        let mut sub = self.store.subagent(subagent_id)?;
+        if sub.parent_thread_id != parent_thread_id {
+            return Err(Error::Validation("subagent_not_found"));
         }
         let mut removed = self.subagents.remove(subagent_id);
         let remainder = if let Some(ref mut live) = removed {
             let (_, rem) = live.take_uncharged_secs();
-            live.deny_pending_and_shutdown("cancelled");
+            live.deny_pending_and_shutdown(reason);
             self.close_subagent_streaming_items(live);
             self.withdraw_pending_items(
                 live.pending_approvals.values().map(|p| p.item_id.as_str()),
@@ -540,20 +638,11 @@ impl Worker {
             }
         }
         if cancel_waits {
-            let wait_keys: Vec<String> = self
-                .pending_waits
-                .iter()
-                .filter(|(_, w)| w.parent_thread_id == parent_thread_id)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for key in wait_keys {
-                if let Some(wait) = self.pending_waits.remove(&key) {
-                    let _ = write_response(
-                        &wait.ipc_dir,
-                        &IpcResponse::err(wait.request_id, "interrupted", "stopped by operator"),
-                    );
-                }
-            }
+            self.cancel_pending_waits_for_thread(
+                parent_thread_id,
+                "interrupted",
+                "stopped by operator",
+            );
         }
         if stopped > 0 {
             self.emit_changed(parent_thread_id);
@@ -561,15 +650,19 @@ impl Worker {
         stopped
     }
 
-    /// Shuts down idle subagent sessions owned by `parent_thread_id` (e.g. on archive/delete)
-    /// and optionally cleans up their worktrees/branches when deleting a thread.
-    pub(in crate::run::thread) fn cleanup_subagents_for_thread(
+    /// Shuts down all live/idle subagent sessions owned by `parent_thread_id` without removing
+    /// worktrees yet (so a subsequent parent Git failure leaves subagent worktrees intact).
+    pub(in crate::run::thread) fn shutdown_subagent_sessions_for_thread(
         &mut self,
         parent_thread_id: &str,
-        remove_worktrees: bool,
-        delete_branches: bool,
+        reason: &'static str,
     ) {
         self.pending_wakeups.remove(parent_thread_id);
+        self.cancel_pending_waits_for_thread(
+            parent_thread_id,
+            reason,
+            "parent conversation closed",
+        );
         let ids: Vec<String> = self
             .subagents
             .iter()
@@ -578,40 +671,58 @@ impl Worker {
             .collect();
         for id in ids {
             if let Some(mut live) = self.subagents.remove(&id) {
-                live.deny_pending_and_shutdown("deleted");
+                live.deny_pending_and_shutdown(reason);
             }
         }
-        if !remove_worktrees {
-            return;
-        }
+    }
+
+    /// Cleans up persisted subagent worktrees, branches (when `delete_branches`), and session
+    /// directories after the parent thread's own Git retirement succeeded.
+    pub(in crate::run::thread) fn cleanup_subagent_artifacts_for_thread(
+        &mut self,
+        parent_thread_id: &str,
+        delete_branches: bool,
+    ) {
         let subs = self
             .store
             .subagents_for_thread(parent_thread_id)
             .unwrap_or_default();
-        let vcs = self.backend.vcs();
+        let policy = self.store.tool_policy().unwrap_or_default();
+        let vcs = self.backend.vcs_with_policy(&policy);
         for sub in subs {
-            let sub_dir = self
-                .root
-                .join(crate::project::DIR)
-                .join("worktrees")
-                .join(&sub.id)
-                .join(&sub.id);
-            if std::fs::symlink_metadata(&sub_dir).is_ok() {
-                if !delete_branches {
-                    let author = Author {
-                        name: "SAIO".into(),
-                        email: "saio@saio.invalid".into(),
-                    };
-                    let _ =
-                        vcs.commit_message(&sub_dir, &author, &format!("Subagent: {}", sub.title));
-                }
-                let _ = vcs.remove_worktrees(&sub.id, &|| true);
-            }
-            if delete_branches
-                && let Some(branch) = &sub.worktree_branch
-                && branch == &format!("saio/{parent_thread_id}/{}", sub.id)
+            let expected_branch = format!("saio/{parent_thread_id}/{}", sub.id);
+            if sub.workspace == SubagentWorkspace::Worktree
+                && sub.worktree_branch.as_deref() == Some(expected_branch.as_str())
+                && let (Some(base), Some(cp)) = (
+                    sub.base_commit.as_deref(),
+                    sub.worktree_checkpoint.as_deref(),
+                )
             {
-                let _ = vcs.delete_branch(branch, true);
+                let spec = TreeSpec {
+                    run_id: sub.id.clone(),
+                    name: sub.id.clone(),
+                    branch: Some(expected_branch.clone()),
+                    start: None,
+                    base: base.to_owned(),
+                    merge: Vec::new(),
+                };
+                if let Ok(verified_dir) = vcs.resume_worktree(&spec, Some(cp)) {
+                    if !delete_branches {
+                        let author = Author {
+                            name: "SAIO".into(),
+                            email: "saio@saio.invalid".into(),
+                        };
+                        let _ = vcs.commit_message(
+                            &verified_dir,
+                            &author,
+                            &format!("Subagent: {}", sub.title),
+                        );
+                    }
+                    let _ = vcs.remove_worktrees(&sub.id, &|| true);
+                }
+                if delete_branches {
+                    let _ = vcs.delete_branch(&expected_branch, true);
+                }
             }
             if let Ok(files) = crate::project::session_dir(&self.root, &sub.id) {
                 let _ = std::fs::remove_dir_all(files);
@@ -622,7 +733,7 @@ impl Worker {
     pub(in crate::run::thread) fn shutdown_all_subagents(&mut self) {
         let waits: Vec<_> = self.pending_waits.drain().collect();
         for (_, wait) in waits {
-            let _ = write_response(
+            write_response_or_err(
                 &wait.ipc_dir,
                 &IpcResponse::err(
                     wait.request_id,
@@ -685,7 +796,7 @@ impl Worker {
 
         for id in timed_out_interrupts {
             if let Some(parent_id) = self.subagents.get(&id).map(|s| s.parent_thread_id.clone()) {
-                let _ = self.stop_subagent(&parent_id, &id);
+                let _ = self.force_stop_subagent(&parent_id, &id, "interrupt_timeout");
             }
         }
         for id in timed_out_idle {

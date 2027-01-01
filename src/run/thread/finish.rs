@@ -171,6 +171,7 @@ impl Worker {
         detail: Option<&str>,
         usage: Option<ThreadUsage>,
     ) {
+        self.cancel_pending_waits_for_thread(thread_id, code, "Parent turn failed.");
         let extracted = if let Some(ref mut live) = removed {
             Some(extract_live_cleanup(live, false))
         } else {
@@ -271,6 +272,7 @@ impl Worker {
         mut removed: Option<LiveSession>,
         usage: Option<ThreadUsage>,
     ) {
+        self.cancel_pending_waits_for_thread(thread_id, "interrupted", "Parent turn interrupted.");
         let remainder_secs = removed
             .as_mut()
             .map_or(0, |live| live.take_uncharged_secs().1);
@@ -304,8 +306,11 @@ impl Worker {
                         dirty = true;
                     }
                     ThreadItemKind::Approval {
-                        status, decided_at, ..
-                    } if *status == ThreadApprovalStatus::Pending => {
+                        status,
+                        decided_at,
+                        subagent_id,
+                        ..
+                    } if *status == ThreadApprovalStatus::Pending && subagent_id.is_none() => {
                         *status = ThreadApprovalStatus::Withdrawn;
                         *decided_at = Some(now.clone());
                         dirty = true;
@@ -428,6 +433,7 @@ impl Worker {
         }
 
         for thread_id in timed_out_interrupts {
+            self.stop_all_subagents_for_thread(&thread_id, true);
             let mut removed = self.sessions.remove(&thread_id);
             if let Some(ref mut dead) = removed {
                 dead.deny_pending_and_shutdown("interrupt_timeout");

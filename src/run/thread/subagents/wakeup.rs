@@ -2,6 +2,7 @@
 //! and reactive wakeup turns for completed background subagents.
 
 use super::*;
+use crate::subagents::ipc::write_response_or_err;
 use crate::subagents::{DEFAULT_WAIT_SECONDS, MAX_RESULT_CHARS, MAX_WAIT_SECONDS};
 
 /// Wraps subagent output as bounded, redacted, nonce-delimited untrusted data so it can
@@ -37,7 +38,7 @@ impl Worker {
         let mut valid_ids = Vec::new();
         for id in subagent_ids {
             let Ok(sub) = self.store.subagent(&id) else {
-                let _ = write_response(
+                write_response_or_err(
                     ipc_dir,
                     &IpcResponse::err(
                         request_id,
@@ -48,7 +49,7 @@ impl Worker {
                 return;
             };
             if sub.parent_thread_id != parent_thread_id {
-                let _ = write_response(
+                write_response_or_err(
                     ipc_dir,
                     &IpcResponse::err(
                         request_id,
@@ -65,7 +66,7 @@ impl Worker {
 
         if self.wait_is_satisfied(&valid_ids, wait_all) {
             let payload = self.build_wait_payload(&valid_ids, false, false);
-            let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, payload));
+            write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, payload));
             return;
         }
 
@@ -130,6 +131,13 @@ impl Worker {
         }
     }
 
+    /// True if `subagent_id` is currently referenced by any active `PendingWait`.
+    pub(super) fn is_covered_by_pending_wait(&self, subagent_id: &str) -> bool {
+        self.pending_waits
+            .values()
+            .any(|w| w.subagent_ids.iter().any(|id| id == subagent_id))
+    }
+
     /// Checks whether finishing `subagent_id` satisfies any `PendingWait`.
     /// Returns `true` if a wait consumed this completion (so no redundant reactive wakeup is needed).
     pub(super) fn check_pending_waits_for(&mut self, subagent_id: &str) -> bool {
@@ -149,7 +157,7 @@ impl Worker {
             if satisfied && let Some(wait) = self.pending_waits.remove(&key) {
                 let payload =
                     self.build_wait_payload(&wait.subagent_ids, wait.single_target, false);
-                let _ = write_response(&wait.ipc_dir, &IpcResponse::ok(wait.request_id, payload));
+                write_response_or_err(&wait.ipc_dir, &IpcResponse::ok(wait.request_id, payload));
                 consumed = true;
             }
         }
@@ -167,7 +175,7 @@ impl Worker {
         for key in expired {
             if let Some(wait) = self.pending_waits.remove(&key) {
                 let payload = self.build_wait_payload(&wait.subagent_ids, wait.single_target, true);
-                let _ = write_response(&wait.ipc_dir, &IpcResponse::ok(wait.request_id, payload));
+                write_response_or_err(&wait.ipc_dir, &IpcResponse::ok(wait.request_id, payload));
             }
         }
     }
@@ -236,8 +244,7 @@ impl Worker {
         if !thread.chat_mode.is_saio_assistant()
             && thread.location == ExecutionLocation::Local
             && self
-                .store
-                .has_active_local_thread(Some(parent_thread_id))
+                .has_active_local_writer(Some(parent_thread_id))
                 .unwrap_or(true)
         {
             return;
@@ -281,7 +288,7 @@ impl Worker {
             let Ok(mut sub) = self.store.subagent(id) else {
                 continue;
             };
-            if !sub.status.is_finished() {
+            if !sub.status.is_finished() || sub.notified_parent {
                 continue;
             }
             sub.notified_parent = true;

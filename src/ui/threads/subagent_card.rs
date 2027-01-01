@@ -390,7 +390,9 @@ pub(super) fn render_subagent_notification(
         &[("title", title), ("status", &status_label)],
     );
 
+    let notice_sel = format!("subagent-notification-{subagent_id}");
     h_flex()
+        .debug_selector(move || notice_sel.clone())
         .w_full()
         .px(px(12.0))
         .py(px(8.0))

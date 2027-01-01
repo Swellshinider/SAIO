@@ -1,7 +1,8 @@
 //! Subagent validation, target resolution, monotone permission narrowing,
-//! asynchronous session/worktree opening, and follow-up message dispatch.
+//! and asynchronous session/worktree opening.
 
 use super::*;
+use crate::run::session::is_allowed_path;
 use crate::subagents::{DEFAULT_WAIT_SECONDS, MAX_TASK_CHARS, MAX_TITLE_CHARS, MAX_WAIT_SECONDS};
 
 pub(super) struct SpawnParams {
@@ -17,6 +18,38 @@ pub(super) struct SpawnParams {
     pub timeout_seconds: Option<u64>,
 }
 
+fn is_unrestricted_paths(paths: &[String]) -> bool {
+    paths.iter().any(|p| matches!(p.trim(), "**" | "**/*"))
+}
+
+/// Fail-closed monotone intersection of two `allowed_paths` allowlists.
+/// Empty allowlists mean "no path allowed" (matching `is_allowed_path`).
+fn intersect_allowed_paths(parent: &[String], target: &[String]) -> Vec<String> {
+    if parent.is_empty() || target.is_empty() {
+        return Vec::new();
+    }
+    if is_unrestricted_paths(parent) {
+        return target.to_vec();
+    }
+    if is_unrestricted_paths(target) {
+        return parent.to_vec();
+    }
+    let mut out = Vec::new();
+    for p in parent {
+        let probe = p.trim().trim_end_matches("/**").trim_end_matches("/*");
+        if !probe.is_empty() && is_allowed_path(probe, target) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    for t in target {
+        let probe = t.trim().trim_end_matches("/**").trim_end_matches("/*");
+        if !probe.is_empty() && is_allowed_path(probe, parent) && !out.contains(t) {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
 /// Monotone permission intersection: a subagent can never exceed its parent's effective
 /// permissions, the target profile's permissions, or the requested `access` level.
 pub(super) fn narrow_permissions(
@@ -29,32 +62,24 @@ pub(super) fn narrow_permissions(
     if access == SubagentAccess::ReadWrite && !parent_can_write {
         return Err("subagent_write_denied");
     }
+    let allowed_paths = intersect_allowed_paths(
+        &parent_perms.filesystem.allowed_paths,
+        &target_perms.filesystem.allowed_paths,
+    );
     if access == SubagentAccess::ReadOnly {
         let mut ro = AgentPermissions::read_only();
         ro.filesystem.read = parent_perms.filesystem.read && target_perms.filesystem.read;
         ro.git.read = parent_perms.git.read && target_perms.git.read;
-        if !parent_perms.filesystem.allowed_paths.is_empty()
-            && parent_perms.filesystem.allowed_paths != ["**"]
-        {
-            ro.filesystem.allowed_paths = parent_perms.filesystem.allowed_paths.clone();
-        } else if !target_perms.filesystem.allowed_paths.is_empty() {
-            ro.filesystem.allowed_paths = target_perms.filesystem.allowed_paths.clone();
-        }
+        ro.filesystem.allowed_paths = allowed_paths;
         return Ok(ro);
     }
 
-    let mut out = AgentPermissions {
+    let out = AgentPermissions {
         filesystem: FilesystemPermissions {
             read: parent_perms.filesystem.read && target_perms.filesystem.read,
             write: parent_perms.filesystem.write && target_perms.filesystem.write,
             delete: parent_perms.filesystem.delete && target_perms.filesystem.delete,
-            allowed_paths: if !parent_perms.filesystem.allowed_paths.is_empty()
-                && parent_perms.filesystem.allowed_paths != ["**"]
-            {
-                parent_perms.filesystem.allowed_paths.clone()
-            } else {
-                target_perms.filesystem.allowed_paths.clone()
-            },
+            allowed_paths,
         },
         shell_execute: parent_perms.shell_execute && target_perms.shell_execute,
         git: GitPermissions {
@@ -80,13 +105,12 @@ pub(super) fn narrow_permissions(
         writable_roots: Vec::new(),
     };
     if !out.can_write() {
-        out.filesystem.write = false;
-        out.filesystem.delete = false;
+        return Err("subagent_write_denied");
     }
     Ok(out)
 }
 
-fn narrow_mode(
+pub(super) fn narrow_mode(
     parent_mode: PermissionMode,
     access: SubagentAccess,
     effective_perms: &AgentPermissions,
@@ -122,7 +146,7 @@ fn derive_subagent_title(title: Option<&str>, task: &str, redactor: &Redactor) -
     }
 }
 
-fn build_subagent_preamble(
+pub(super) fn build_subagent_preamble(
     sub: &SubagentRun,
     profile: &AgentProfile,
     policy: &ToolPolicy,
@@ -166,7 +190,7 @@ impl Worker {
         params: SpawnParams,
     ) {
         if !self.limits().subagents_enabled {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(
                     request_id,
@@ -184,7 +208,7 @@ impl Worker {
             .filter(|s| s.parent_thread_id == parent_thread_id && s.is_active())
             .count();
         if current_active >= max_concurrent {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(
                     request_id,
@@ -199,7 +223,7 @@ impl Worker {
         }
 
         let Some(parent_live) = self.sessions.get(parent_thread_id) else {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(request_id, "session_closed", "Parent session is not open."),
             );
@@ -224,7 +248,7 @@ impl Worker {
                     && s.workspace == SubagentWorkspace::Inherit
             });
             if shared_writer_active {
-                let _ = write_response(
+                write_response_or_err(
                     ipc_dir,
                     &IpcResponse::err(
                         request_id,
@@ -246,14 +270,14 @@ impl Worker {
         ) {
             Ok(resolved) => resolved,
             Err((code, msg)) => {
-                let _ = write_response(ipc_dir, &IpcResponse::err(request_id, code, msg));
+                write_response_or_err(ipc_dir, &IpcResponse::err(request_id, code, msg));
                 return;
             }
         };
 
         let cleaned_task = sanitize_multiline(&self.redactor, params.task.trim(), MAX_TASK_CHARS);
         if cleaned_task.trim().is_empty() {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(request_id, "empty_message", "Task prompt is empty."),
             );
@@ -262,14 +286,14 @@ impl Worker {
         let title = derive_subagent_title(params.title.as_deref(), &cleaned_task, &self.redactor);
 
         let Ok(subagent_id) = self.store.new_id("sa") else {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(request_id, "storage", "Failed to allocate subagent id."),
             );
             return;
         };
         let Ok(now) = self.store.now() else {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(request_id, "storage", "Failed to read timestamp."),
             );
@@ -339,7 +363,7 @@ impl Worker {
             Ok(())
         });
         if let Err(err) = save_res {
-            let _ = write_response(
+            write_response_or_err(
                 ipc_dir,
                 &IpcResponse::err(request_id, err.code(), "Failed to persist subagent."),
             );
@@ -409,7 +433,7 @@ impl Worker {
 
         if params.background {
             let payload = self.subagent_summary_json(&sub_run, false);
-            let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, payload));
+            write_response_or_err(ipc_dir, &IpcResponse::ok(request_id, payload));
         } else {
             let secs = params
                 .timeout_seconds
@@ -453,7 +477,13 @@ impl Worker {
                 let (workdir, worktree_branch, base_commit, worktree_checkpoint) =
                     if open_workspace == SubagentWorkspace::Worktree {
                         let vcs = backend.vcs_with_policy(&open_policy);
-                        let base = vcs.inspect()?.head;
+                        let base = match parent_branch
+                            .as_deref()
+                            .and_then(|b| vcs.branch_head(b).ok())
+                        {
+                            Some(head) => head,
+                            None => vcs.inspect()?.head,
+                        };
                         let spec = TreeSpec {
                             run_id: open_sub_id.clone(),
                             name: open_sub_id.clone(),
@@ -479,13 +509,13 @@ impl Worker {
                     };
 
                 let (ev_tx, ev_rx) = mpsc::channel();
-                let session = backend.open_session(
+                let session = match backend.open_session(
                     SessionOpen {
                         thread_id: open_sub_id.clone(),
                         profile: open_profile,
                         model_override: open_model_override,
                         effort: open_effort,
-                        policy: open_policy,
+                        policy: open_policy.clone(),
                         permission_mode: open_mode,
                         workdir: workdir.clone(),
                         memory: parent_memory,
@@ -495,7 +525,19 @@ impl Worker {
                         endpoint,
                     },
                     ev_tx,
-                )?;
+                ) {
+                    Ok(session) => session,
+                    Err(code) => {
+                        if open_workspace == SubagentWorkspace::Worktree {
+                            let vcs = backend.vcs_with_policy(&open_policy);
+                            let _ = vcs.remove_worktrees(&open_sub_id, &|| true);
+                            if let Some(branch) = &worktree_branch {
+                                let _ = vcs.delete_branch(branch, true);
+                            }
+                        }
+                        return Err(code);
+                    }
+                };
 
                 let bridge_tx = tx.clone();
                 let bridge_sub = open_sub_id.clone();
@@ -519,6 +561,7 @@ impl Worker {
                     worktree_branch,
                     base_commit,
                     worktree_checkpoint,
+                    created_new_worktree: open_workspace == SubagentWorkspace::Worktree,
                     session,
                 })
             })();
@@ -538,23 +581,23 @@ impl Worker {
         result: std::result::Result<SubagentOpenOutcome, Failure>,
     ) {
         let Some(live) = self.subagents.get_mut(subagent_id) else {
-            if let Ok(mut outcome) = result {
-                outcome.session.shutdown();
+            if let Ok(outcome) = result {
+                self.discard_open_outcome(subagent_id, outcome);
             }
             return;
         };
         if live.epoch != epoch {
-            if let Ok(mut outcome) = result {
-                outcome.session.shutdown();
+            if let Ok(outcome) = result {
+                self.discard_open_outcome(subagent_id, outcome);
             }
             return;
         }
         live.opening = false;
         if live.cancel_requested {
-            if let Ok(mut outcome) = result {
-                outcome.session.shutdown();
-            }
             let parent_id = live.parent_thread_id.clone();
+            if let Ok(outcome) = result {
+                self.discard_open_outcome(subagent_id, outcome);
+            }
             let _ = self.stop_subagent(&parent_id, subagent_id);
             return;
         }
@@ -580,6 +623,8 @@ impl Worker {
             if outcome.worktree_branch.is_some() {
                 sub.worktree_branch = outcome.worktree_branch;
                 sub.base_commit = outcome.base_commit;
+            }
+            if outcome.worktree_checkpoint.is_some() {
                 sub.worktree_checkpoint = outcome.worktree_checkpoint;
             }
             if let Ok(now) = self.store.now() {
@@ -608,352 +653,7 @@ impl Worker {
         self.emit_changed(&parent_id);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn handle_subagent_message(
-        &mut self,
-        parent_thread_id: &str,
-        ipc_dir: &Path,
-        request_id: String,
-        subagent_id: &str,
-        raw_message: &str,
-        background: bool,
-        timeout_seconds: Option<u64>,
-    ) {
-        let cleaned = sanitize_multiline(&self.redactor, raw_message.trim(), MAX_TASK_CHARS);
-        if cleaned.trim().is_empty() {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(request_id, "empty_message", "Message is empty."),
-            );
-            return;
-        }
-        let Ok(mut sub) = self.store.subagent(subagent_id) else {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(
-                    request_id,
-                    "subagent_not_found",
-                    format!("Unknown subagent {subagent_id}"),
-                ),
-            );
-            return;
-        };
-        if sub.parent_thread_id != parent_thread_id {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(
-                    request_id,
-                    "subagent_not_found",
-                    format!("Unknown subagent {subagent_id}"),
-                ),
-            );
-            return;
-        }
-        if sub.status.is_active()
-            || self
-                .subagents
-                .get(subagent_id)
-                .is_some_and(LiveSubagent::is_active)
-        {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(
-                    request_id,
-                    "thread_active",
-                    "Subagent is still running; wait for it or stop it first.",
-                ),
-            );
-            return;
-        }
-
-        let Some(parent_live) = self.sessions.get(parent_thread_id) else {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(request_id, "session_closed", "Parent session is not open."),
-            );
-            return;
-        };
-        let parent_workdir = parent_live.workdir.clone();
-        let parent_policy = parent_live.policy.clone();
-        let parent_memory = parent_live.memory;
-
-        let next_turn = sub.active_turn.saturating_add(1);
-        let Ok(now) = self.store.now() else {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(request_id, "storage", "Failed to read timestamp."),
-            );
-            return;
-        };
-        sub.active_turn = next_turn;
-        sub.background = background;
-        sub.notified_parent = !background;
-        sub.usage.turns = sub.usage.turns.saturating_add(1);
-        sub.error_code = None;
-        sub.error_detail = None;
-        sub.finished_at = None;
-        sub.updated_at = now.clone();
-
-        // Reuse an already-open idle session if available; otherwise reopen with history.
-        let has_live_session = self
-            .subagents
-            .get(subagent_id)
-            .is_some_and(|l| l.session.is_some());
-
-        sub.status = if has_live_session {
-            SubagentStatus::Running
-        } else {
-            SubagentStatus::Opening
-        };
-        if let Err(err) = self.store.atomic(|store| {
-            store.save_subagent(&sub)?;
-            let seq = store.next_subagent_seq(subagent_id)?;
-            store.save_subagent_item(&ThreadItem {
-                id: store.new_id("si")?,
-                thread_id: subagent_id.to_owned(),
-                turn: next_turn,
-                seq,
-                created_at: now.clone(),
-                kind: ThreadItemKind::OperatorMessage {
-                    text: cleaned.clone(),
-                    attachments: Vec::new(),
-                },
-            })
-        }) {
-            let _ = write_response(
-                ipc_dir,
-                &IpcResponse::err(
-                    request_id,
-                    err.code(),
-                    "Failed to persist follow-up message.",
-                ),
-            );
-            return;
-        }
-
-        if has_live_session {
-            let send_res = {
-                let live = self.subagents.get_mut(subagent_id).unwrap();
-                live.background = background;
-                live.start_turn_state(next_turn);
-                let mode = live.permission_mode;
-                let effort = live.session_effort;
-                live.session.as_mut().ok_or("session_closed").and_then(|s| {
-                    s.send_turn(SessionTurn {
-                        turn: next_turn,
-                        text: cleaned.clone(),
-                        permission_mode: mode,
-                        effort,
-                    })
-                })
-            };
-            if let Err(code) = send_res {
-                self.fail_subagent_turn(subagent_id, code, None, None);
-                let _ = write_response(
-                    ipc_dir,
-                    &IpcResponse::err(request_id, code, "Failed to send message to subagent."),
-                );
-                return;
-            }
-            self.emit_changed(parent_thread_id);
-        } else {
-            // Reopen session with bounded subagent transcript history.
-            let (prior_items, _) = self
-                .store
-                .subagent_items_lenient(subagent_id)
-                .unwrap_or_default();
-            let profile = if !sub.profile_id.is_empty()
-                && let Some(app_store) = self.app_store.as_ref()
-                && let Ok(p) = app_store.agent(&sub.profile_id)
-            {
-                let mut p = p;
-                p.model_policy.model = sub.model.clone();
-                p.permissions = if sub.access == SubagentAccess::ReadOnly {
-                    AgentPermissions::read_only()
-                } else {
-                    narrow_permissions(
-                        &parent_live.profile.permissions,
-                        parent_live.permission_mode,
-                        &p.permissions,
-                        sub.access,
-                    )
-                    .unwrap_or_else(|_| AgentPermissions::read_only())
-                };
-                p
-            } else {
-                let mut p = direct_chat_profile(
-                    &sub.provider_id,
-                    &sub.profile_name,
-                    &sub.model,
-                    &parent_policy,
-                );
-                if sub.access == SubagentAccess::ReadOnly {
-                    p.permissions = AgentPermissions::read_only();
-                } else {
-                    p.permissions = narrow_permissions(
-                        &parent_live.profile.permissions,
-                        parent_live.permission_mode,
-                        &p.permissions,
-                        sub.access,
-                    )
-                    .unwrap_or_else(|_| AgentPermissions::read_only());
-                }
-                p
-            };
-
-            let (skills, instructions) = if profile.id.is_empty() {
-                (
-                    crate::skills::ResolvedSkills::default(),
-                    crate::skills::ResolvedSkills::default(),
-                )
-            } else {
-                (
-                    self.resolve_thread_skills(&profile, &ThreadSkillOverrides::default()),
-                    self.resolve_thread_instructions(&profile, &ThreadSkillOverrides::default()),
-                )
-            };
-            let preamble = build_subagent_preamble(
-                &sub,
-                &profile,
-                &parent_policy,
-                &skills,
-                &instructions,
-                parent_memory,
-                &self.redactor,
-            );
-            let history_msg = build_history_prompt(&self.redactor, &prior_items, None, &cleaned)
-                .unwrap_or_else(|| format!("Follow-up message:\n{cleaned}"));
-            let full_prompt = format!("{preamble}\n\n{history_msg}");
-
-            let workdir = if sub.workspace == SubagentWorkspace::Worktree {
-                self.root
-                    .join(crate::project::DIR)
-                    .join("worktrees")
-                    .join(subagent_id)
-                    .join(subagent_id)
-            } else {
-                parent_workdir
-            };
-            let (session_model_override, session_effort) = self.resolve_model_and_effort(
-                &profile.model_policy.provider,
-                &sub.model,
-                sub.effort,
-            );
-            let epoch = self.next_epoch;
-            self.next_epoch += 1;
-            let live = LiveSubagent {
-                id: subagent_id.to_owned(),
-                parent_thread_id: parent_thread_id.to_owned(),
-                epoch,
-                session: None,
-                opening: true,
-                workdir: workdir.clone(),
-                profile: profile.clone(),
-                policy: parent_policy.clone(),
-                permission_mode: sub.permission_mode,
-                session_effort,
-                access: sub.access,
-                workspace: sub.workspace,
-                background,
-                active_turn: Some(next_turn),
-                active_segment_started: Some(Instant::now()),
-                turn_active_elapsed: Duration::ZERO,
-                turn_charged_secs: 0,
-                turn_usage_recorded: ThreadUsage::default(),
-                idle_since: None,
-                interrupt_requested: None,
-                streaming_message_id: None,
-                message_redactor: StreamRedactor::default(),
-                streaming_reasoning_id: None,
-                reasoning_redactor: StreamRedactor::default(),
-                tool_items: HashMap::new(),
-                pending_approvals: HashMap::new(),
-                seen_request_ids: HashSet::new(),
-                pending_first_turn: Some(full_prompt),
-                cancel_requested: false,
-            };
-            self.subagents.insert(subagent_id.to_owned(), live);
-            self.emit_changed(parent_thread_id);
-
-            let endpoint = self.local_endpoint(&profile);
-            let backend = self.backend.clone();
-            let tx = self.tx.clone();
-            let open_sub_id = subagent_id.to_owned();
-            let open_mode = sub.permission_mode;
-            std::thread::spawn(move || {
-                let outcome = (|| -> std::result::Result<SubagentOpenOutcome, Failure> {
-                    let (ev_tx, ev_rx) = mpsc::channel();
-                    let session = backend.open_session(
-                        SessionOpen {
-                            thread_id: open_sub_id.clone(),
-                            profile,
-                            model_override: session_model_override,
-                            effort: session_effort,
-                            policy: parent_policy,
-                            permission_mode: open_mode,
-                            workdir: workdir.clone(),
-                            memory: parent_memory,
-                            config_mcp: None,
-                            subagents: None,
-                            endpoint,
-                        },
-                        ev_tx,
-                    )?;
-                    let bridge_tx = tx.clone();
-                    let bridge_sub = open_sub_id.clone();
-                    std::thread::spawn(move || {
-                        for event in ev_rx {
-                            if bridge_tx
-                                .send(Msg::SubagentEvent {
-                                    subagent_id: bridge_sub.clone(),
-                                    epoch,
-                                    event,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    });
-                    Ok(SubagentOpenOutcome {
-                        workdir,
-                        worktree_branch: None,
-                        base_commit: None,
-                        worktree_checkpoint: None,
-                        session,
-                    })
-                })();
-                let _ = tx.send(Msg::SubagentOpened {
-                    subagent_id: open_sub_id,
-                    epoch,
-                    result: outcome,
-                });
-            });
-        }
-
-        if background {
-            let payload = self.subagent_summary_json(&sub, false);
-            let _ = write_response(ipc_dir, &IpcResponse::ok(request_id, payload));
-        } else {
-            let secs = timeout_seconds
-                .unwrap_or(DEFAULT_WAIT_SECONDS)
-                .clamp(1, MAX_WAIT_SECONDS);
-            self.pending_waits.insert(
-                request_id.clone(),
-                PendingWait {
-                    request_id,
-                    parent_thread_id: parent_thread_id.to_owned(),
-                    ipc_dir: ipc_dir.to_path_buf(),
-                    subagent_ids: vec![subagent_id.to_owned()],
-                    wait_all: true,
-                    deadline: Instant::now() + Duration::from_secs(secs),
-                    single_target: true,
-                },
-            );
-        }
-    }
-
-    fn resolve_model_and_effort(
+    pub(super) fn resolve_model_and_effort(
         &self,
         provider_id: &str,
         raw_model: &str,

@@ -139,7 +139,7 @@ impl Worker {
         let thread = self.store.thread(thread_id)?;
         self.ensure_thread_idle_for_plan(thread_id, &thread)?;
         if thread.location == ExecutionLocation::Local
-            && self.store.has_active_local_thread(Some(thread_id))?
+            && self.has_active_local_writer(Some(thread_id))?
         {
             return Err(Error::Validation("local_turn_active"));
         }
@@ -312,6 +312,7 @@ impl Worker {
             return Err(Error::Validation("thread_archived"));
         }
         if thread.status.is_active()
+            || self.has_active_subagents_for_thread(thread_id)
             || self.git_jobs.contains_key(thread_id)
             || self
                 .sessions

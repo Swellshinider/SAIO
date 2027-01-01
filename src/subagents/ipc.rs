@@ -22,8 +22,8 @@ use crate::project;
 const IPC_DIR: &str = "subagent_ipc";
 const REQ_DIR: &str = "req";
 const RES_DIR: &str = "res";
-/// Maximum IPC payload size read from disk (256 KiB).
-const MAX_IPC_BYTES: u64 = 256 * 1024;
+/// Maximum IPC payload size read from disk (1 MiB).
+const MAX_IPC_BYTES: u64 = 1024 * 1024;
 /// Poll cadence while waiting for `ThreadSupervisor` to write a response file.
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 /// Maximum time a non-blocking RPC (`catalog`, `status`, `list`, `stop`, `spawn(bg)`) waits.
@@ -122,7 +122,7 @@ impl IpcResponse {
 
 fn check_real_dir(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(meta) if meta.is_dir() && !crate::run::session::is_link_meta(&meta) => Ok(true),
         Ok(_) => Err(Error::Validation("unsafe_path")),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err.into()),
@@ -146,7 +146,7 @@ fn ensure_real_dir(path: &Path) -> Result<()> {
 }
 
 fn is_plain_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !crate::run::session::is_link_meta(&m))
 }
 
 /// Returns the symlink-checked IPC root `.saio/sessions/<thread_id>/subagent_ipc`.
@@ -298,6 +298,19 @@ pub fn take_requests(ipc: &Path) -> Vec<IpcRequest> {
 /// Writes one IPC response from `ThreadSupervisor` into `ipc_dir/res/`.
 pub fn write_response(ipc: &Path, res: &IpcResponse) -> Result<()> {
     write_atomic_json(&ipc.join(RES_DIR), &res.request_id, res)
+}
+
+/// Writes `res`, falling back to a compact `response_too_large` error response if `res`
+/// exceeds `MAX_IPC_BYTES`, so the waiting MCP client never hangs silently.
+pub fn write_response_or_err(ipc: &Path, res: &IpcResponse) {
+    if let Err(err) = write_response(ipc, res) {
+        let fallback = IpcResponse::err(
+            res.request_id.clone(),
+            err.code(),
+            "Subagent IPC response exceeded size limit; inspect individual subagents with subagent_status.",
+        );
+        let _ = write_response(ipc, &fallback);
+    }
 }
 
 /// Polls `ipc_dir/res/<request_id>.json` until it appears, `timeout` expires, or `cancel` is set.

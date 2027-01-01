@@ -604,9 +604,11 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
             .text("app_settings.max_concurrent_subagents")
             .to_owned(),
         Some(locale.text("app_settings.max_concurrent_subagents_hint")),
-        div()
-            .w(px(140.0))
-            .child(NumberInput::new(&inputs.max_subagents).small()),
+        div().w(px(140.0)).child(
+            NumberInput::new(&inputs.max_subagents)
+                .small()
+                .disabled(!app.registry.subagents_enabled),
+        ),
         cx,
     );
 

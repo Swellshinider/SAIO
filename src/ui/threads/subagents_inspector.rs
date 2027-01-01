@@ -187,13 +187,19 @@ pub(super) fn render_subagents_inspector(
                             .gap(px(6.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(s.text)
                                     .truncate()
                                     .child(sub.title.clone()),
                             )
-                            .child(theme::tone_chip(tone, status_label, cx)),
+                            .child(div().flex_shrink_0().child(theme::tone_chip(
+                                tone,
+                                status_label,
+                                cx,
+                            ))),
                     )
                     .child(meta_pair(
                         locale.text("threads.inspector.provider"),
@@ -272,9 +278,18 @@ fn meta_pair(label: &str, value: &str, cx: &App) -> Div {
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(div().text_xs().text_color(s.muted).child(label.to_owned()))
         .child(
             div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(s.muted)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
                 .text_xs()
                 .text_color(s.text)
                 .truncate()
@@ -405,18 +420,22 @@ fn render_subagent_transcript_item(
             .gap(px(6.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_xs()
                     .text_color(s.text)
                     .truncate()
                     .child(path.clone()),
             )
-            .child(theme::tone_chip(
-                Tone::Info,
-                locale
-                    .text(&format!("threads.file.{}", kind.key()))
-                    .to_owned(),
-                cx,
-            ))
+            .child(
+                div().flex_shrink_0().child(theme::tone_chip(
+                    Tone::Info,
+                    locale
+                        .text(&format!("threads.file.{}", kind.key()))
+                        .to_owned(),
+                    cx,
+                )),
+            )
             .into_any_element(),
 
         ThreadItemKind::Error { code, detail } => {

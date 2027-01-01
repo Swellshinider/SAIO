@@ -309,7 +309,7 @@ impl Worker {
             instructions_fingerprint,
             memory: use_memory,
             config_mcp,
-            subagents_enabled: use_subagents,
+            subagents_enabled: subagent_token.is_some(),
             subagent_token,
             subagent_ipc,
             endpoint: config_endpoint,

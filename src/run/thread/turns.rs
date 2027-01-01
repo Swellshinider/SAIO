@@ -21,7 +21,7 @@ impl Worker {
         }
         if !chat_mode.is_saio_assistant()
             && input.location == ExecutionLocation::Local
-            && self.store.has_active_local_thread(None)?
+            && self.has_active_local_writer(None)?
         {
             return Err(Error::Validation("local_turn_active"));
         }
@@ -301,7 +301,7 @@ impl Worker {
                 .get(thread_id)
                 .is_some_and(|s| s.active_turn.is_some());
         let other_local_active = thread.location == ExecutionLocation::Local
-            && self.store.has_active_local_thread(Some(thread_id))?;
+            && self.has_active_local_writer(Some(thread_id))?;
         let stop_pending = self
             .stop_requested
             .lock()
@@ -459,7 +459,7 @@ impl Worker {
         let chat_mode = thread.chat_mode;
         if !chat_mode.is_saio_assistant()
             && thread.location == ExecutionLocation::Local
-            && self.store.has_active_local_thread(Some(thread_id))?
+            && self.has_active_local_writer(Some(thread_id))?
         {
             return Err(Error::Validation("local_turn_active"));
         }
@@ -703,6 +703,11 @@ impl Worker {
 
         if needs_new_session {
             self.emit_changed(thread_id);
+            self.cancel_pending_waits_for_thread(
+                thread_id,
+                "session_replaced",
+                "Parent session was replaced.",
+            );
             if let Some(mut old) = self.sessions.remove(thread_id) {
                 old.deny_pending_and_shutdown("session_replaced");
             }
@@ -891,7 +896,7 @@ impl Worker {
         {
             return Err(Error::Validation("thread_active"));
         }
-        self.cleanup_subagents_for_thread(thread_id, false, false);
+        self.shutdown_subagent_sessions_for_thread(thread_id, "archived");
         // The client holds the worktree, so it goes first. If the worktree then cannot be
         // saved, the thread stays as it was and the next message opens a new session.
         if let Some(mut live) = self.sessions.remove(thread_id) {
@@ -943,7 +948,7 @@ impl Worker {
         {
             return Err(Error::Validation("worktree_failed"));
         }
-        self.cleanup_subagents_for_thread(thread_id, true, delete_branch);
+        self.shutdown_subagent_sessions_for_thread(thread_id, "deleted");
         if let Some(mut live) = self.sessions.remove(thread_id) {
             live.deny_pending_and_shutdown("deleted");
         }
@@ -960,6 +965,9 @@ impl Worker {
         } else {
             self.retire_worktree(&thread)?;
         }
+        // Only remove subagent worktrees/branches/IPC after parent Git cleanup succeeded,
+        // so a parent Git failure leaves subagent artifacts intact.
+        self.cleanup_subagent_artifacts_for_thread(thread_id, delete_branch);
         self.store.delete_thread(thread_id)?;
         // The client's own files for it: `agy` keeps the conversation there, unredacted.
         if let Ok(files) = crate::project::session_dir(&self.root, thread_id) {

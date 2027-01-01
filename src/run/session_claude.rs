@@ -536,6 +536,18 @@ impl State {
         };
         let tool = request["tool_name"].as_str().unwrap_or_default();
         let input = request["input"].clone();
+        // Built-in SAIO MCP tools are allowed by SAIO's settings file, but if user config or a
+        // client build still sends `can_use_tool` for one of them, allow it directly (matching
+        // Codex and Antigravity).
+        if (self.memory && crate::memory::is_claude_tool(tool))
+            || (self.config_mcp && crate::config_mcp::is_claude_tool(tool))
+            || (self.subagents && crate::subagents::is_claude_tool(tool))
+        {
+            return vec![Out::Reply(control_response(
+                id,
+                json!({"behavior": "allow", "updatedInput": input}),
+            ))];
+        }
         let description = request["description"]
             .as_str()
             .map_or_else(|| summary(&input), str::to_owned);
