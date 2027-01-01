@@ -572,6 +572,7 @@ pub struct SaioApp {
     pub(crate) update_button_hovered: bool,
     pub(crate) update_card_hovered: bool,
     pub(crate) update_popover_pinned: bool,
+    pub(crate) update_popover_close_task: Option<Task<()>>,
     pending_update_apply: Option<StagedUpdate>,
     focus_handle: FocusHandle,
     /// Returns focus to the shell when the focused control goes away, so shortcuts keep working.

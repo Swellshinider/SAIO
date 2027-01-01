@@ -519,9 +519,8 @@ impl Render for SaioApp {
                 } else if !modal_shown && app.palette.open {
                     app.close_palette(window, cx);
                 } else if !modal_shown
-                    && (app.update_popover_pinned
-                        || app.update_button_hovered
-                        || app.update_card_hovered)
+                    && app.update_state.shows_titlebar_button()
+                    && app.update_popover_open()
                 {
                     app.dismiss_update_popover();
                     cx.notify();

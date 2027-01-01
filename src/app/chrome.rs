@@ -207,10 +207,7 @@ impl SaioApp {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xFFFFFF))
                 .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                    if app.update_button_hovered != *hovered {
-                        app.update_button_hovered = *hovered;
-                        cx.notify();
-                    }
+                    app.set_update_button_hovered(*hovered, cx);
                 }))
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -238,8 +235,7 @@ impl SaioApp {
 
     /// Floating VS Code-style update hover card positioned directly below the title bar button.
     pub(super) fn render_update_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open =
-            self.update_button_hovered || self.update_card_hovered || self.update_popover_pinned;
+        let open = self.update_popover_open();
         if !open || !self.update_state.shows_titlebar_button() {
             return None;
         }
@@ -328,8 +324,9 @@ impl SaioApp {
             _ => None,
         };
 
-        // Top-right container with an invisible 8px top hover bridge overlapping the title bar
-        // so moving the cursor from the `Update` pill into the card never drops hover.
+        // Top-right container with an invisible 8px top gap below the button.
+        // Attach `on_hover` directly to the card because `.occlude()` (`BlockMouse`)
+        // stops GPUI's hit test before it reaches parent wrappers.
         Some(
             div()
                 .id("update-popover-wrapper")
@@ -338,17 +335,14 @@ impl SaioApp {
                 .top(px(28.0))
                 .right(px(12.0))
                 .pt(px(8.0))
-                .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                    if app.update_card_hovered != *hovered {
-                        app.update_card_hovered = *hovered;
-                        cx.notify();
-                    }
-                }))
                 .child(
                     v_flex()
                         .id("update-popover-card")
                         .debug_selector(|| "update-popover-card".into())
                         .occlude()
+                        .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                            app.set_update_card_hovered(*hovered, cx);
+                        }))
                         .w(px(340.0))
                         .p(px(16.0))
                         .gap(px(14.0))

@@ -147,10 +147,53 @@ impl SaioApp {
         cx.notify();
     }
 
+    pub(crate) fn update_popover_open(&self) -> bool {
+        self.update_button_hovered
+            || self.update_card_hovered
+            || self.update_popover_pinned
+            || self.update_popover_close_task.is_some()
+    }
+
+    pub(crate) fn set_update_button_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.update_button_hovered == hovered {
+            return;
+        }
+        self.update_button_hovered = hovered;
+        self.sync_update_popover_hover(cx);
+    }
+
+    pub(crate) fn set_update_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.update_card_hovered == hovered {
+            return;
+        }
+        self.update_card_hovered = hovered;
+        self.sync_update_popover_hover(cx);
+    }
+
+    fn sync_update_popover_hover(&mut self, cx: &mut Context<Self>) {
+        if self.update_button_hovered || self.update_card_hovered || self.update_popover_pinned {
+            self.update_popover_close_task = None;
+        } else if self.update_popover_close_task.is_none() {
+            // Keep the hover card mounted briefly so moving from the title bar
+            // button across the gap (or slightly diagonally) never closes it.
+            self.update_popover_close_task = Some(cx.spawn(async move |app, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let _ = app.update(cx, |app, cx| {
+                    app.update_popover_close_task = None;
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn dismiss_update_popover(&mut self) {
         self.update_button_hovered = false;
         self.update_card_hovered = false;
         self.update_popover_pinned = false;
+        self.update_popover_close_task = None;
     }
 
     pub(crate) fn set_check_updates_on_startup(&mut self, enabled: bool) {

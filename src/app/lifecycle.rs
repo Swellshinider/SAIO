@@ -171,6 +171,7 @@ impl SaioApp {
             update_button_hovered: false,
             update_card_hovered: false,
             update_popover_pinned: false,
+            update_popover_close_task: None,
             pending_update_apply: None,
             focus_handle: cx.focus_handle(),
             focus_lost: None,
