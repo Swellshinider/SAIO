@@ -207,10 +207,7 @@ impl SaioApp {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xFFFFFF))
                 .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                    if app.update_button_hovered != *hovered {
-                        app.update_button_hovered = *hovered;
-                        cx.notify();
-                    }
+                    app.set_update_button_hovered(*hovered, cx);
                 }))
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -238,8 +235,7 @@ impl SaioApp {
 
     /// Floating VS Code-style update hover card positioned directly below the title bar button.
     pub(super) fn render_update_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open =
-            self.update_button_hovered || self.update_card_hovered || self.update_popover_pinned;
+        let open = self.update_popover_open();
         if !open || !self.update_state.shows_titlebar_button() {
             return None;
         }
@@ -339,10 +335,7 @@ impl SaioApp {
                 .right(px(12.0))
                 .pt(px(8.0))
                 .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                    if app.update_card_hovered != *hovered {
-                        app.update_card_hovered = *hovered;
-                        cx.notify();
-                    }
+                    app.set_update_card_hovered(*hovered, cx);
                 }))
                 .child(
                     v_flex()

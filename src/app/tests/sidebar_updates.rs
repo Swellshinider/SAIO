@@ -812,3 +812,98 @@ fn the_operator_is_called_when_more_waits_or_less_works(cx: &mut TestAppContext)
         assert!(called(1, 0), "work stopped");
     });
 }
+
+#[gpui_kit::test]
+fn update_popover_stays_open_while_moving_to_card_and_closes_after_delay(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let config = Scratch::new("update-popover-hover");
+    let release = update::ReleaseInfo {
+        tag: "v9.9.9".into(),
+        version: "9.9.9".into(),
+        commit_sha: Some("b26542a".into()),
+        published_at: "2026-12-09T12:00:00Z".into(),
+        notes_markdown: "## Release highlights\n- Fix hover card".into(),
+        release_url: "https://github.com/Swellshinider/SAIO/releases/tag/v9.9.9".into(),
+        assets: vec![update::ReleaseAsset {
+            name: "saio-9.9.9-x86_64-setup.exe".into(),
+            download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/saio-9.9.9-x86_64-setup.exe".into(),
+            size: 16,
+        }],
+    };
+    let updater = Arc::new(update::FakeUpdateBackend::with_available_release(
+        release,
+        b"verified-setup-exe".to_vec(),
+    ));
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&Scripted::shared()),
+                updater.clone(),
+                config.app_db(),
+                cx,
+            );
+            app.check_for_updates(cx);
+            app
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    pump_until(&app, visual_cx, "update available", |app| {
+        matches!(app.update_state, UpdateState::Available(_))
+    });
+    draw(visual_cx);
+
+    // Leave button -> popover stays open during the grace period.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_update_button_hovered(true, cx);
+            app.set_update_button_hovered(false, cx);
+        });
+    });
+    draw(visual_cx);
+    assert!(
+        visual_cx.debug_bounds("update-popover-card").is_some(),
+        "popover should stay mounted briefly after leaving the Update button"
+    );
+
+    // Enter the card before the timer expires -> timer is cancelled and card stays open.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_update_card_hovered(true, cx);
+        });
+    });
+    visual_cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    draw(visual_cx);
+    assert!(
+        visual_cx.debug_bounds("update-popover-card").is_some(),
+        "popover should remain open while the card is hovered"
+    );
+
+    // Leave the card -> after the grace delay the popover closes.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_update_card_hovered(false, cx);
+        });
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("update-popover-card").is_some());
+    visual_cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    draw(visual_cx);
+    assert!(
+        visual_cx.debug_bounds("update-popover-card").is_none(),
+        "popover should close after leaving both button and card"
+    );
+}
