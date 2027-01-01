@@ -169,6 +169,13 @@ pub(super) fn save(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
         .triggers()
         .ok()
         .and_then(|list| list.into_iter().find(|t| t.id == form.id));
+    let known_flow = |id: &str| {
+        !page.list.as_ref().is_some_and(|list| list.flows_loaded)
+            || page
+                .list
+                .as_ref()
+                .is_some_and(|list| list.flows.iter().any(|(fid, _)| fid == id))
+    };
     let refused = if form.kind == "schedule" && interval.is_none() {
         Some(locale.format(
             "runs.page.triggers.interval_invalid",
@@ -179,8 +186,12 @@ pub(super) fn save(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
         ))
     } else if form.flow.is_empty() {
         Some(locale.text("runs.page.triggers.flow_required").to_owned())
+    } else if !known_flow(&form.flow) {
+        Some(locale.text("error.workflow_not_found").to_owned())
     } else if form.kind == "flow_completed" && form.source.is_empty() {
         Some(locale.text("runs.page.triggers.source_required").to_owned())
+    } else if form.kind == "flow_completed" && !known_flow(&form.source) {
+        Some(locale.text("error.workflow_not_found").to_owned())
     } else if !form.id.is_empty() && stored.is_none() {
         Some(locale.text("error.not_found").to_owned())
     } else {
@@ -327,14 +338,19 @@ pub(super) fn sentence(
     spec: &TriggerSpec,
     flow_id: &str,
     flows: &[(String, String)],
+    flows_loaded: bool,
 ) -> String {
     let name = |id: &str| {
-        plain(
-            flows
-                .iter()
-                .find(|(flow, _)| flow == id)
-                .map_or(id, |(_, name)| name),
-        )
+        plain(flows.iter().find(|(flow, _)| flow == id).map_or_else(
+            || {
+                if flows_loaded {
+                    locale.text("runs.page.deleted_workflow")
+                } else {
+                    id
+                }
+            },
+            |(_, name)| name.as_str(),
+        ))
     };
     let or_any = |event: &str| {
         if event.is_empty() {
@@ -481,6 +497,13 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 )
             });
 
+        let missing_flow = list.flows_loaded
+            && (!list.flows.iter().any(|(fid, _)| fid == &trigger.flow_id)
+                || matches!(
+                    &trigger.spec,
+                    TriggerSpec::FlowCompleted { source_flow_id, .. }
+                        if !list.flows.iter().any(|(fid, _)| fid == source_flow_id)
+                ));
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -498,7 +521,16 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 &trigger.spec,
                 &trigger.flow_id,
                 &list.flows,
+                list.flows_loaded,
             )))
+            .when(missing_flow, |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::tone_colors(Tone::Warning, cx).fg)
+                        .child(locale.text("runs.triggers.workflow_deleted").to_owned()),
+                )
+            })
             .child(div().text_xs().text_color(s.muted).child(fired));
         found.push(
             h_flex()

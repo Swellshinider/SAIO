@@ -184,7 +184,7 @@ fn dismiss_overlay_closes_confirm_leave_modal() {
     assert!(!state.editing.as_ref().unwrap().canvas.picker_open);
     assert!(!state.picker_open());
     assert!(!state.dismiss_overlay());
-    state.confirm_delete = Some(("wf".into(), "Flow".into()));
+    state.confirm_delete = Some(("wf".into(), "Flow".into(), false));
     assert!(state.dismiss_overlay());
     assert!(state.confirm_delete.is_none());
 }

@@ -27,16 +27,27 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
     let ui = &entry.screens.runs.automation;
     let saved = ui.saved();
     let chosen = !saved.workflow_id.trim().is_empty();
+    let found_workflow = chosen
+        .then(|| {
+            ui.workflows()
+                .iter()
+                .find(|(id, _)| *id == saved.workflow_id)
+                .map(|(_, name)| name.as_str())
+        })
+        .flatten();
+    let workflow_missing = chosen && app.app_store.is_some() && found_workflow.is_none();
 
     let sentence = if chosen {
         let seconds = ui
             .card_seconds(&saved.workflow_id)
             .map_or(u64::from(saved.interval_minutes) * 60, u64::from);
-        let workflow = ui
-            .workflows()
-            .iter()
-            .find(|(id, _)| *id == saved.workflow_id)
-            .map_or(saved.workflow_id.as_str(), |(_, name)| name.as_str());
+        let workflow = found_workflow.unwrap_or_else(|| {
+            if workflow_missing {
+                locale.text("runs.page.deleted_workflow")
+            } else {
+                saved.workflow_id.as_str()
+            }
+        });
         let key = match saved.picker_mode {
             TaskPickerMode::Priority => "runs.page.tasks.priority",
             TaskPickerMode::Agent => "runs.page.tasks.agent",
@@ -90,7 +101,7 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
             .primary()
             .small()
             .icon(theme::icon::PLAY)
-            .disabled(!has_handle || !chosen)
+            .disabled(!has_handle || !chosen || workflow_missing)
             .label(locale.text(label).to_owned())
             .on_click(click(root, cx, |app, root, _, cx| {
                 if let Some(i) = app.entry_index(root)
@@ -113,7 +124,7 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
                 .outline()
                 .small()
                 .icon(theme::icon::REFRESH)
-                .disabled(!has_handle || !chosen || busy)
+                .disabled(!has_handle || !chosen || workflow_missing || busy)
                 .label(locale.text("runs.automation.action.check_now").to_owned())
                 .on_click(click(root, cx, |app, root, _, cx| {
                     if let Some(i) = app.entry_index(root)
@@ -165,26 +176,45 @@ pub(super) fn section(app: &SaioApp, index: usize, root: &Path, cx: &mut Context
     });
     if chosen {
         let reason = match &status.phase {
-            AutomationPhase::Paused { reason } => Some(reason),
+            AutomationPhase::Paused { reason } => Some(reason.as_str()),
             _ => None,
         };
+        let paused_for_missing =
+            workflow_missing && matches!(reason, Some("workflow_not_found" | "not_found"));
         if let Some(reason) = reason {
+            let notice_reason = if paused_for_missing {
+                "workflow_not_found"
+            } else {
+                reason
+            };
             card = card.child(
                 div()
                     .debug_selector(|| "runs-auto-paused-notice".into())
                     .child(theme::notice(
                         Tone::Warning,
-                        automation::paused_notice(locale, reason),
+                        automation::paused_notice(locale, notice_reason),
                         cx,
                     )),
             );
         }
-        // The pause notice already says an error that paused it.
-        if let Some(error) = status
-            .last_error
-            .as_ref()
-            .filter(|error| reason != Some(*error))
-        {
+        if workflow_missing && !paused_for_missing {
+            card = card.child(
+                div()
+                    .debug_selector(|| "runs-auto-missing-flow-notice".into())
+                    .child(theme::notice(
+                        Tone::Warning,
+                        locale
+                            .text("runs.automation.workflow_deleted_notice")
+                            .to_owned(),
+                        cx,
+                    )),
+            );
+        }
+        // The pause or missing-workflow notice already says an error that caused it.
+        if let Some(error) = status.last_error.as_deref().filter(|error| {
+            reason != Some(*error)
+                && !(workflow_missing && matches!(*error, "workflow_not_found" | "not_found"))
+        }) {
             let text = locale.format(
                 "runs.automation.last_error",
                 &[("error", &automation::reason_text(locale, error))],

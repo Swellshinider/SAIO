@@ -10,6 +10,7 @@
   "workflows.duplicate": "Duplicar",
   "workflows.delete_title": "Excluir fluxo",
   "workflows.delete_body": "Excluir este fluxo? As execuções anteriores mantêm a própria cópia dele.",
+  "workflows.delete_in_use": "Este fluxo de trabalho é usado pela Automação de tarefas ou por gatilhos em um projeto aberto. Eles ficarão pausados até você escolher outro fluxo de trabalho.",
   "workflows.deleted": "Fluxo excluído.",
   "workflows.copy_of": "Cópia de {name}",
   "workflows.agent_missing": "Agente ausente",

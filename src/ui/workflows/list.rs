@@ -277,9 +277,12 @@ pub(super) fn render_list(
                                                 .tooltip(loc.text("common.delete").to_owned())
                                                 .on_click(cx.listener(move |app, _, _, cx| {
                                                     cx.stop_propagation();
+                                                    let in_use =
+                                                        editor::workflow_in_use(app, &delete_id);
                                                     app.workflows_ui.confirm_delete = Some((
                                                         delete_id.clone(),
                                                         delete_name.clone(),
+                                                        in_use,
                                                     ));
                                                     cx.notify();
                                                 })),

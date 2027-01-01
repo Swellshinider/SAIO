@@ -10,6 +10,7 @@
   "workflows.duplicate": "Duplicate",
   "workflows.delete_title": "Delete workflow",
   "workflows.delete_body": "Delete this workflow? Past runs keep their own copy of it.",
+  "workflows.delete_in_use": "This workflow is used by Task automation or triggers in an open project. They will pause until you choose another workflow.",
   "workflows.deleted": "Workflow deleted.",
   "workflows.copy_of": "Copy of {name}",
   "workflows.agent_missing": "Missing agent",

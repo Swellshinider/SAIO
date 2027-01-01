@@ -159,6 +159,7 @@
   "cli.startup": "SAIO could not open its window.",
   "cli.internal": "SAIO hit an internal error.",
   "error.not_found": "The item no longer exists.",
+  "error.workflow_not_found": "The workflow was deleted or no longer exists. Choose another workflow or create one under Workflows.",
   "error.task_required": "This workflow starts with a Task Picker step, so it needs a task.",
   "error.task_not_open": "The task is no longer open.",
   "error.locked": "This project is already open in another SAIO process.",

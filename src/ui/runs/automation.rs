@@ -426,6 +426,7 @@ pub(in crate::ui) fn paused_notice(locale: Locale, reason: &str) -> String {
         "run_awaiting_approval" => Some("runs.automation.paused.run_awaiting_approval"),
         "run_cancelled" => Some("runs.automation.paused.run_cancelled"),
         "run_interrupted" => Some("runs.automation.paused.run_interrupted"),
+        "workflow_not_found" => Some("runs.automation.paused.workflow_not_found"),
         "operator" => Some("runs.automation.paused.operator"),
         _ => None,
     };
@@ -475,14 +476,23 @@ pub(in crate::ui) fn render_form(
 
     // Workflow dropdown.
     let cur_wf = draft.workflow_id.clone();
+    let found_wf = (!cur_wf.is_empty())
+        .then(|| {
+            ui.workflows
+                .iter()
+                .find(|(id, _)| *id == cur_wf)
+                .map(|(_, name)| name.clone())
+        })
+        .flatten();
+    let wf_missing = !cur_wf.is_empty() && app.app_store.is_some() && found_wf.is_none();
     let wf_label = if cur_wf.is_empty() {
         locale.text("runs.automation.workflow_choose").to_owned()
+    } else if let Some(name) = found_wf {
+        name
+    } else if wf_missing {
+        locale.text("runs.page.deleted_workflow").to_owned()
     } else {
-        ui.workflows
-            .iter()
-            .find(|(id, _)| *id == cur_wf)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| cur_wf.clone())
+        cur_wf.clone()
     };
     let workflows_menu = ui.workflows.clone();
     let h_wf = cx.entity().clone();
@@ -568,6 +578,19 @@ pub(in crate::ui) fn render_form(
             workflow_select,
             cx,
         ))
+        .when(wf_missing, |col| {
+            col.child(
+                div()
+                    .debug_selector(|| "runs-auto-workflow-deleted-hint".into())
+                    .child(theme::notice(
+                        Tone::Warning,
+                        locale
+                            .text("runs.automation.workflow_deleted_hint")
+                            .to_owned(),
+                        cx,
+                    )),
+            )
+        })
         .child(widgets::field(
             locale.text("runs.automation.picker_mode").to_owned(),
             None,

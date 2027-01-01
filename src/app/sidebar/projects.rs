@@ -113,10 +113,14 @@ pub(super) fn render_projects_list(
                         Tone::Success,
                         locale.text("runs.automation.sidebar.running").to_owned(),
                     )),
-                    AutomationPhase::Paused { reason } if paused_by_problem(&reason) => Some((
-                        Tone::Warning,
-                        locale.text("runs.automation.sidebar.paused").to_owned(),
-                    )),
+                    AutomationPhase::Paused { reason } if paused_by_problem(&reason) => {
+                        let key = if reason == "workflow_not_found" {
+                            "runs.automation.sidebar.workflow_not_found"
+                        } else {
+                            "runs.automation.sidebar.paused"
+                        };
+                        Some((Tone::Warning, locale.text(key).to_owned()))
+                    }
                     AutomationPhase::Paused { .. } | AutomationPhase::Stopped => None,
                 }
             });

@@ -1362,4 +1362,5 @@ fn reopened_and_operator_pauses_are_never_cleared_by_approval_recovery() {
 }
 
 mod card;
+mod deleted_flow;
 mod unpicked;

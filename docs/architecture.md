@@ -345,10 +345,14 @@ Each open project owns an `AutomationHandle` (`src/run/automation.rs`) backed by
   an existing `Open` task before emitting `AutomationNotice::TriggerRun`. Neither mode offers a
   task that is in the run queue. A call that starts no run, an answer of no task included, keeps
   identical input from being sent again for 30 minutes.
-- **Interval.** When the version of the chosen workflow that the project runs has a Task Picker
-  step, the step's seconds separate the checks; otherwise `interval_minutes` does, also when the
-  app database cannot be read. Saving or deleting a workflow and activating a version reload the
-  workers. An unchanged `none_ready` or `error` outcome is logged once, and `started` is logged
+- **Interval and workflow check.** Before picking a task or calling the AI picker, the worker
+  verifies that the configured workflow resolves in the app database, failing with
+  `workflow_not_found` otherwise. When the version of the chosen workflow that the project runs has a
+  Task Picker step, the step's seconds separate the checks; otherwise `interval_minutes` does, also
+  when the app database cannot be read. Saving or deleting a workflow and activating a version
+  reload the workers: deleting the workflow of an active worker pauses it with `workflow_not_found`,
+  and saving an existing workflow clears that error while leaving the loop safely paused
+  (`operator`). An unchanged `none_ready` or `error` outcome is logged once, and `started` is logged
   when the run exists.
 - **Run coordination.** `ProjectEntry::tick` translates `AutomationNotice::TriggerRun` into a
   `RunTaskSource::Claim` start, refused with `task_not_open` when the task is no longer open or is

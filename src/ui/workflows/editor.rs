@@ -309,16 +309,50 @@ pub(super) fn render_editor(
         .into_any_element()
 }
 
+/// Whether any open project references `flow_id` in its task automation or triggers.
+pub(super) fn workflow_in_use(app: &SaioApp, flow_id: &str) -> bool {
+    app.projects.iter().any(|entry| {
+        let Mode::Project(ws) = &entry.mode else {
+            return false;
+        };
+        let in_automation = ws
+            .store
+            .automation_config()
+            .is_ok_and(|cfg| cfg.workflow_id.trim() == flow_id);
+        let in_triggers = ws.store.triggers().is_ok_and(|list| {
+            list.iter().any(|t| {
+                t.flow_id.trim() == flow_id
+                    || matches!(
+                        &t.spec,
+                        crate::model::TriggerSpec::FlowCompleted { source_flow_id, .. }
+                            if source_flow_id.trim() == flow_id
+                    )
+            })
+        });
+        in_automation || in_triggers
+    })
+}
+
 /// Asks before deleting a workflow or leaving the editor with unsaved changes.
 pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
     let locale = app.locale;
-    if let Some((id, name)) = app.workflows_ui.confirm_delete.clone() {
+    if let Some((id, name, in_use)) = app.workflows_ui.confirm_delete.clone() {
+        let extra = in_use.then(|| {
+            div()
+                .debug_selector(|| "wf-delete-in-use".into())
+                .child(theme::notice(
+                    Tone::Warning,
+                    locale.text("workflows.delete_in_use").to_owned(),
+                    cx,
+                ))
+                .into_any_element()
+        });
         let ask = Confirm {
             id: "wf-delete",
             title: locale.text("workflows.delete_title").to_owned(),
             prompt: locale.text("workflows.delete_body").to_owned(),
             subject: Some(name),
-            extra: None,
+            extra,
             back: locale.text("common.cancel").to_owned(),
             accept: locale.text("common.delete").to_owned(),
             blocked: false,

@@ -130,7 +130,7 @@ Global workflow definitions live in **Workflows** (sidebar / rail / `Ctrl+K`) an
 
 Opened via project `⋯` → **Automations**:
 
-- **Task automation**: periodically picks an `Open` task (either **Highest priority** — `Critical` > `High` > `Medium` > `Low`, oldest first, zero tokens — or **Chosen by an AI agent** running strictly read-only) and starts the chosen workflow. Options: interval (1–1440 min), chain on success, mark task `Done` on success, pause on failure/approval. **Boot-paused**: reopening a project starts automation paused until you click **Resume**.
+- **Task automation**: periodically picks an `Open` task (either **Highest priority** — `Critical` > `High` > `Medium` > `Low`, oldest first, zero tokens — or **Chosen by an AI agent** running strictly read-only) and starts the chosen workflow. Options: interval (1–1440 min), chain on success, mark task `Done` on success, pause on failure/approval. **Boot-paused**: reopening a project starts automation paused until you click **Resume**. If the configured workflow is deleted, automation pauses with `workflow_not_found` and directs you to **Configure** to choose another workflow.
 - **Local triggers**: start a workflow without a task when an event occurs (also boot-paused on reopen until **Resume triggers**):
   - **Schedule** (`schedule`): runs every 10–86400 seconds.
   - **File watch** (`file_watch`): watches a relative project directory + glob pattern (with debounce).
