@@ -518,6 +518,13 @@ impl Backend for RealBackend {
                 ),
                 None => None,
             },
+            subagents: match config.subagents.as_deref() {
+                Some(token) => Some(
+                    crate::subagents::Server::current(&self.root, &config.thread_id, token)
+                        .ok_or("client_unsafe")?,
+                ),
+                None => None,
+            },
         };
         match client {
             Client::ClaudeCode => session_claude::open(launch, config, events),

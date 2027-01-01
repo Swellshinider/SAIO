@@ -176,6 +176,29 @@ impl Worker {
         crate::instructions::resolve_instructions(&all, profile, Some(overrides))
     }
 
+    /// Builds the compact subagent delegation note injected into eligible parent preambles.
+    pub(super) fn build_parent_subagents_note(&self, use_subagents: bool) -> Option<String> {
+        if !use_subagents {
+            return None;
+        }
+        let profiles = self
+            .app_store
+            .as_ref()
+            .and_then(|s| s.agents().ok())
+            .unwrap_or_default();
+        let providers_list = self
+            .app_store
+            .as_ref()
+            .and_then(|s| s.providers().ok())
+            .unwrap_or_default();
+        Some(crate::subagents::build_prompt_note(
+            &profiles,
+            &providers_list,
+            self.limits().max_concurrent_subagents,
+            &self.redactor,
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_live_session(
         &mut self,
@@ -191,6 +214,7 @@ impl Worker {
         instructions_fingerprint: String,
         use_memory: bool,
         config_mcp: Option<PathBuf>,
+        use_subagents: bool,
     ) -> Result<LiveSession> {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
@@ -229,6 +253,14 @@ impl Worker {
         } else {
             effort
         };
+        let (subagent_token, subagent_ipc) = if use_subagents {
+            match crate::subagents::ipc::reset_ipc_dir(&self.root, thread_id) {
+                Ok(dir) => (Some(agent::nonce()), Some(dir)),
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         let config = SessionOpen {
             thread_id: thread_id.to_owned(),
             profile: profile.clone(),
@@ -239,6 +271,7 @@ impl Worker {
             workdir: workdir.clone(),
             memory: use_memory,
             config_mcp: config_mcp.clone(),
+            subagents: subagent_token.clone(),
             endpoint: config_endpoint.clone(),
         };
         let session = self
@@ -276,6 +309,9 @@ impl Worker {
             instructions_fingerprint,
             memory: use_memory,
             config_mcp,
+            subagents_enabled: subagent_token.is_some(),
+            subagent_token,
+            subagent_ipc,
             endpoint: config_endpoint,
             active_turn: None,
             active_segment_started: None,

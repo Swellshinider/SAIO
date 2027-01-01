@@ -82,6 +82,7 @@ pub struct ConversationInputs {
     queued: Entity<InputState>,
     attachments: Entity<InputState>,
     idle: Entity<InputState>,
+    max_subagents: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -489,10 +490,17 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
             5,
             1..=1440,
         );
+        let max_subagents = number(
+            reg.max_concurrent_subagents,
+            |r| &mut r.max_concurrent_subagents,
+            1,
+            1..=16,
+        );
         app.conversation_inputs = Some(ConversationInputs {
             queued,
             attachments,
             idle,
+            max_subagents,
             _subs: subs,
         });
     }
@@ -575,8 +583,47 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
         ),
         cx,
     );
+    let subagents = row(
+        locale.text("app_settings.subagents_enabled").to_owned(),
+        Some(locale.text("app_settings.subagents_enabled_hint")),
+        widgets::toggle_switch(
+            "app-subagents-enabled",
+            "",
+            app.registry.subagents_enabled,
+            false,
+            cx.listener(|app, checked: &bool, _, cx| {
+                let checked = *checked;
+                app.set_conversation_limits(|r| r.subagents_enabled = checked);
+                cx.notify();
+            }),
+        ),
+        cx,
+    );
+    let max_subagents = row(
+        locale
+            .text("app_settings.max_concurrent_subagents")
+            .to_owned(),
+        Some(locale.text("app_settings.max_concurrent_subagents_hint")),
+        div().w(px(140.0)).child(
+            NumberInput::new(&inputs.max_subagents)
+                .small()
+                .disabled(!app.registry.subagents_enabled),
+        ),
+        cx,
+    );
 
-    rows([shortcut, queued, attachments, idle, memory], cx)
+    rows(
+        [
+            shortcut,
+            queued,
+            attachments,
+            idle,
+            memory,
+            subagents,
+            max_subagents,
+        ],
+        cx,
+    )
 }
 
 /// Saves a typed value inside `range` and steps with the arrows. Leaving the field shows the

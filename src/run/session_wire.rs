@@ -40,6 +40,8 @@ pub(super) struct Launch {
     pub memory: Option<crate::memory::Server>,
     /// The SAIO configuration MCP server. `Some` only in `/config` chat sessions.
     pub config_mcp: Option<crate::config_mcp::Server>,
+    /// The SAIO subagent delegation MCP server. `Some` only for eligible parent conversations.
+    pub subagents: Option<crate::subagents::Server>,
 }
 
 pub(super) struct Wire {

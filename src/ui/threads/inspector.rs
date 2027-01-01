@@ -1,6 +1,7 @@
 //! Collapsible thread inspector.
 
 use super::overview::render_thread_overview;
+use super::subagents_inspector::render_subagents_inspector;
 use super::*;
 use crate::theme::px;
 
@@ -18,86 +19,131 @@ pub(super) fn render_thread_inspector(
     let locale = app.locale;
     let root = app.projects[index].root.clone();
     let changes_open = app.projects[index].screens.threads.changes.open;
-    // The run tab exists while the conversation has a run card.
     let threads = &app.projects[index].screens.threads;
     let run_id = threads
         .focused_run
         .clone()
         .filter(|id| threads.cached_runs.contains_key(id));
-    let run_open = !changes_open && threads.run_tab && run_id.is_some();
+    let has_subagents = !threads.cached_subagent_order.is_empty();
+    let active_subagents = threads
+        .cached_subagents
+        .values()
+        .filter(|sub| sub.status.is_active())
+        .count();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TabKind {
+        Overview,
+        Changes,
+        Run,
+        Subagents,
+    }
+
+    let mut tab_kinds = vec![TabKind::Overview, TabKind::Changes];
     let mut tabs = vec![
         UiTab::new().label(locale.text("threads.changes.overview").to_owned()),
         UiTab::new().label(locale.text("threads.changes.title").to_owned()),
     ];
     if run_id.is_some() {
+        tab_kinds.push(TabKind::Run);
         tabs.push(UiTab::new().label(locale.text("threads.inspector.run").to_owned()));
     }
+    if has_subagents {
+        tab_kinds.push(TabKind::Subagents);
+        let sub_label = if active_subagents > 0 {
+            format!(
+                "{} ({active_subagents})",
+                locale.text("threads.inspector.subagents")
+            )
+        } else {
+            locale.text("threads.inspector.subagents").to_owned()
+        };
+        tabs.push(UiTab::new().label(sub_label));
+    }
+
+    let active_tab = if changes_open {
+        TabKind::Changes
+    } else if threads.subagents_tab && has_subagents {
+        TabKind::Subagents
+    } else if threads.run_tab && run_id.is_some() {
+        TabKind::Run
+    } else {
+        TabKind::Overview
+    };
+    let selected_index = tab_kinds.iter().position(|k| *k == active_tab).unwrap_or(0);
+    let click_kinds = tab_kinds.clone();
+
     let tab_bar = TabBar::new("thread-inspector-tabs")
         .underline()
         .xsmall()
-        .selected_index(if run_open {
-            2
-        } else {
-            usize::from(changes_open)
-        })
+        .selected_index(selected_index)
         .children(tabs)
         .on_click(cx.listener(move |app, selected: &usize, _, cx| {
             if let Some(index) = app.entry_index(&root) {
-                app.projects[index].screens.threads.run_tab = *selected == 2;
-                changes::select_tab(app, index, *selected == 1, cx);
+                let kind = click_kinds
+                    .get(*selected)
+                    .copied()
+                    .unwrap_or(TabKind::Overview);
+                app.projects[index].screens.threads.run_tab = kind == TabKind::Run;
+                app.projects[index].screens.threads.subagents_tab = kind == TabKind::Subagents;
+                changes::select_tab(app, index, kind == TabKind::Changes, cx);
                 cx.notify();
             }
         }));
-    let body = if changes_open {
-        changes::render(app, index, thread, items, window, cx)
-    } else if let Some(run_id) = run_id.filter(|_| run_open) {
-        div()
-            .debug_selector(|| "thread-inspector-run".into())
-            .size_full()
-            .children(runs::inspector(app, index, &run_id, cx))
-            .into_any_element()
-    } else {
-        let profile = inputs::effective_chat_profile(
-            &app.projects[index].screens.threads,
-            &app.registry,
-            Some(thread),
-        );
-        let policy = app.projects[index].screens.threads.cached_policy.clone();
-        let linked_task = thread.task_id.as_deref().and_then(|tid| {
-            app.projects[index]
+    let body = match active_tab {
+        TabKind::Changes => changes::render(app, index, thread, items, window, cx),
+        TabKind::Subagents => render_subagents_inspector(app, index, thread, cx),
+        TabKind::Run => {
+            let run_id = run_id.unwrap();
+            div()
+                .debug_selector(|| "thread-inspector-run".into())
+                .size_full()
+                .children(runs::inspector(app, index, &run_id, cx))
+                .into_any_element()
+        }
+        TabKind::Overview => {
+            let profile = inputs::effective_chat_profile(
+                &app.projects[index].screens.threads,
+                &app.registry,
+                Some(thread),
+            );
+            let policy = app.projects[index].screens.threads.cached_policy.clone();
+            let linked_task = thread.task_id.as_deref().and_then(|tid| {
+                app.projects[index]
+                    .screens
+                    .threads
+                    .cached_tasks
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .cloned()
+            });
+            let all_skills = app.skills().unwrap_or_default();
+            let all_instructions = app.instructions().unwrap_or_default();
+            let skill_budget = app.skill_budget();
+            let model_meta = app.projects[index]
                 .screens
                 .threads
-                .cached_tasks
+                .cached_providers
                 .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .find(|t| t.id == tid)
-                .cloned()
-        });
-        let all_skills = app.skills().unwrap_or_default();
-        let all_instructions = app.instructions().unwrap_or_default();
-        let skill_budget = app.skill_budget();
-        let model_meta = app.projects[index]
-            .screens
-            .threads
-            .cached_providers
-            .as_deref()
-            .and_then(|list| {
-                providers::find_model(list, &thread.provider_id, thread.effective_model())
-            });
-        render_thread_overview(
-            thread,
-            model_meta.as_ref(),
-            profile.as_ref(),
-            policy.as_ref(),
-            linked_task.as_ref(),
-            &all_skills,
-            &all_instructions,
-            &skill_budget,
-            &app.projects[index].root,
-            locale,
-            cx,
-        )
+                .and_then(|list| {
+                    providers::find_model(list, &thread.provider_id, thread.effective_model())
+                });
+            render_thread_overview(
+                thread,
+                model_meta.as_ref(),
+                profile.as_ref(),
+                policy.as_ref(),
+                linked_task.as_ref(),
+                &all_skills,
+                &all_instructions,
+                &skill_budget,
+                &app.projects[index].root,
+                locale,
+                cx,
+            )
+        }
     };
     v_flex()
         .size_full()

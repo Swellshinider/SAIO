@@ -16,6 +16,7 @@ mod saio_help;
 mod secrets;
 mod skills;
 mod store;
+mod subagents;
 mod theme;
 mod ui;
 mod update;
@@ -45,10 +46,17 @@ enum Cli {
         config_dir: PathBuf,
         project_root: PathBuf,
     },
+    /// Serve the subagent tools of one live parent thread over standard input and output.
+    SubagentMcp {
+        project_root: PathBuf,
+        thread_id: String,
+        token: String,
+    },
 }
 
-/// `saio`, `saio <path>`, `saio --version`, `saio --help`, `saio --memory-mcp <path>` or
-/// `saio --config-mcp <config_dir> <project_root>`. Anything else is a usage error.
+/// `saio`, `saio <path>`, `saio --version`, `saio --help`, `saio --memory-mcp <path>`,
+/// `saio --config-mcp <config_dir> <project_root>`, or
+/// `saio --subagent-mcp <project_root> <thread_id> <token>`. Anything else is a usage error.
 fn parse_args(args: &[String]) -> Option<Cli> {
     match args {
         [] => Some(Cli::Open(None)),
@@ -57,6 +65,13 @@ fn parse_args(args: &[String]) -> Option<Cli> {
             config_dir: PathBuf::from(config_dir),
             project_root: PathBuf::from(project_root),
         }),
+        [flag, project_root, thread_id, token] if flag == "--subagent-mcp" => {
+            Some(Cli::SubagentMcp {
+                project_root: PathBuf::from(project_root),
+                thread_id: thread_id.clone(),
+                token: token.clone(),
+            })
+        }
         [flag] if flag == "--help" || flag == "-h" => Some(Cli::Help),
         [flag] if flag == "--version" || flag == "-V" => Some(Cli::Version),
         [flag] if flag.starts_with('-') => None,
@@ -97,6 +112,11 @@ fn main() {
             config_dir,
             project_root,
         }) => std::process::exit(config_mcp::mcp::run(&config_dir, &project_root)),
+        Some(Cli::SubagentMcp {
+            project_root,
+            thread_id,
+            token,
+        }) => std::process::exit(subagents::mcp::run(&project_root, &thread_id, &token)),
         _ => {}
     }
     update::cleanup_old_binary();
@@ -113,7 +133,9 @@ fn main() {
 
     let requested = match parse_args(&args) {
         Some(Cli::Open(path)) => path,
-        Some(Cli::MemoryMcp(_)) | Some(Cli::ConfigMcp { .. }) => return,
+        Some(Cli::MemoryMcp(_)) | Some(Cli::ConfigMcp { .. }) | Some(Cli::SubagentMcp { .. }) => {
+            return;
+        }
         Some(Cli::Help) => {
             attach_parent_console();
             let _ = writeln!(io::stdout(), "{}", locale.text("cli.usage"));

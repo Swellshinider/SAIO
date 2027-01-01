@@ -193,6 +193,10 @@ pub(crate) fn matching_item_indices(items: &[ThreadItem], query: &str) -> Vec<us
                     format!("{branch} {}", detail.as_deref().unwrap_or_default())
                 }
                 ThreadItemKind::RunCard { run_id } => run_id.clone(),
+                ThreadItemKind::SubagentCard { subagent_id } => subagent_id.clone(),
+                ThreadItemKind::SubagentNotification { title, summary, .. } => {
+                    format!("{title} {summary}")
+                }
                 ThreadItemKind::PlanProposal { .. } | ThreadItemKind::TurnSummary { .. } => {
                     return None;
                 }
@@ -625,6 +629,7 @@ fn render_thread_stream_pane(
         }
     }
 
+    let waiting_banner = subagent_card::render_waiting_banner(app, index, thread, cx);
     let dock = render_reply_dock(app, index, thread, items, cx);
 
     v_flex()
@@ -637,6 +642,7 @@ fn render_thread_stream_pane(
                 .min_h_0()
                 .w_full(),
         )
+        .when_some(waiting_banner, |col, banner| col.child(banner))
         .child(dock)
         .into_any_element()
 }

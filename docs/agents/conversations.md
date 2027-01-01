@@ -86,7 +86,8 @@ stream is scrolled to the end; scrolling up keeps the reading position.
 
 A collapsible right-hand Inspector shows conversation metadata, any linked task with a jump to
 Tasks, and budget meters. A conversation with a run card also has a
-[**Run** tab](desktop-app.md#following-a-run).
+[**Run** tab](desktop-app.md#following-a-run), and a conversation that spawns subagents has a
+**Subagents** tab listing each subagent's metadata, worktree branch, and full transcript.
 
 ## Composer
 
@@ -128,6 +129,33 @@ The composer supports:
   after a clean turn and pausing on Stop, failure, budget exhaustion or restart).
 - A **Run workflow** menu (reusing the thread's linked task or creating one from the draft or
   thread title).
+
+## Delegated subagents
+
+When **Allow agents to invoke subagents** is enabled in **Settings → Conversations** (on by
+default), an agent in normal project chat can delegate subtasks to isolated child agents across
+any enabled provider, model, or configured SAIO agent profile (`saio_subagents` MCP tools:
+`subagent_catalog`, `subagent_spawn`, `subagent_wait`, `subagent_status`, `subagent_list`,
+`subagent_message`, and `subagent_stop`):
+
+- **Context savings and parallel work.** A stronger model can delegate read-only exploration to a
+  cheaper or faster model (keeping large searches out of its own context), or split heavy work
+  across multiple subagents running concurrently (up to the concurrency limit in **Settings →
+  Conversations**, default 4).
+- **Blocking and background modes.** With `background: false` (default), the parent waits inside
+  the tool call while the conversation displays a live **Waiting for subagent…** banner. With
+  `background: true`, the call returns immediately with `subagent_id` so the parent can spawn
+  parallel subagents and either call `subagent_wait` or end its turn and be woken up
+  automatically when background subagents finish.
+- **Workspace isolation.** Read-only subagents share the parent workspace. Write-capable
+  subagents (allowed only when the parent itself can write and is not in Plan mode) can share the
+  parent workspace one at a time or pass `workspace: "worktree"` to run in isolated Git worktrees
+  on branches `saio/<thread>/<subagent>`.
+- **Live UI inspection and control.** Each delegated subagent appears as an expandable inline
+  card showing its title, provider/model or profile, access/workspace chips, live metrics,
+  status, and a **Stop** button, plus a dedicated **Subagents** tab in the right-hand Inspector
+  for inspecting the full transcript without cluttering the sidebar. Any operator approval
+  requested by a subagent appears inline in the parent stream with a subagent badge.
 
 ## Plan mode
 

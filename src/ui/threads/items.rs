@@ -573,6 +573,7 @@ pub(super) fn render_thread_item(
             description,
             status,
             reason,
+            subagent_title,
             ..
         } => {
             let tone = match status {
@@ -618,6 +619,9 @@ pub(super) fn render_thread_item(
                         .gap(px(8.0))
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(theme::status_dot(tone, cx))
@@ -627,7 +631,17 @@ pub(super) fn render_thread_item(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(s.text)
                                         .child(action_label),
-                                ),
+                                )
+                                .when_some(subagent_title.as_deref(), |row, title| {
+                                    row.child(theme::tone_chip(
+                                        Tone::Info,
+                                        locale.format(
+                                            "threads.subagent.approval_badge",
+                                            &[("title", title)],
+                                        ),
+                                        cx,
+                                    ))
+                                }),
                         )
                         .child(theme::tone_chip(tone, status_text, cx)),
                 )
@@ -727,6 +741,30 @@ pub(super) fn render_thread_item(
             changes::render_job(app, index, thread, item, "stream", cx)
         }
         ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
+        ThreadItemKind::SubagentCard { subagent_id } => subagent_card::render_subagent_card(
+            app,
+            index,
+            thread,
+            &item.id,
+            subagent_id,
+            force_expanded,
+            cx,
+        ),
+        ThreadItemKind::SubagentNotification {
+            subagent_id,
+            title,
+            status,
+            summary,
+        } => subagent_card::render_subagent_notification(
+            app,
+            index,
+            &item.id,
+            subagent_id,
+            title,
+            *status,
+            summary,
+            cx,
+        ),
         ThreadItemKind::PlanProposal {
             proposal_id,
             status,

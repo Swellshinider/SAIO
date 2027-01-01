@@ -125,6 +125,7 @@ pub(super) fn open(
             &controls,
             launch.memory.as_ref(),
             launch.config_mcp.as_ref(),
+            launch.subagents.as_ref(),
         )
         .ok_or("session_closed")?;
     {
@@ -133,6 +134,7 @@ pub(super) fn open(
         state.quiet = false;
         state.memory = launch.memory.is_some();
         state.config_mcp = launch.config_mcp.is_some();
+        state.subagents = launch.subagents.is_some();
     }
     let _ = events.send(SessionEvent::Started {
         session_ref: Some(ThreadSessionRef {
@@ -151,6 +153,7 @@ fn thread_start_params(
     controls: &Controls,
     memory: Option<&crate::memory::Server>,
     config_mcp: Option<&crate::config_mcp::Server>,
+    subagents: Option<&crate::subagents::Server>,
 ) -> Value {
     let read_only = config.permission_mode.is_read_only() || !controls.write;
     let mut params = json!({
@@ -189,6 +192,9 @@ fn thread_start_params(
     if let Some(server) = config_mcp {
         mcp_servers.insert(crate::config_mcp::SERVER.to_owned(), server.codex_entry());
     }
+    if let Some(server) = subagents {
+        mcp_servers.insert(crate::subagents::SERVER.to_owned(), server.codex_entry());
+    }
     if !mcp_servers.is_empty() {
         params["config"]["mcp_servers"] = Value::Object(mcp_servers);
     }
@@ -206,6 +212,7 @@ struct CodexSession {
 
 impl CodexSession {
     /// `initialize`, `initialized`, then `thread/start`: the new thread's id.
+    #[allow(clippy::too_many_arguments)]
     fn handshake(
         &self,
         replies: &Receiver<Value>,
@@ -214,6 +221,7 @@ impl CodexSession {
         controls: &Controls,
         memory: Option<&crate::memory::Server>,
         config_mcp: Option<&crate::config_mcp::Server>,
+        subagents: Option<&crate::subagents::Server>,
     ) -> Option<String> {
         self.call(
             replies,
@@ -221,7 +229,7 @@ impl CodexSession {
             json!({"clientInfo": {"name": "saio", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         self.wire.send(&json!({"method": "initialized"})).ok()?;
-        let params = thread_start_params(config, model, controls, memory, config_mcp);
+        let params = thread_start_params(config, model, controls, memory, config_mcp, subagents);
         let started = self.call(replies, "thread/start", params)?;
         started["thread"]["id"]
             .as_str()
@@ -319,6 +327,8 @@ struct State {
     memory: bool,
     /// The SAIO configuration MCP server is configured, so its approval requests are answered.
     config_mcp: bool,
+    /// The SAIO subagents MCP server is configured, so its approval requests are answered.
+    subagents: bool,
 }
 
 impl State {
@@ -335,6 +345,7 @@ impl State {
             quiet: true,
             memory: false,
             config_mcp: false,
+            subagents: false,
         }
     }
 
@@ -694,7 +705,9 @@ impl State {
                 if params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
                     && ((self.memory && params["serverName"] == crate::memory::SERVER)
                         || (self.config_mcp
-                            && params["serverName"] == crate::config_mcp::SERVER)) =>
+                            && params["serverName"] == crate::config_mcp::SERVER)
+                        || (self.subagents
+                            && params["serverName"] == crate::subagents::SERVER)) =>
             {
                 json!({"action": "accept"})
             }

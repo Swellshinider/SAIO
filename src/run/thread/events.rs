@@ -405,6 +405,8 @@ impl Worker {
                         status: ThreadApprovalStatus::PolicyDenied,
                         decided_at: Some(now),
                         reason: Some(reason.to_owned()),
+                        subagent_id: None,
+                        subagent_title: None,
                     },
                 };
                 let _ = self.store.save_thread_item(&item);
@@ -466,6 +468,8 @@ impl Worker {
                         status: ThreadApprovalStatus::Pending,
                         decided_at: None,
                         reason: None,
+                        subagent_id: None,
+                        subagent_title: None,
                     },
                 };
                 let saved = self.store.thread(thread_id).and_then(|mut thread| {

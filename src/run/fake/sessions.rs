@@ -91,6 +91,8 @@ pub struct ScriptedSessions {
     pub memory: Mutex<Vec<bool>>,
     /// The `config_mcp` directory passed to each session opened, in order.
     pub config_mcp: Mutex<Vec<Option<PathBuf>>>,
+    /// The `subagents` session token passed to each session opened, in order.
+    pub subagents: Mutex<Vec<Option<String>>>,
     /// The backend cannot open sessions at all, as the real one today.
     pub unsupported: AtomicBool,
 }

@@ -77,7 +77,7 @@ Search, history and transcript export make no network call.
 ## Code layout
 
 ```text
-src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project> and --config-mcp <config_dir> <project_root>), startup errors, Windows GUI console attach, GPUI application and window setup
+src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>, --config-mcp <config_dir> <project_root>, and --subagent-mcp <project_root> <thread_id> <token>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards, window placement saved as it changes (placement.rs)
 src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, automations.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
@@ -120,6 +120,7 @@ src/run/fake.rs   scripted backend for tests outside the engine (screens and app
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
+src/subagents/    the `saio --subagent-mcp <project_root> <thread_id> <token>` stdio MCP server (`mod.rs`, `ipc.rs`, `mcp.rs`, `tests.rs`) and atomic file IPC for cross-provider subagent delegation
 src/config_mcp/   the `saio --config-mcp <config_dir> <project_root>` stdio MCP server (`mcp.rs`, `schema.rs`, `tools_app.rs`, `tools_project.rs`, `tools_workflows.rs`, `tests.rs`) for `/config` conversations
 src/saio_help.rs  embedded SAIO Help Reference, topic lookup, and live setup summary for `/help` conversations and `saio_help_reference` (anti-drift tests in `src/saio_help/tests.rs`)
 src/defaults.rs   first-install starter roles, agents and workflow seeded into the app database, plus custom tool examples
@@ -546,3 +547,20 @@ dispatch through `src/run/file_context.rs` against the active `workdir`. Only li
 `FileAttachment` metadata (`path`, `truncated`) persists on `OperatorMessage` (and `attachments`
 paths on `QueuedMessage`). [Attached files](security/sessions.md#attached-files-skills-search-and-export)
 states the checks and size bounds.
+
+### Delegated subagents
+
+In `ChatMode::Project` conversations, `ThreadSupervisor` attaches the local stdio MCP server
+`saio_subagents` (`saio --subagent-mcp <project_root> <thread_id> <token>`) when **Allow agents
+to invoke subagents** is enabled in App Settings → Conversations. Tool calls cross the process
+boundary exclusively via atomic, symlink-checked files under
+`.saio/sessions/<thread_id>/subagent_ipc/{req,res}/` authenticated with a 128-bit per-session
+token (zero network sockets).
+
+Subagents are stored as `subagent` (`SubagentRun`) and `subagent_item` records in `.saio/saio.db`
+so they stay out of the main sidebar. Each subagent opens asynchronously off the supervisor
+thread on any enabled provider/model or SAIO `AgentProfile`, with monotone permission narrowing,
+optional isolated Git worktree (`workspace: "worktree"`), inline approval routing, parent budget
+rollup, blocking wait (`background: false` / `subagent_wait`), and reactive wakeup turns when
+background subagents finish. The parent stream displays inline expandable `SubagentCard` rows, a
+live waiting bar, and a dedicated **Subagents** tab in the Inspector.

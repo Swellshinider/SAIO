@@ -77,6 +77,7 @@ pub(super) fn open(
         config.permission_mode.is_read_only(),
         launch.memory.is_some(),
         launch.config_mcp.is_some(),
+        launch.subagents.is_some(),
     )?;
 
     let (wire, output) = session_wire::spawn(&launch.program, &args, &config.workdir, &launch.env)?;
@@ -91,6 +92,9 @@ pub(super) fn open(
     }
     if launch.config_mcp.is_some() {
         state.config_schemas = Some(mcp_schemas(&launch.files, crate::config_mcp::SERVER)?);
+    }
+    if launch.subagents.is_some() {
+        state.subagents_schemas = Some(mcp_schemas(&launch.files, crate::subagents::SERVER)?);
     }
     let state = Arc::new(Mutex::new(state));
     let (responses, replies) = mpsc::channel();
@@ -126,7 +130,11 @@ pub(super) fn open(
 
     // Dropped on any failure below, which kills the client.
     let session = AntigravitySession { wire, state };
-    let servers = acp_servers(launch.memory.as_ref(), launch.config_mcp.as_ref());
+    let servers = acp_servers(
+        launch.memory.as_ref(),
+        launch.config_mcp.as_ref(),
+        launch.subagents.as_ref(),
+    );
     // ponytail: the handshake blocks the supervisor thread for up to three `HANDSHAKE`s; move
     // it to a worker if a slow client start ever stalls other threads.
     let session_id = handshake(
@@ -154,10 +162,11 @@ pub(super) fn open(
     Ok(Box::new(session))
 }
 
-/// Builds the ACP `session/new` `mcpServers` array combining `saio_memory` and `saio_config`.
+/// Builds the ACP `session/new` `mcpServers` array combining built-in SAIO MCP servers.
 fn acp_servers(
     memory: Option<&crate::memory::Server>,
     config_mcp: Option<&crate::config_mcp::Server>,
+    subagents: Option<&crate::subagents::Server>,
 ) -> Value {
     let mut list = Vec::new();
     if let Some(server) = memory
@@ -166,6 +175,9 @@ fn acp_servers(
         list.extend(entries.iter().cloned());
     }
     if let Some(server) = config_mcp {
+        list.push(server.acp_server());
+    }
+    if let Some(server) = subagents {
         list.push(server.acp_server());
     }
     Value::Array(list)
@@ -179,6 +191,7 @@ fn prepare(
     read_only: bool,
     memory: bool,
     config_mcp: bool,
+    subagents: bool,
 ) -> Result<Vec<OsString>, Failure> {
     std::fs::create_dir_all(files).map_err(|_| "storage")?;
     let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
@@ -189,7 +202,10 @@ fn prepare(
     if config_mcp {
         allow.push(format!("mcp({}/*)", crate::config_mcp::SERVER));
     }
-    let has_mcp = memory || config_mcp;
+    if subagents {
+        allow.push(format!("mcp({}/*)", crate::subagents::SERVER));
+    }
+    let has_mcp = memory || config_mcp || subagents;
     let denied = antigravity::denied_tools(
         controls.read,
         controls.write && !read_only,
@@ -425,6 +441,8 @@ struct State {
     memory_schemas: Option<PathBuf>,
     /// With SAIO config MCP on, the folder of its tool descriptions.
     config_schemas: Option<PathBuf>,
+    /// With SAIO subagents MCP on, the folder of its tool descriptions.
+    subagents_schemas: Option<PathBuf>,
     /// The active session's spilled tool-output folder under its `--gemini-dir`.
     step_outputs: Option<PathBuf>,
     session_id: String,
@@ -444,6 +462,7 @@ impl State {
             read,
             memory_schemas: None,
             config_schemas: None,
+            subagents_schemas: None,
             step_outputs: None,
             session_id: String::new(),
             next_id: 1,
@@ -834,6 +853,7 @@ impl State {
         });
         if allowed_mcp(self.memory_schemas.as_deref(), crate::memory::SERVER)
             || allowed_mcp(self.config_schemas.as_deref(), crate::config_mcp::SERVER)
+            || allowed_mcp(self.subagents_schemas.as_deref(), crate::subagents::SERVER)
             || allowed_step_output
         {
             let allow = pending.allow.as_deref().or(pending.reject.as_deref());

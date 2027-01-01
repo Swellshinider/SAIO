@@ -262,6 +262,7 @@ fn session_preamble_mentions_project_memory_only_when_the_tool_is_on() {
             &none,
             &none,
             memory,
+            None,
             &redactor,
         )
     };

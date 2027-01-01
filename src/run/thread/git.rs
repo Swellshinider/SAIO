@@ -17,6 +17,7 @@ impl Worker {
         }
         if !read_only {
             if thread.status.is_active()
+                || self.has_active_subagents_for_thread(thread_id)
                 || self
                     .sessions
                     .get(thread_id)
@@ -39,7 +40,7 @@ impl Worker {
                 return Err(Error::Validation("git_action_local_unsupported"));
             }
             if thread.location == ExecutionLocation::Local
-                && self.store.has_active_local_thread(Some(thread_id))?
+                && self.has_active_local_writer(Some(thread_id))?
             {
                 return Err(Error::Validation("local_turn_active"));
             }
@@ -81,8 +82,8 @@ impl Worker {
                     .clone()
                     .filter(|b| crate::run::git::is_safe_branch(b))
                     .ok_or(Error::Validation("base_branch_unknown"))?;
-                // A Local turn works in the very checkout the merge changes.
-                if self.store.has_active_local_thread(None)? {
+                // A Local turn or Local write subagent works in the very checkout the merge changes.
+                if self.has_active_local_writer(None)? {
                     return Err(Error::Validation("local_turn_active"));
                 }
                 let (dir, _) = self.changes_target(&mut thread, &*vcs)?;

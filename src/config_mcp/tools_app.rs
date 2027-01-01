@@ -51,7 +51,9 @@ pub(super) fn definitions() -> Vec<Value> {
                     "max_attachments": {"type": "integer", "description": "1..=64"},
                     "idle_timeout_minutes": {"type": "integer", "description": "1..=1440"},
                     "send_with_enter": {"type": "boolean"},
-                    "project_memory": {"type": "boolean"}
+                    "project_memory": {"type": "boolean"},
+                    "subagents_enabled": {"type": "boolean"},
+                    "max_concurrent_subagents": {"type": "integer", "description": "1..=16"}
                 }),
                 &[],
             ),
@@ -288,6 +290,8 @@ fn preferences_json(reg: &Registry) -> Value {
         "idle_timeout_minutes": reg.idle_timeout_minutes,
         "send_with_enter": reg.send_with_enter,
         "project_memory": reg.project_memory,
+        "subagents_enabled": reg.subagents_enabled,
+        "max_concurrent_subagents": reg.max_concurrent_subagents,
     })
 }
 
@@ -398,6 +402,8 @@ fn update_app_settings(ctx: &Context<'_>, args: &Value) -> Result<Value> {
         idle_timeout_minutes: opt_u32(args, "idle_timeout_minutes")?,
         send_with_enter: opt_bool(args, "send_with_enter"),
         project_memory: opt_bool(args, "project_memory"),
+        subagents_enabled: opt_bool(args, "subagents_enabled"),
+        max_concurrent_subagents: opt_u32(args, "max_concurrent_subagents")?,
     };
     let updated = Registry::apply_preferences_patch_in(ctx.config_dir, patch)?;
     Ok(preferences_json(&updated))

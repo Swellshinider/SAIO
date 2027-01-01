@@ -55,6 +55,8 @@ mod overview;
 mod plan_card;
 mod queue;
 mod reply_controls;
+mod subagent_card;
+mod subagents_inspector;
 mod thread_menu;
 
 pub(crate) use actions::{
@@ -218,6 +220,16 @@ pub struct State {
     focused_run: Option<String>,
     /// The inspector shows the focused run.
     run_tab: bool,
+    /// Cached subagents for `cached_thread`, indexed by subagent id (never queried per frame).
+    pub(crate) cached_subagents: HashMap<String, SubagentRun>,
+    /// Creation-order list of subagent ids belonging to `cached_thread`.
+    pub(crate) cached_subagent_order: Vec<String>,
+    /// Cached transcript items per subagent id.
+    pub(crate) cached_subagent_items: HashMap<String, Vec<ThreadItem>>,
+    /// Subagent currently selected in the Inspector's Subagents tab.
+    pub(crate) focused_subagent: Option<String>,
+    /// The inspector shows the Subagents tab.
+    pub(crate) subagents_tab: bool,
     /// Select the newly created thread when `Notice::ThreadRunStarted` arrives.
     follow_thread_run: bool,
     /// Draft text saved before launching a workflow so async `prepare` failures restore it.
@@ -287,6 +299,11 @@ impl Default for State {
             confirm_cancel_run: None,
             focused_run: None,
             run_tab: false,
+            cached_subagents: HashMap::new(),
+            cached_subagent_order: Vec::new(),
+            cached_subagent_items: HashMap::new(),
+            focused_subagent: None,
+            subagents_tab: false,
             follow_thread_run: false,
             pending_workflow_draft: None,
             prompt_input: None,
@@ -330,6 +347,9 @@ impl State {
         self.cached_thread = None;
         self.cached_runs.clear();
         self.cached_resumable.clear();
+        self.cached_subagents.clear();
+        self.cached_subagent_order.clear();
+        self.cached_subagent_items.clear();
         self.file_picker.loaded_for = None;
     }
 
@@ -392,6 +412,14 @@ impl State {
 
     pub(crate) fn focus_run(&mut self, run_id: &str) {
         self.focused_run = Some(run_id.to_owned());
+        self.subagents_tab = false;
+    }
+
+    pub(crate) fn focus_subagent(&mut self, subagent_id: &str) {
+        self.focused_subagent = Some(subagent_id.to_owned());
+        self.subagents_tab = true;
+        self.run_tab = false;
+        self.changes.open = false;
     }
 
     pub(crate) fn open_activity(&mut self, run_id: &str) {
@@ -455,6 +483,8 @@ impl State {
             self.delete_branch = false;
             self.confirm_cancel_run = None;
             self.focused_run = None;
+            self.focused_subagent = None;
+            self.subagents_tab = false;
             self.problem = None;
             self.last_item_count = 0;
             self.reply_input = None;
@@ -471,6 +501,9 @@ impl State {
         self.cached_instructions = None;
         self.cached_policy = None;
         self.cached_runs.clear();
+        self.cached_subagents.clear();
+        self.cached_subagent_order.clear();
+        self.cached_subagent_items.clear();
         self.stale = true;
     }
 

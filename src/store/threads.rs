@@ -423,6 +423,7 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         self.atomic(|store| {
+            store.delete_subagents_for_thread(id)?;
             store.conn.execute(
                 "DELETE FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
                  THEN json_extract(data, '$.thread_id') = ?2 ELSE 0 END",
@@ -649,6 +650,11 @@ impl Store {
                     thread.session = None;
                 }
                 store.save_thread(&thread)?;
+            }
+            for parent_id in store.interrupt_subagents(&now)? {
+                if !changed.contains(&parent_id) {
+                    changed.push(parent_id);
+                }
             }
             Ok(changed)
         })

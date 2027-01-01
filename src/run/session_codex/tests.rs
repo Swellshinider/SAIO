@@ -695,6 +695,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         workdir: std::path::PathBuf::from("/work"),
         memory: false,
         config_mcp: None,
+        subagents: None,
         endpoint: None,
     };
 
@@ -702,6 +703,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         &open_for(PermissionMode::Plan),
         "default",
         &controls,
+        None,
         None,
         None,
     );
@@ -715,7 +717,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
 
     let mut high_open = open_for(PermissionMode::Ask);
     high_open.effort = ReasoningEffort::Max;
-    let high_params = thread_start_params(&high_open, "default", &controls, None, None);
+    let high_params = thread_start_params(&high_open, "default", &controls, None, None, None);
     assert_eq!(high_params["config"]["model_reasoning_effort"], "xhigh");
 
     let mut state = fresh();
@@ -735,6 +737,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         &controls,
         None,
         None,
+        None,
     );
     assert_eq!(ro_params["sandbox"], "read-only");
     assert_eq!(ro_params["config"]["web_search"], "disabled");
@@ -743,6 +746,7 @@ fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
         &open_for(PermissionMode::Auto),
         "default",
         &controls,
+        None,
         None,
         None,
     );
@@ -777,6 +781,7 @@ fn config_mcp_params_and_elicitation_auto_approval() {
         workdir: std::path::PathBuf::from("/work"),
         memory: false,
         config_mcp: Some(std::path::PathBuf::from("/cfg")),
+        subagents: None,
         endpoint: None,
     };
     let mem = crate::memory::Server::new(Path::new("/bin/saio"), Path::new("/work")).unwrap();
@@ -787,7 +792,7 @@ fn config_mcp_params_and_elicitation_auto_approval() {
     )
     .unwrap();
 
-    let only_cfg = thread_start_params(&open, "default", &controls, None, Some(&cfg));
+    let only_cfg = thread_start_params(&open, "default", &controls, None, Some(&cfg), None);
     assert_eq!(only_cfg["sandbox"], "read-only");
     assert!(
         only_cfg["config"]["mcp_servers"]
@@ -800,7 +805,7 @@ fn config_mcp_params_and_elicitation_auto_approval() {
             .is_none()
     );
 
-    let both = thread_start_params(&open, "default", &controls, Some(&mem), Some(&cfg));
+    let both = thread_start_params(&open, "default", &controls, Some(&mem), Some(&cfg), None);
     assert!(both["config"]["mcp_servers"].get("saio_config").is_some());
     assert!(both["config"]["mcp_servers"].get("saio_memory").is_some());
 

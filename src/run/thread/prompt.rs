@@ -17,10 +17,12 @@ pub(super) fn build_session_preamble(
         &crate::skills::ResolvedSkills::default(),
         &crate::skills::ResolvedSkills::default(),
         false,
+        None,
         redactor,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_session_preamble_with_guidance(
     profile: &AgentProfile,
     policy: &ToolPolicy,
@@ -28,6 +30,7 @@ pub(super) fn build_session_preamble_with_guidance(
     resolved_skills: &crate::skills::ResolvedSkills,
     resolved_instructions: &crate::skills::ResolvedSkills,
     memory: bool,
+    subagents_note: Option<&str>,
     redactor: &Redactor,
 ) -> String {
     let mut text = if profile.id.is_empty() {
@@ -71,6 +74,9 @@ pub(super) fn build_session_preamble_with_guidance(
     }
     if memory {
         text.push_str(&format!("\n\n{}", crate::memory::PROMPT_NOTE));
+    }
+    if let Some(note) = subagents_note {
+        text.push_str(&format!("\n\n{note}"));
     }
 
     let p = &profile.permissions;
